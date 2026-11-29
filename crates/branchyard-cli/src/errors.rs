@@ -121,7 +121,6 @@ pub(crate) const KINDS: &[(&str, Exit)] = &[
     ("unknown_repo", Exit::Usage),
     ("unknown_operation", Exit::Usage),
     ("unknown_trigger", Exit::Usage),
-    ("unknown_checkpoint", Exit::Usage),
     ("not_found", Exit::Usage),
     ("branch_exists", Exit::Usage),
     // Around the command.
@@ -171,6 +170,7 @@ pub(crate) const KINDS: &[(&str, Exit)] = &[
     ("fenced", Exit::Failed),
     ("stale_revision", Exit::Failed),
     ("revision_conflict", Exit::Failed),
+    ("unknown_checkpoint", Exit::Failed),
     ("issue_unavailable", Exit::Failed),
     ("idempotency_key_reused", Exit::Failed),
     ("git", Exit::Failed),
