@@ -1186,7 +1186,7 @@ pub(crate) fn read_plan(path: &str) -> Result<branchyard::DelegationPlan, Box<Re
     let mut plan: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| invalid(e.to_string()))?;
     if let Some(tasks) = plan.get_mut("tasks") {
-        branchyard::nest_plan_budgets(tasks).map_err(|e| invalid(e.to_string()))?;
+        branchyard::nest_plan_budgets(tasks).map_err(|e| Box::new(crate::errors::sdk(&e, None)))?;
     }
     serde_json::from_value(plan).map_err(|e| invalid(e.to_string()))
 }
@@ -1209,7 +1209,8 @@ pub(crate) fn proposal(args: &GraphArgs) -> Result<branchyard::GraphProposal, Bo
     let mut proposal = match (&args.edits, args.arg.as_deref()) {
         (Some(edits), _) => {
             let mut edits = read(edits)?;
-            branchyard::nest_graph_budgets(&mut edits).map_err(|e| invalid(e.to_string()))?;
+            branchyard::nest_graph_budgets(&mut edits)
+                .map_err(|e| Box::new(crate::errors::sdk(&e, None)))?;
             branchyard::GraphProposal {
                 expected_revision: args.expected_revision.unwrap_or_default(),
                 edits: serde_json::from_value(edits).map_err(|e| invalid(e.to_string()))?,
@@ -1234,7 +1235,8 @@ pub(crate) fn proposal(args: &GraphArgs) -> Result<branchyard::GraphProposal, Bo
             };
             let mut proposal = read(&text)?;
             if let Some(edits) = proposal.get_mut("edits") {
-                branchyard::nest_graph_budgets(edits).map_err(|e| invalid(e.to_string()))?;
+                branchyard::nest_graph_budgets(edits)
+                    .map_err(|e| Box::new(crate::errors::sdk(&e, None)))?;
             }
             serde_json::from_value(proposal).map_err(|e| invalid(e.to_string()))?
         }

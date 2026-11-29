@@ -2471,8 +2471,8 @@ mod tests {
             named.detail,
             "ap key $ANTHROPIC_API_KEY is set ($ANTHROPIC_API_KEY is a provider's variable \
              name: its value is sent to this AIPlex backend and to nothing else, and it is \
-             hidden from every harness); ap-own key $AIPLEX_TOKEN is set; plain key \
-             $OPENAI_API_KEY is set"
+             hidden from every harness); ap-own key $AIPLEX_TOKEN is set (control_plane = aiplex); \
+             plain key $OPENAI_API_KEY is set"
         );
         // A variable children need that holds the token: the row says what
         // every command that builds the gateway says.

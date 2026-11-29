@@ -3656,12 +3656,16 @@ class OneApi(ServerCase):
         plan_ok = self.op("op-plan-ok", "queued", "kid", kind="approve_plan")
         self.fake.answer("POST", f"{REPO}/branches/kid/plan/approve", (202, plan_ok))
         self.fake.answer(
-            "GET", "/v1/operations/op-plan-ok", (200, {**plan_ok, "state": "succeeded", "result": {"branches": [KID_INFO]}})
+            "GET",
+            "/v1/operations/op-plan-ok",
+            (200, {**plan_ok, "state": "succeeded", "result": {"branches": [KID_INFO]}}),
         )
         plan_no = self.op("op-plan-no", "queued", "kid", kind="reject_plan")
         self.fake.answer("POST", f"{REPO}/branches/kid/plan/reject", (202, plan_no))
         self.fake.answer(
-            "GET", "/v1/operations/op-plan-no", (200, {**plan_no, "state": "succeeded", "result": {"branches": [KID_INFO]}})
+            "GET",
+            "/v1/operations/op-plan-no",
+            (200, {**plan_no, "state": "succeeded", "result": {"branches": [KID_INFO]}}),
         )
         self.fake.answer("POST", f"{REPO}/approvals/01JAPPROVAL/allow", (200, approval_body))
 
@@ -3948,12 +3952,19 @@ class OneErrorHierarchy(unittest.TestCase):
         self.assertEqual((rich.provider, rich.isolated, rich.guard), ("microsandbox", True, {"mode": "landlock"}))
         # send/steer pass prompt over stdin (--prompt-file -), obligations/answer_approval call CLI cleanly,
         # and _run propagates `next` hints onto raised BranchyardError.
-        recorded: list[tuple[list[str], Optional[str]]] = []
+        recorded: list[tuple[list[str], str | None]] = []
 
         def fake_run(args, result_on_failure=False, stdin=None):
             recorded.append((list(args), stdin))
             if args[0] == "send" and "--steer" in args:
-                return {"id": 1, "branch": "kid", "by": "lead", "text": stdin, "requested_at_ms": 1, "state": {"state": "accepted"}}
+                return {
+                    "id": 1,
+                    "branch": "kid",
+                    "by": "lead",
+                    "text": stdin,
+                    "requested_at_ms": 1,
+                    "state": {"state": "accepted"},
+                }
             if args[0] == "send":
                 return {"name": "kid", "status": {"state": "running"}}
             if args[0] == "obligations":
@@ -3984,14 +3995,14 @@ class OneErrorHierarchy(unittest.TestCase):
         # _run propagates error.next from `by --json`.
         fake_done = mock.Mock(
             returncode=2,
-            stdout=json.dumps(
-                {"error": {"kind": "unknown_branch", "message": "no branch named x", "next": ["by ls"]}}
-            ),
+            stdout=json.dumps({"error": {"kind": "unknown_branch", "message": "no branch named x", "next": ["by ls"]}}),
             stderr="",
         )
-        with mock.patch.object(bm.subprocess, "run", return_value=fake_done):
-            with self.assertRaises(bc.NotFoundError) as raised:
-                bm.inspect("x")
+        with (
+            mock.patch.object(bm.subprocess, "run", return_value=fake_done),
+            self.assertRaises(bc.NotFoundError) as raised,
+        ):
+            bm.inspect("x")
         self.assertEqual(raised.exception.next, ("by ls",))
 
 

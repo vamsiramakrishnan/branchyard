@@ -3316,8 +3316,8 @@ mod tests {
         assert_eq!(
             call.describe(),
             "claude-sonnet-4-6 refused via aiplex-anthropic \
-             (429, refused by aiplex (QUOTA_BUDGET_EXHAUSTED), 4 ms, aiplex request req-17, \
-             call AAECAwQFBgcICQoLDA0ODw)"
+             (429, refused by aiplex (QUOTA_BUDGET_EXHAUSTED), 4 ms, code QUOTA_BUDGET_EXHAUSTED, \
+             aiplex request req-17, call AAECAwQFBgcICQoLDA0ODw)"
         );
         let value = serde_json::to_value(&call).unwrap();
         assert_eq!(

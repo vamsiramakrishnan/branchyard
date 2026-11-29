@@ -481,12 +481,8 @@ fn every_branch_command_reports_an_unknown_branch_as_json() {
         &["inspect", missing, "--json"],
         &["wait", missing, "--json"],
         &["skills", "ls", missing, "--json"],
+        &["diff", missing, "--json"],
     ];
-    // A command with no JSON output refuses `--json` as a usage error, in
-    // JSON, with clap's exit status.
-    let out = repo.by(&["diff", missing, "--json"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(envelope(&out)["kind"], "usage");
     // A task is not a branch: its refusal is a sentence about the argument.
     let task = repo.by(&["task", "show", missing, "--json"]);
     assert_eq!(task.status.code(), Some(2), "{}", stderr(&task));

@@ -177,9 +177,9 @@ const CHECKS: &[CheckFn] = &[
     checks::server_problems,
     serve::config,
     serve::database,
+    checks::context_sidecar,
     checks::models_keys,
     checks::models_prices,
-    checks::context_sidecar,
 ];
 
 /// The version of the JSON report: 1 had `ok`, `warn` and `fail`, one

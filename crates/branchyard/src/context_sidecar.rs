@@ -93,11 +93,7 @@ fn effective_ctx_state_home_from(
 /// Whether `record` runs on the local host provider and can therefore read
 /// handles written to the host Straitjacket CAS store.
 pub(crate) fn is_local_record(record: &crate::state::Record) -> bool {
-    record.info.provider == "local"
-        && record
-            .provider
-            .as_ref()
-            .is_none_or(|provider| matches!(provider, crate::Provider::Local))
+    record.info.provider == "local" && crate::Provider::is_local(record.provider.as_ref())
 }
 
 /// Whether Straitjacket sidecar offloading is enabled and `ctx` is on `PATH`.

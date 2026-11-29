@@ -576,6 +576,13 @@ fn by_kind(kind: &str, message: &str, detail: Option<&Value>, branch: Option<&st
             Some(name) => report.next(format!("by check {name} (runs the check without merging)")),
             None => report,
         },
+        "stale_revision" | "revision_conflict" => {
+            report.next("by graph (reads the current revision and state)")
+        }
+        "dirty_target" => {
+            report.next("commit or stash your changes on the target worktree, then retry")
+        }
+        "config" => report.next("by doctor (checks branchyard.toml and the user configuration)"),
         _ => report,
     }
 }

@@ -4708,7 +4708,8 @@ class Delegator:
         key: Optional[str] = None,
         deadline: Optional[float] = None,
     ) -> Message:
-        """Message a sibling branch (`to`) with an optional registered `kind`, `payload`, `key`, and `deadline` (seconds from now)."""
+        """Message a sibling branch (`to`) with an optional registered `kind`,
+        `payload`, `key`, and `deadline` (seconds from now)."""
         if self.inside:
             return Message(self._by("message", to, text, kind, payload, key, deadline))
         deadline_ms = int((time.time() + deadline) * 1000) if deadline is not None else None
