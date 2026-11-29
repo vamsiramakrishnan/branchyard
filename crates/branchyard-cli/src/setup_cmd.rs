@@ -1875,9 +1875,28 @@ pub fn plugin_status(env: &Env, only: &[String], as_json: bool) -> Outcome {
 /// Bare `by`: whether this repository is set up, its branches by state, and
 /// the one next command. Under twelve lines; `by --help` lists every command.
 pub fn card() -> Outcome {
+    status(false)
+}
+
+/// `by status [--json]` (and bare `by`): repository readiness, branch counts,
+/// hooks, model gateway, Straitjacket context sidecar, and the next command.
+pub fn status(as_json: bool) -> Outcome {
     let cwd = std::env::current_dir()?;
     let root = setup_io::project_root(&cwd);
     if !branchyard_config::is_repository(&root) {
+        if as_json {
+            let doc = json!({
+                "repo": Value::Null,
+                "in_repository": false,
+                "configured": {"branchyard_toml": false, "yard": false},
+                "hooks": Value::Null,
+                "counts": Value::Null,
+                "models_gateway": {"configured": false, "backends": [], "control_planes": []},
+                "context_sidecar": sidecar_status_json(None),
+                "next": "cd <repo> && by setup",
+            });
+            return print(&crate::json::text(&doc));
+        }
         return print(&format!(
             "Branchyard: {} is not inside a git repository.\n\
              Next: cd <repo> && by setup\n\
@@ -1900,18 +1919,18 @@ pub fn card() -> Outcome {
             yes(yard)
         ),
     );
-    if let Some(hooks) = hooks_summary(&cwd) {
-        row(&mut out, "hooks", &hooks);
+    let hooks = hooks_summary(&cwd);
+    if let Some(hooks) = &hooks {
+        row(&mut out, "hooks", hooks);
     }
     let env = |name: &str| std::env::var(name).ok();
+    let merged_cfg = crate::defaults::config_at(&cwd, &env).ok().flatten();
     let server = env("BRANCHYARD_REMOTE")
         .filter(|v| !v.trim().is_empty())
-        .or_else(|| {
-            crate::defaults::config_at(&cwd, &env)
-                .ok()
-                .flatten()
-                .and_then(|c| c.remote.url)
-        });
+        .or_else(|| merged_cfg.as_ref().and_then(|c| c.remote.url.clone()));
+    let models_gateway = models_gateway_status(merged_cfg.as_ref());
+    let sidecar = sidecar_status_json(Some(&root));
+    let mut counts_json = Value::Null;
     let next = match (&server, glance::read(&root, None)) {
         (Some(url), _) => {
             row(&mut out, "server", &format!("{url} (its branches: by ls)"));
@@ -1919,6 +1938,16 @@ pub fn card() -> Outcome {
         }
         (None, Ok(Some(look))) => {
             let counts = look.counts();
+            counts_json = json!({
+                "total": look.branches.len(),
+                "running": counts.running,
+                "waiting": counts.waiting,
+                "asking": counts.asking,
+                "blocked": counts.blocked,
+                "stalled": counts.stalled,
+                "ready": counts.ready,
+                "failed": counts.failed,
+            });
             let parts: Vec<String> = [
                 (counts.running, "running"),
                 (counts.waiting, "waiting"),
@@ -1968,6 +1997,10 @@ pub fn card() -> Outcome {
             }
         }
         (None, Ok(None)) => {
+            counts_json = json!({
+                "total": 0, "running": 0, "waiting": 0, "asking": 0,
+                "blocked": 0, "stalled": 0, "ready": 0, "failed": 0,
+            });
             row(&mut out, "branches", "none yet");
             match configured {
                 true => format!("by run \"{EXAMPLE_TASK}\""),
@@ -1979,8 +2012,108 @@ pub fn card() -> Outcome {
             "by doctor".to_owned()
         }
     };
+    if let Some(summary) = models_gateway.1.as_deref() {
+        row(&mut out, "models", summary);
+    }
+    if let Some(summary) = sidecar_status_line(&sidecar) {
+        row(&mut out, "context", &summary);
+    }
+    if as_json {
+        let doc = json!({
+            "repo": root.display().to_string(),
+            "in_repository": true,
+            "configured": {"branchyard_toml": configured, "yard": yard},
+            "hooks": hooks,
+            "server": server,
+            "counts": counts_json,
+            "models_gateway": models_gateway.0,
+            "context_sidecar": sidecar,
+            "next": next,
+        });
+        return print(&crate::json::text(&doc));
+    }
     out.push_str(&format!("\nNext: {next}\nAll commands: by --help\n"));
     print(&format!("Branchyard\n{out}"))
+}
+
+fn models_gateway_status(
+    cfg: Option<&branchyard_setup::config::ProjectConfig>,
+) -> (Value, Option<String>) {
+    let Some(models) = cfg.map(|c| &c.models).filter(|m| !m.is_empty()) else {
+        return (
+            json!({"configured": false, "backends": [], "control_planes": []}),
+            None,
+        );
+    };
+    let backends: Vec<&str> = models.backends.keys().map(String::as_str).collect();
+    let planes: Vec<&str> = models
+        .backends
+        .iter()
+        .filter(|(_, b)| b.control_plane.is_some())
+        .map(|(n, _)| n.as_str())
+        .collect();
+    let summary = if planes.is_empty() {
+        format!("gateway ({})", backends.join(", "))
+    } else {
+        format!(
+            "gateway ({}; control plane: {})",
+            backends.join(", "),
+            planes.join(", ")
+        )
+    };
+    (
+        json!({
+            "configured": true,
+            "backends": backends,
+            "control_planes": planes,
+        }),
+        Some(summary),
+    )
+}
+
+fn sidecar_status_json(root: Option<&Path>) -> Value {
+    let disabled = std::env::var("BRANCHYARD_CONTEXT_SIDECAR")
+        .is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"));
+    let ctx_path = which("ctx").map(|p| p.display().to_string());
+    let window_files = root
+        .map(|r| r.join(".branchyard/context"))
+        .filter(|d| d.is_dir())
+        .and_then(|dir| {
+            branchyard_support::best_effort("read .branchyard/context", std::fs::read_dir(dir))
+        })
+        .map_or(0usize, |entries| {
+            entries
+                .filter_map(|e| {
+                    branchyard_support::best_effort("read .branchyard/context entry", e)
+                })
+                .filter(|e| {
+                    e.file_name()
+                        .to_str()
+                        .is_some_and(|n| n.ends_with("-window.json"))
+                })
+                .count()
+        });
+    json!({
+        "enabled": !disabled && ctx_path.is_some(),
+        "disabled_by_env": disabled,
+        "ctx_path": ctx_path,
+        "window_files": window_files,
+    })
+}
+
+fn sidecar_status_line(sidecar: &Value) -> Option<String> {
+    if sidecar["disabled_by_env"].as_bool().unwrap_or(false) {
+        return Some("sidecar disabled (BRANCHYARD_CONTEXT_SIDECAR=off)".to_owned());
+    }
+    if sidecar["enabled"].as_bool().unwrap_or(false) {
+        let windows = sidecar["window_files"].as_u64().unwrap_or(0);
+        return Some(match windows {
+            0 => "ctx sidecar ready".to_owned(),
+            1 => "ctx sidecar ready · 1 window file".to_owned(),
+            n => format!("ctx sidecar ready · {n} window files"),
+        });
+    }
+    None
 }
 
 /// The bare card's `hooks` row: for each harness on `PATH` whose hooks are

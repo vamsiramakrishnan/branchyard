@@ -240,7 +240,90 @@ pub(crate) fn outside(
             .collect();
         out.retain(|path| differs.contains(path));
     }
+    if !out.is_empty() && earlier.len() >= 2 {
+        for merged_tree in cumulative_merged_trees(yard.root(), target, earlier) {
+            if out.is_empty() {
+                break;
+            }
+            let differs: BTreeSet<String> = git::changed_paths(yard.root(), &merged_tree, head)?
+                .into_iter()
+                .collect();
+            out.retain(|path| differs.contains(path));
+        }
+    }
     Ok(out)
+}
+
+/// Sequential in-memory merged trees of `target` merged with prefixes of
+/// `earlier` (`target + earlier[0]`, `target + earlier[0] + earlier[1]`, ...).
+/// Uses `git merge-tree --write-tree` and ephemeral unreachable `commit-tree`
+/// objects between steps so no refs or worktrees move.
+fn cumulative_merged_trees(
+    root: &std::path::Path,
+    target: &str,
+    earlier: &[String],
+) -> Vec<String> {
+    let mut trees = Vec::new();
+    let mut current = target.to_owned();
+    for (index, commit) in earlier.iter().enumerate() {
+        let Some((out, _)) = branchyard_support::best_effort(
+            "compute in-memory merge tree for scope check",
+            branchyard_workspace::Git::new(root)
+                .args([
+                    "merge-tree",
+                    "--write-tree",
+                    "--no-messages",
+                    &current,
+                    commit,
+                ])
+                .output(),
+        ) else {
+            break;
+        };
+        if !out.status.success() {
+            break;
+        }
+        let tree = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        if tree.is_empty() {
+            break;
+        }
+        trees.push(tree.clone());
+        if index + 1 < earlier.len() {
+            let Some(merged_commit) = branchyard_support::best_effort(
+                "create ephemeral merge commit for multi-sibling scope check",
+                branchyard_workspace::Git::new(root)
+                    .no_hooks()
+                    .args([
+                        "-c",
+                        "user.name=branchyard",
+                        "-c",
+                        "user.email=branchyard@local",
+                        "commit-tree",
+                        &tree,
+                        "-p",
+                        &current,
+                        "-p",
+                        commit,
+                        "-m",
+                        "branchyard scope check merge",
+                    ])
+                    .run(),
+            ) else {
+                break;
+            };
+            let merged_commit = merged_commit.trim().to_owned();
+            if merged_commit.is_empty() {
+                break;
+            }
+            current = merged_commit;
+        }
+    }
+    trees
 }
 
 /// `paths`, the first [`NAMED`] of them, then how many more.

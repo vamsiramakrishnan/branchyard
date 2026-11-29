@@ -1739,12 +1739,27 @@ fn keys_row(rows: &[KeyRow]) -> Check {
                 Status::Ok,
             ),
             (Some(source), Some(true)) => {
-                (format!("{} key {source} is set", row.backend), Status::Ok)
+                let suffix = if row.plane {
+                    " (control_plane = aiplex)"
+                } else {
+                    ""
+                };
+                (
+                    format!("{} key {source} is set{suffix}", row.backend),
+                    Status::Ok,
+                )
             }
-            (Some(source), _) => (
-                format!("{} key {source} is NOT set", row.backend),
-                Status::Fail,
-            ),
+            (Some(source), _) => {
+                let suffix = if row.plane {
+                    " (control_plane = aiplex)"
+                } else {
+                    ""
+                };
+                (
+                    format!("{} key {source} is NOT set{suffix}", row.backend),
+                    Status::Fail,
+                )
+            }
             // A local generic backend may take no key.
             (None, _) if row.api == "generic" => {
                 (format!("{} takes no key", row.backend), Status::Ok)
@@ -1870,6 +1885,63 @@ pub(super) fn models_prices(ctx: &Context) -> Vec<Check> {
         ),
         "add [models.prices.\"MODEL\"] with input and output dollars per million tokens",
     )]
+}
+
+/// Straitjacket (`ctx`) context sidecar: informational check showing whether
+/// `ctx` is available for lossless check/diff/wake offloading, whether
+/// `BRANCHYARD_CONTEXT_SIDECAR=off` disables it, and whether `.branchyard/context/`
+/// holds window-telemetry files. Always informational (`ok`), never fails doctor.
+pub(super) fn context_sidecar(ctx: &Context) -> Vec<Check> {
+    const NAME: &str = "context.sidecar";
+    let disabled = (ctx.vars)("BRANCHYARD_CONTEXT_SIDECAR")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("off"));
+    let ctx_path = (ctx.vars)("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("ctx"))
+            .find(|candidate| candidate.is_file())
+    });
+    let context_dir = ctx.root().map(|root| root.join(".branchyard/context"));
+    let window_files = context_dir
+        .as_deref()
+        .filter(|dir| dir.is_dir())
+        .and_then(|dir| {
+            branchyard_support::best_effort(
+                "list .branchyard/context window files",
+                std::fs::read_dir(dir),
+            )
+        })
+        .map_or(0usize, |entries| {
+            entries
+                .filter_map(|e| {
+                    branchyard_support::best_effort("read .branchyard/context entry", e)
+                })
+                .filter(|e| {
+                    e.file_name()
+                        .to_str()
+                        .is_some_and(|name| name.ends_with("-window.json"))
+                })
+                .count()
+        });
+    let mut parts = Vec::new();
+    if disabled {
+        parts.push("disabled (BRANCHYARD_CONTEXT_SIDECAR=off)".to_owned());
+    } else if let Some(bin) = ctx_path {
+        parts.push(format!("ctx on PATH ({})", bin.display()));
+    } else {
+        parts.push(
+            "ctx not on PATH (optional; inline truncation active until Straitjacket is installed)"
+                .to_owned(),
+        );
+    }
+    if context_dir.as_deref().is_some_and(|dir| dir.is_dir()) {
+        parts.push(format!(
+            ".branchyard/context/ present ({window_files} window file{})",
+            if window_files == 1 { "" } else { "s" }
+        ));
+    } else {
+        parts.push(".branchyard/context/ not created yet".to_owned());
+    }
+    vec![Check::ok(NAME, parts.join("; "))]
 }
 
 // Small helpers.

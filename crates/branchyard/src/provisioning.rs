@@ -282,12 +282,15 @@ fn instructions(own: Option<&str>, delegation: Option<&Instructions>) -> Option<
         (Some(text), None) => Some(Instructions {
             text: text.to_owned(),
             plugin_dir: None,
+            plugin_append: None,
         }),
-        // A Claude Code plugin would carry only the skill; the text
-        // carries both.
+        // Keep `plugin_dir` so Claude Code still loads the delegation skill as
+        // a plugin (`--plugin-dir`) and passes only the compact extra `text`
+        // via `--append-system-prompt`, while non-plugin drivers read `text`.
         (Some(text), Some(delegation)) => Some(Instructions {
             text: format!("{text}\n\n{}", delegation.text),
-            plugin_dir: None,
+            plugin_dir: delegation.plugin_dir.clone(),
+            plugin_append: delegation.plugin_dir.as_ref().map(|_| text.to_owned()),
         }),
     }
 }
@@ -303,18 +306,21 @@ pub(crate) const WORKSPACE_NOTE: &str = "Branchyard runs you on your own git bra
 
 /// The task's own instructions, then what its parent assigned it (the paths
 /// it owns, the shared brief), then the repository knowledge given this
-/// turn, then [`WORKSPACE_NOTE`]. The connectors and skills are one line,
-/// the tool tree's, given with the prompt (`Provisioned::capabilities`); a
-/// turn with connectors still gets the note, as when it had its own line.
-/// The note alone is given only where a harness takes instructions apart
-/// from the prompt (`note_alone`): an ACP harness gets them prepended to
-/// its first prompt, which a note on its own should not change.
+/// turn, then [`WORKSPACE_NOTE`] (only when `include_workspace_note` is true,
+/// i.e. when no delegation skill or leaf guide already covers workspace
+/// commits). The connectors and skills are one line, the tool tree's, given
+/// with the prompt (`Provisioned::capabilities`); a turn with connectors
+/// still gets the note, as when it had its own line. The note alone is given
+/// only where a harness takes instructions apart from the prompt
+/// (`note_alone`): an ACP harness gets them prepended to its first prompt,
+/// which a note on its own should not change.
 fn own_instructions(
     own: Option<&str>,
     assignment: Option<&str>,
     knowledge: Option<&str>,
     has_connectors: bool,
     note_alone: bool,
+    include_workspace_note: bool,
 ) -> Option<String> {
     let mut parts: Vec<&str> = [
         own.filter(|t| !t.trim().is_empty()),
@@ -324,7 +330,7 @@ fn own_instructions(
     .into_iter()
     .flatten()
     .collect();
-    if note_alone || has_connectors || !parts.is_empty() {
+    if include_workspace_note && (note_alone || has_connectors || !parts.is_empty()) {
         parts.push(WORKSPACE_NOTE);
     }
     (!parts.is_empty()).then(|| parts.join("\n\n"))
@@ -544,6 +550,7 @@ pub(crate) fn prepare(
                         profile.protocol,
                         Protocol::ClaudeStreamJson | Protocol::CodexAppServer
                     ),
+                projection.is_none(),
             )
             .as_deref(),
             projection.map(|p| &p.instructions),
@@ -752,11 +759,18 @@ mod tests {
         let skill = Instructions {
             text: "skill".into(),
             plugin_dir: Some("/p".into()),
+            plugin_append: None,
         };
         assert_eq!(instructions(None, Some(&skill)), Some(skill.clone()));
         let both = instructions(Some("mine"), Some(&skill)).unwrap();
         assert_eq!(both.text, "mine\n\nskill");
-        assert!(both.plugin_dir.is_none());
+        assert_eq!(both.plugin_dir.as_deref(), Some("/p"));
+        assert_eq!(both.plugin_append.as_deref(), Some("mine"));
         assert_eq!(instructions(Some(" "), None), None);
+        // Delegating branches do not duplicate WORKSPACE_NOTE alongside their skill.
+        let own_delegating = own_instructions(Some("mine"), None, None, true, false, false);
+        assert_eq!(own_delegating.as_deref(), Some("mine"));
+        let own_plain = own_instructions(Some("mine"), None, None, false, false, true).unwrap();
+        assert!(own_plain.contains(WORKSPACE_NOTE), "{own_plain}");
     }
 }

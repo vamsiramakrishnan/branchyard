@@ -24,9 +24,11 @@ alongside the workspace, action and idempotency key. A `revision_conflict` is
 returned without an automatic retry. Inspect again before explicitly proposing
 a new action with a new key.
 
-The manager's `start_session` takes an optional `preset`, the execution preset
-ID that `StartSessionRequest::preset` carries over HTTP, and has no `provider`
-or `provision` argument. A server with `require_workspace_execution_presets`
+The manager's `list_execution_presets` tool lists the execution presets offered
+to the caller's tenant (optionally scoped to a `workspace_id`). Its
+`start_session` takes an optional `preset`, the execution preset ID that
+`StartSessionRequest::preset` carries over HTTP, and has no `provider` or
+`provision` argument. A server with `require_workspace_execution_presets`
 answers a start that omits `preset` with `preset_required`.
 
 The PR gateway exposes `GET /v1/workspaces/{workspace}/sessions/{session}/pr`
@@ -58,8 +60,8 @@ acknowledgment, default false, plus the server operator's permission.
 | `send --json` (`Sent`) | the SDK returns the `Branch` | yes | yes | the operation's `branches` | yes | yes |
 | Fork | `Branch::fork` | `fork` | yes | `POST …/fork` | `fork` | no: children start from a revision, not a session |
 | Reincarnate ([lifecycle](lifecycle.md#reincarnation)) | `Branch::reincarnate` | `reincarnate` | yes | `POST …/reincarnate` | `reincarnate` | no: not a delegation operation; act as the branch's owner instead |
-| List, show | `branches`, `branch` | `ls`, `show` | yes | yes | yes | `children`, `inspect` |
-| Diff | `Branch::diff` | `diff` | yes | yes | yes | no: `inspect` reports the candidate |
+| List, show | `branches`, `branch` | `ls [--active] [--status STATUS]`, `show` | yes | yes | yes | `children`, `inspect` |
+| Diff | `Branch::diff` | `diff [--stat] [--json]` | yes | yes | yes | no: `inspect` reports the candidate |
 | Event log | `events`, `events_since` | `log` | yes | `GET …/events?cursor` | `events` | `events` |
 | Activity across branches from a cursor | `Yard::events_since`, `wait_for_events` | `watch` | `watch` | SSE stream | `stream` | no |
 | Validated merge | `Yard::merge` | `merge [--rm] [--json]` | yes | `POST …/merge` | `merge` | `integrate`, into the acting branch only |
@@ -312,7 +314,7 @@ Setup and configuration are the CLI's: they write files for `by` and the server 
 | `by init TOPIC --json --next`, `--dry-run`, `--apply [--force]` | none | the same interview as a JSON protocol (`schema/setup.protocol.json`): batches of at most four questions, a plan of files with diffs and validator verdicts, writes only valid plans and replaces a differing file only with `--force`; clap subcommand flags, so two steps at once, `--force` without `--apply`, `--answers` without a step or a step without a topic is a usage error (exit 2), and the topic completes in every shell |
 | `by setup [--yes] [--dry-run] [--json] [--harness ID...] [--no-hooks] [--no-config] [--refresh]` | `by init` (the interview), `by init plugin --all-detected` (hooks), `by harnesses login` (logins) and `by workspace trust`, run by hand in that order | one idempotent command over the same engines: detect, `branchyard.toml` from the project defaults (a terminal is asked only what cannot be detected), the `[workspace]` scripts it wrote shown and trusted (asked on a terminal, taken with `--yes`), each detected harness's hooks, commands and skills planned alone, a model-free `by hook` check per harness (`by hook answers` or `silent` with the reason) and whether a session of each was heard running its hooks (`heard 3m ago (session-start)`, `never heard: start a new Codex session`, or heard only before setup rewrote them; `installed[].heard` in `--json`), and the login command for each harness whose login is not verified (never started); a card ending in what only you can do and the next command. Without a terminal and without `--yes` it is `--dry-run`; a second run writes nothing; non-zero only on a real error, with its kind's status (3 outside a repository, 2 for a harness it has no install for, 1 for files it cannot install); `--json` prints `detected`, `written`, `installed`, `todo`, `next`. A CLI command: no SDK, HTTP or delegation counterpart, and refused inside a harness's branch ([setup](setup.md#one-command)); `--refresh` asks the harnesses again instead of reading the inventory `by harnesses` cached |
 | `by images build [--provider P] [--harness ID...] [--tag REF] [--push] [--out DIR] [--allow-unpinned] [--json]`, `images list`, `images show REF`, `images pin REF@DIGEST [--provider P]`, `harnesses --image REF` | `docker buildx build` and `docker image inspect` by hand, and a harness install in each sandbox at launch | a build context from the catalog's pinned harness versions, labelled `dev.branchyard.harness.ID`, `dev.branchyard.by`, `dev.branchyard.harness.ID.evidence` (live, hermetic or catalog: where the version came from; a qualified pin wins over the catalog's) and `dev.branchyard.toolchain`; records in `.branchyard/images.json`; `pin` writes a digest-pinned default image the providers fall back to (`[images]`); the router leaves out a harness a labelled image lacks, and a turn whose provider receipt names another digest than its manifest fails `bundle_mismatch: image ...` ([toolchain images](images.md)). A CLI command for the operator: no SDK, HTTP or delegation counterpart |
-| `by` with no command | the full help, 60 commands, exit 0 | a status card of under twelve lines: whether the repository is set up (`branchyard.toml`, `.branchyard/`), a `hooks` row (`heard: Codex 3m ago · never heard: Gemini CLI`) when a harness on `PATH` has hooks installed, its branches by state (the counts a status line shows, read-only from `.branchyard/state.db`) and one `Next:` line (`by setup`, `by run …`, `by show BRANCH`, `by ls`); outside a git repository it points at `cd <repo> && by setup`. `by --help` is the full list, with a *Start here* group |
+| `by` with no command / `by status [--json]` | the full help, 60 commands, exit 0 | a status card of under twelve lines: whether the repository is set up (`branchyard.toml`, `.branchyard/`), a `hooks` row (`heard: Codex 3m ago · never heard: Gemini CLI`) when a harness on `PATH` has hooks installed, its branches by state (the counts a status line shows, read-only from `.branchyard/state.db`), gateway and context-sidecar status, and one `Next:` line (`by setup`, `by run …`, `by show BRANCH`, `by ls`); outside a git repository it points at `cd <repo> && by setup`. `by status --json` prints the same summary as JSON. `by --help` is the full list, with a *Start here* group |
 | `by init plugin --status [ID...] [--json]` | none: `--dry-run` printing "already installed" was the only way to tell | per harness: install `current`, `stale` or `missing`, detected on `PATH` or not, when a session of it was last heard running the hooks (`HEARD`, `heard` in the JSON), whether `by` is on `PATH` for its hooks, and the install notes still on your list; writes nothing |
 | `branchyard.toml`, `~/.config/branchyard/config.toml` | none: every default came from flags and `BRANCHYARD_*` variables | defaults under flags and variables (`schema/branchyard.config.json`): `run` and `fan` take every default, `send`, `fork`, `reincarnate` and `spawn` only `permissions`, `serve` its `--config`, remote commands `[remote]`; not read inside a harness's branch |
 | `by config show`, `path`, `validate`, `schema` | none | the effective configuration with each value's source, where the files are, a strict check, the schema; clap subcommands, `--json` before or after the action |
@@ -1285,3 +1287,18 @@ Where linking is free, a turn mounts every ready skill and names only the chosen
 | Metrics | 54 families | `branchyard_skill_searches_total{kind}`, `branchyard_skill_opens_total{source, level}`, `branchyard_skill_search_unopened_total` ([observability](observability.md#metrics)) |
 | `Error` kinds | | adds `unknown_skill` (exit 2) |
 | `tools/skill_eval.py` | `rank --mount own\|all` | `rank --chosen NAME,NAME` (the built-in skills `INDEX.md` names; the rest counted as mounted), a scenario's `mounted = "ready"` (only `find-tools` chosen; the runner passes `--skill find-tools`), `rank --tree` and `sizes --tree` over a tree `by skills index` wrote |
+
+## Added with CLI, MCP and SDK polish
+
+| Surface | Before | Now |
+|---|---|---|
+| `by status [--json]` | bare `by` only, text-only | `by status` prints the status card (including model gateway and context sidecar); `--json` prints the structured summary |
+| `by ls [--active] [--status STATUS]` | unfiltered branch list | `--active` shows only non-settled branches; `--status STATUS` filters by state |
+| `by diff [--stat] [--json]` | unified diff text only | `--stat` prints diffstat; `--json` prints `{"branch", "base", "commit", "files", "diff"}` |
+| `by show` | did not render delegation ownership, dependencies, landing, review or result contract; labelled children `"forked from"` | renders `owns`, `depends on`, `land`, `review`, `contract`, `result` (text and `--json`) and labels delegated children `"parent"` |
+| `by delegate --review HARNESS` | reviewer override in plan JSON only | `--review HARNESS` overrides the plan's default reviewer from the command line |
+| `by doctor` | no context sidecar check; `models.keys` hid gateway plane | adds informational `context.sidecar` check and notes `(control_plane = aiplex)` on `models.keys` |
+| Manager MCP `list_execution_presets` | no tool to discover presets | lists operator execution presets (`workspace_id` optional) backed by `GET /v1/execution-presets` |
+| Delegation MCP tool errors | text error only | populates `structured_content: {"error": {"kind", "message", "detail"?}}` |
+| Python SDK (`branchyard`, `branchyard_client`) | `handoff`, `Decision`, `Ground` omitted from `__all__`; `CheckReport.passed` ignored `outside_scope`; `Delegator` lacked 13 methods | exports all public symbols, enforces `outside_scope` in `CheckReport.passed`, aligns `Inspection.settled`, attaches `BranchyardError.next`, passes `send`/`steer` prompts over stdin, adds `obligations()` and `answer_approval()`, and expands `Delegator` parity |
+

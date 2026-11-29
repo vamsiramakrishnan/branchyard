@@ -568,6 +568,10 @@ pub(crate) fn child_options(options: &TaskOptions) -> TaskOptions {
         delegation_server: options.delegation_server.clone(),
         fleet: options.fleet.clone(),
         provider: options.provider.clone(),
+        allowed_skills: options.allowed_skills.clone(),
+        policy_version: options.policy_version,
+        trace_parent: options.trace_parent.clone(),
+        admitted_ms: options.admitted_ms,
         ..TaskOptions::default()
     }
 }

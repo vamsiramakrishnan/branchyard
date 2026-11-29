@@ -17,7 +17,6 @@
 //! fails or times out, or its answer has no verdict) leaves the child for
 //! its parent: a gate that cannot be read does not open.
 
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -100,15 +99,16 @@ pub(crate) fn of(child: &Record) -> Option<&ReviewSpec> {
     child.grant.as_ref().and_then(|grant| grant.review.as_ref())
 }
 
-/// Spawn a reviewer of `child`'s candidate under `parent`, wait for its
-/// turn, and read its verdict; the reviewer is discarded after. Returns
-/// the verdict and the reviewer's branch.
-pub(crate) fn run(
+/// Spawn a reviewer of `child`'s candidate under `parent` with a pre-planned
+/// branch name, wait for its turn, and read its verdict; the reviewer is
+/// discarded after. Returns the verdict and the reviewer's branch.
+pub(crate) fn run_as(
     yard: &Yard,
     delegate: &Delegate,
     parent: &Record,
     child: &Record,
     spec: &ReviewSpec,
+    reviewer: String,
 ) -> Result<(Verdict, String), Error> {
     let name = &child.info.name;
     let candidate = child
@@ -116,17 +116,35 @@ pub(crate) fn run(
         .candidate
         .as_ref()
         .ok_or_else(|| Error::NoCandidate(name.clone()))?;
+    let store = yard.store();
     let diff = git::diff(yard.root(), &child.info.base, &candidate.commit)?;
     let message = crate::judge::message(&yard.branch(name)?.events()?);
-    let text = prompt(child, &parent.info.git_branch, &diff, &message, spec);
-    let reviewer = crate::names::plan_one(
-        &yard.store(),
-        yard.root(),
-        None,
-        &format!("review {name}"),
-        &BTreeSet::new(),
-    )?;
-    delegate.spawn(Spawn {
+    let owns = branchyard_support::best_effort(
+        "read child ownership scope for pre-land review",
+        crate::scope::chain(&store, child),
+    )
+    .filter(|chain| !chain.is_empty())
+    .map(|chain| crate::scope::describe(&chain));
+    let brief = crate::assignment::inherited_brief_entries(&store, child);
+    let diff_handle = (diff.trim_end().chars().count() > DIFF_SHOWN
+        && crate::context_sidecar::is_local_record(parent))
+    .then(|| {
+        crate::context_sidecar::offload_text(&child.info.worktree, &format!("diff-{name}"), &diff)
+    });
+    let context = ReviewContext {
+        owns: owns.as_deref(),
+        brief: &brief,
+        diff_handle: diff_handle.flatten(),
+    };
+    let text = prompt(
+        child,
+        &parent.info.git_branch,
+        &diff,
+        &message,
+        spec,
+        &context,
+    );
+    delegate.spawn_internal(Spawn {
         prompt: text,
         harness: Some(spec.harness.clone()),
         name: Some(reviewer.clone()),
@@ -180,28 +198,61 @@ pub(crate) fn run(
     }
 }
 
-/// The reviewer's prompt: the child's task, its diff, its final message,
-/// the rubric and the answer's form.
+/// Additional context passed into [`prompt`]: ownership scope, inherited
+/// shared brief, and an optional lossless Straitjacket handle for oversized diffs.
+pub(crate) struct ReviewContext<'a> {
+    pub owns: Option<&'a str>,
+    pub brief: &'a [String],
+    pub diff_handle: Option<crate::context_sidecar::OffloadedHandle>,
+}
+
+/// The reviewer's prompt: the child's task, its ownership scope and shared
+/// brief (when present), its diff, its final message, the rubric and the
+/// answer's form.
 pub(crate) fn prompt(
     child: &Record,
     target: &str,
     diff: &str,
     message: &str,
     spec: &ReviewSpec,
+    context: &ReviewContext<'_>,
 ) -> String {
     let name = &child.info.name;
     let mut text = format!(
         "<branchyard-review>\n\
          You are reviewing {name}'s work before it is integrated into its parent's branch \
          {target}. Read it and judge it; change nothing, since nothing you write is kept.\n\n\
-         ## Its task\n\n{}\n\n## Its changes\n\n```diff\n{}\n```\n",
+         ## Its task\n\n{}\n",
         child.info.prompt.trim(),
+    );
+    if let Some(scope) = context.owns.filter(|s| !s.trim().is_empty()) {
+        text.push_str(&format!("\n## Paths it owns\n\n{}\n", scope.trim()));
+    }
+    if !context.brief.is_empty() {
+        let joined = context.brief.join("\n\n");
+        text.push_str(&format!(
+            "\n## Shared brief\n\n{}\n",
+            cut_tail(
+                joined.trim(),
+                DIFF_SHOWN,
+                "the rest of the shared brief is not shown"
+            )
+        ));
+    }
+    text.push_str(&format!(
+        "\n## Its changes\n\n```diff\n{}\n```\n",
         cut_tail(
             diff.trim_end(),
             DIFF_SHOWN,
             "the rest of the diff is not shown"
         )
-    );
+    ));
+    if let Some(handle) = &context.diff_handle {
+        text.push_str(&format!(
+            "\nFull diff ({} bytes) stored in Straitjacket handle `{}` (`ctx get {}`).\n",
+            handle.total_bytes, handle.ref_id, handle.ref_id
+        ));
+    }
     if !message.trim().is_empty() {
         text.push_str(&format!(
             "\n## Its final message\n\n{}\n",

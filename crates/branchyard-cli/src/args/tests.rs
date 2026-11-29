@@ -1327,8 +1327,34 @@ fn checkpoint_try_and_compare_commands() {
 
 #[test]
 fn inspection_commands() {
-    assert_eq!(parse_str("ls").unwrap(), Command::Ls { json: false });
-    assert_eq!(parse_str("ls --json").unwrap(), Command::Ls { json: true });
+    assert_eq!(
+        parse_str("ls").unwrap(),
+        Command::Ls {
+            active: false,
+            status: Vec::new(),
+            json: false,
+        }
+    );
+    assert_eq!(
+        parse_str("ls --json").unwrap(),
+        Command::Ls {
+            active: false,
+            status: Vec::new(),
+            json: true,
+        }
+    );
+    assert_eq!(
+        parse_str("ls --active --status ready,failed").unwrap(),
+        Command::Ls {
+            active: true,
+            status: vec!["ready,failed".into()],
+            json: false,
+        }
+    );
+    assert_eq!(
+        parse_str("status --json").unwrap(),
+        Command::Status { json: true }
+    );
     assert_eq!(
         parse_str("show b --json").unwrap(),
         Command::Show {
@@ -1339,7 +1365,19 @@ fn inspection_commands() {
     );
     assert_eq!(
         parse_str("diff b").unwrap(),
-        Command::Diff { branch: "b".into() }
+        Command::Diff {
+            branch: "b".into(),
+            stat: false,
+            json: false,
+        }
+    );
+    assert_eq!(
+        parse_str("diff b --stat --json").unwrap(),
+        Command::Diff {
+            branch: "b".into(),
+            stat: true,
+            json: true,
+        }
     );
     assert_eq!(
         parse_str("log b").unwrap(),
@@ -1548,7 +1586,22 @@ fn inspection_commands() {
         } if only.as_deref() == Some("harnesses") && npm_registry == "http://127.0.0.1:1"
     ));
     assert!(err("catalog refresh --only models").contains("invalid value"));
-    assert!(err("diff b --json").contains("unexpected argument '--json'"));
+    assert_eq!(
+        parse_str("diff b --json").unwrap(),
+        Command::Diff {
+            branch: "b".into(),
+            stat: false,
+            json: true,
+        }
+    );
+    assert_eq!(
+        parse_str("diff b --stat").unwrap(),
+        Command::Diff {
+            branch: "b".into(),
+            stat: true,
+            json: false,
+        }
+    );
 }
 
 #[test]
@@ -1927,7 +1980,14 @@ fn globals_go_before_or_after_the_command() {
     assert_eq!(before.globals, expected);
     let quiet = parse_from(split_words("by watch --no-notify").unwrap()).unwrap();
     assert!(quiet.globals.no_notify);
-    assert_eq!(before.command, Some(Command::Ls { json: true }));
+    assert_eq!(
+        before.command,
+        Some(Command::Ls {
+            active: false,
+            status: Vec::new(),
+            json: true,
+        })
+    );
     let after = parse_from(
         split_words("by ls --json --remote http://h:1 --repo app --token-file t").unwrap(),
     )

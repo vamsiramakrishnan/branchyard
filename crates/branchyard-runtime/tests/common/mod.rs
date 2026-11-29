@@ -31,6 +31,7 @@ pub fn open(dir: &Path, mode: SessionMode) -> Open {
         max_budget_usd: None,
         mcp_servers: Vec::new(),
         instructions: None,
+        instructions_changed: false,
         mcp_config_file: None,
         remote_mcp_servers: Vec::new(),
         permission_profile: None,

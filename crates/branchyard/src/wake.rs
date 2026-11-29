@@ -110,6 +110,125 @@ pub(crate) fn unsettled(status: &BranchStatus) -> bool {
     )
 }
 
+/// Whether `waiting_branch` (currently [`BranchStatus::Waiting`]) cannot make
+/// progress without parent intervention — for example, it waits via
+/// [`crate::graph::After::Integrated`] on a prerequisite that is `Ready` but
+/// not auto-landing (or was left for the parent), or it waits on a
+/// prerequisite in [`BranchStatus::AwaitingPlanApproval`], directly or
+/// transitively.
+fn is_blocked_on_parent(
+    store: &Store,
+    waiting_branch: &str,
+    landable: &BTreeSet<String>,
+    visiting: &mut BTreeSet<String>,
+) -> bool {
+    if !visiting.insert(waiting_branch.to_owned()) {
+        return false;
+    }
+    let parent_git_branch = best_effort(
+        "read waiting branch record to check wake readiness",
+        store.backend().read(waiting_branch),
+    )
+    .flatten()
+    .and_then(|r| r.info.parent)
+    .and_then(|parent| {
+        best_effort(
+            "read parent record to check wake readiness",
+            store.backend().read(&parent),
+        )
+        .flatten()
+    })
+    .map(|p| p.info.git_branch);
+    let deps = best_effort(
+        "read prerequisites to check wake readiness",
+        store.graph().prerequisites(waiting_branch),
+    )
+    .unwrap_or_default();
+    let mut blocked = false;
+    for dep in deps {
+        let prereq = best_effort(
+            "read prerequisite record to check wake readiness",
+            store.backend().read(&dep.prerequisite),
+        )
+        .flatten();
+        let needs_parent = match prereq {
+            None => true,
+            Some(p) => match (&p.info.status, dep.after) {
+                (BranchStatus::Running | BranchStatus::WaitingOnChildren, _) => false,
+                (BranchStatus::AwaitingPlanApproval, _) => true,
+                (BranchStatus::Ready, crate::graph::After::Integrated) => {
+                    if !crate::land::pending(&p) {
+                        true
+                    } else if landable.contains(&p.info.name) {
+                        false
+                    } else {
+                        // A pending prerequisite under another parent (e.g. a
+                        // grandchild) may still be landable under its own
+                        // parent.
+                        let own_landable = p.info.parent.as_deref().is_some_and(|own_parent| {
+                            crate::land::landable_children(store, own_parent).contains(&p.info.name)
+                        });
+                        !own_landable
+                    }
+                }
+                (BranchStatus::Ready, crate::graph::After::Settled) => false,
+                (BranchStatus::NoChanges, _) => false,
+                (BranchStatus::Merged { target, .. }, crate::graph::After::Integrated) => {
+                    parent_git_branch.as_deref() != Some(target.as_str())
+                }
+                (BranchStatus::Merged { .. }, crate::graph::After::Settled) => false,
+                (BranchStatus::Waiting, _) => {
+                    is_blocked_on_parent(store, &p.info.name, landable, visiting)
+                }
+                (
+                    BranchStatus::Failed { .. }
+                    | BranchStatus::Interrupted
+                    | BranchStatus::BudgetExceeded { .. }
+                    | BranchStatus::Blocked { .. }
+                    | BranchStatus::Discarded { .. },
+                    _,
+                ) => true,
+            },
+        };
+        if needs_parent {
+            blocked = true;
+            break;
+        }
+    }
+    visiting.remove(waiting_branch);
+    blocked
+}
+
+/// Whether `parent` still has engine-driven work below it: any descendant is
+/// `Running` or `WaitingOnChildren`, any `Ready` child can currently form a
+/// landable batch, or any `Waiting` descendant is not blocked on parent
+/// intervention (e.g. ready to be claimed or waiting on capacity).
+pub(crate) fn has_active_work(store: &Store, parent: &str, below: &[crate::BranchInfo]) -> bool {
+    if below.iter().any(|info| {
+        matches!(
+            info.status,
+            BranchStatus::Running | BranchStatus::WaitingOnChildren
+        )
+    }) {
+        return true;
+    }
+    let landable: BTreeSet<String> = crate::land::landable_children(store, parent)
+        .into_iter()
+        .collect();
+    if !landable.is_empty() {
+        return true;
+    }
+    for info in below {
+        if info.status == BranchStatus::Waiting {
+            let mut visiting = BTreeSet::new();
+            if !is_blocked_on_parent(store, &info.name, &landable, &mut visiting) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Whether a held-on descendant that settled in `status` still waits for
 /// its parent: one already merged or discarded was dealt with during the
 /// hold, so a cut hold does not wake its parent for it.
@@ -156,9 +275,19 @@ pub(crate) fn park(
     }
     let store = yard.store();
     let below = delegation::descendants(&store, &record.info.name)?;
+    let landable: BTreeSet<String> = crate::land::landable_children(&store, &record.info.name)
+        .into_iter()
+        .collect();
     let running: Vec<String> = below
         .iter()
-        .filter(|info| unsettled(&info.status))
+        .filter(|info| match info.status {
+            BranchStatus::Running | BranchStatus::WaitingOnChildren => true,
+            BranchStatus::Waiting => {
+                let mut visiting = BTreeSet::new();
+                !is_blocked_on_parent(&store, &info.name, &landable, &mut visiting)
+            }
+            _ => false,
+        })
         .map(|info| info.name.clone())
         .collect();
     let unseen: Vec<String> = below
@@ -167,18 +296,21 @@ pub(crate) fn park(
         .map(|info| info.name.clone())
         .collect();
     // Children it left to the engine to land, ready now: they land while
-    // it waits, and its wake says what landed (`crate::land`).
-    let landing: Vec<String> = crate::land::pending_children(&store, &record.info.name)
+    // it waits, and its wake says what landed (`crate::land`). Only park
+    // solely for landing if at least one batch can actually land now (so a
+    // shared-check child waiting on an unapproved plan sibling does not
+    // cause an infinite park/wake loop).
+    let pending: Vec<String> = crate::land::pending_children(&store, &record.info.name)
         .into_iter()
         .filter(|name| !running.contains(name) && !unseen.contains(name))
         .collect();
-    if running.is_empty() && unseen.is_empty() && landing.is_empty() {
+    if running.is_empty() && unseen.is_empty() && landable.is_empty() {
         return Ok(());
     }
     let on: Vec<String> = running
         .iter()
         .chain(&unseen)
-        .chain(&landing)
+        .chain(&pending)
         .cloned()
         .collect();
     if record.wakes >= max_wakes {
@@ -336,9 +468,7 @@ pub(crate) fn look(yard: &Yard, name: &str, given: Option<&TaskOptions>) -> Resu
         return Ok(false);
     };
     let below = delegation::descendants(&store, name)?;
-    if below.iter().any(|info| unsettled(&info.status))
-        || !crate::land::pending_children(&store, name).is_empty()
-    {
+    if has_active_work(&store, name, &below) {
         return Ok(false);
     }
     let parked = record.parked.clone().unwrap_or_else(|| Parked {
@@ -461,7 +591,35 @@ fn unpark(
     Ok(())
 }
 
-/// The prompt of a wake: what each child did, and what the parent can do.
+/// Label for `descendant` relative to `ancestor`: its own name for a direct
+/// child, or `name (under parent)` (or `name (under lead/sublead)` for deeper
+/// subtrees) when it is a grandchild or deeper descendant.
+fn descendant_label(store: &Store, ancestor: &str, descendant: &Record) -> String {
+    let mut chain = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut current = descendant.info.parent.clone();
+    while let Some(parent) = current {
+        if parent == ancestor || !seen.insert(parent.clone()) {
+            break;
+        }
+        chain.push(parent.clone());
+        current = branchyard_support::best_effort(
+            "read ancestor record for wake label",
+            store.backend().read(&parent),
+        )
+        .flatten()
+        .and_then(|r| r.info.parent);
+    }
+    if chain.is_empty() {
+        descendant.info.name.clone()
+    } else {
+        chain.reverse();
+        format!("{} (under {})", descendant.info.name, chain.join("/"))
+    }
+}
+
+/// The prompt of a wake: what each waited descendant (direct children and
+/// deeper descendants in `parked.on`) did, and what the parent can do.
 pub(crate) fn summary(
     store: &Store,
     record: &Record,
@@ -475,24 +633,25 @@ pub(crate) fn summary(
         record.wakes + 1
     ));
     text.push('\n');
-    let mut others = Vec::new();
+    let mut waited_order: Vec<String> = Vec::new();
+    let mut waited_seen: BTreeSet<String> = BTreeSet::new();
     for child in &record.info.children {
-        let Ok(Some(found)) = store.backend().read(child) else {
+        if parked.on.iter().any(|name| name == child) && waited_seen.insert(child.clone()) {
+            waited_order.push(child.clone());
+        }
+    }
+    for name in &parked.on {
+        if waited_seen.insert(name.clone()) {
+            waited_order.push(name.clone());
+        }
+    }
+    for branch in &waited_order {
+        let Ok(Some(found)) = store.backend().read(branch) else {
             continue;
         };
         let info = &found.info;
-        let waited = parked.on.iter().any(|name| name == child);
-        if !waited {
-            // Merged or set aside, there is nothing left to do with it.
-            if !matches!(
-                info.status,
-                BranchStatus::Merged { .. } | BranchStatus::Discarded { .. }
-            ) {
-                others.push(format!("{child} ({})", status_text(&info.status)));
-            }
-            continue;
-        }
-        text.push_str(&format!("\n- {child}: {}", status_text(&info.status)));
+        let label = descendant_label(store, &record.info.name, &found);
+        text.push_str(&format!("\n- {label}: {}", status_text(&info.status)));
         match &info.candidate {
             Some(c) => {
                 text.push_str(&format!(
@@ -516,11 +675,11 @@ pub(crate) fn summary(
         // A log that cannot be read does not stop the wake (the parent would
         // stay parked), and does not read as an empty one (its result would
         // read as owed and not given): the parent is told what is missing.
-        let events = match record::read(store, child) {
+        let events = match record::read(store, branch) {
             Ok(events) => events,
             Err(error) => {
                 branchyard_support::best_effort(
-                    &format!("read the log of {child} for a wake"),
+                    &format!("read the log of {branch} for a wake"),
                     Err::<(), _>(&error),
                 );
                 text.push_str(&format!(
@@ -543,9 +702,21 @@ pub(crate) fn summary(
             };
             text.push_str(&format!("  last message: {}", quoted.replace('\n', "\n  ")));
             text.push('\n');
+            if count > LAST_MESSAGE_MAX && crate::context_sidecar::is_local_record(record) {
+                if let Some(handle) = crate::context_sidecar::offload_text(
+                    &record.info.worktree,
+                    &format!("message-{branch}"),
+                    last,
+                ) {
+                    text.push_str(&format!(
+                        "  full message ({} bytes): `ctx get {}`\n",
+                        handle.total_bytes, handle.ref_id
+                    ));
+                }
+            }
         }
         if let Some(line) = contract::wake_line(
-            child,
+            branch,
             found.result_contract.as_ref(),
             contract::latest(&events).as_ref(),
             RESULT_SHOWN,
@@ -563,6 +734,40 @@ pub(crate) fn summary(
                  session stopped: {}\n",
                 tasks.join(", ")
             ));
+        }
+    }
+    let mut others = Vec::new();
+    let mut other_seen: BTreeSet<String> = waited_seen;
+    for child in &record.info.children {
+        if !other_seen.insert(child.clone()) {
+            continue;
+        }
+        let Ok(Some(found)) = store.backend().read(child) else {
+            continue;
+        };
+        // Merged or set aside, there is nothing left to do with it.
+        if !matches!(
+            found.info.status,
+            BranchStatus::Merged { .. } | BranchStatus::Discarded { .. }
+        ) {
+            others.push(format!("{child} ({})", status_text(&found.info.status)));
+        }
+    }
+    if let Ok(descendants) = delegation::descendants(store, &record.info.name) {
+        for info in descendants {
+            if !other_seen.insert(info.name.clone()) {
+                continue;
+            }
+            if matches!(
+                info.status,
+                BranchStatus::Merged { .. } | BranchStatus::Discarded { .. }
+            ) {
+                continue;
+            }
+            if let Ok(Some(found)) = store.backend().read(&info.name) {
+                let label = descendant_label(store, &record.info.name, &found);
+                others.push(format!("{label} ({})", status_text(&found.info.status)));
+            }
         }
     }
     if !others.is_empty() {
@@ -608,7 +813,8 @@ pub(crate) fn status_text(status: &BranchStatus) -> String {
 }
 
 /// For a branch whose last turn its engine lost: what its next turn's
-/// prompt starts with, saying what happened and where its children are.
+/// prompt starts with, saying what happened and where its children (and any
+/// deeper descendants) are.
 pub(crate) fn recovered_note(store: &Store, record: &Record, reason: &str) -> String {
     let mut text = format!("{RECOVERED_OPEN}\n");
     text.push_str(&format!(
@@ -620,13 +826,31 @@ pub(crate) fn recovered_note(store: &Store, record: &Record, reason: &str) -> St
          have happened; check before you repeat one."
     ));
     text.push('\n');
-    let children: Vec<String> = record
-        .info
-        .children
-        .iter()
-        .filter_map(|child| store.backend().read(child).ok().flatten())
-        .map(|child| format!("{} ({})", child.info.name, status_text(&child.info.status)))
-        .collect();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut children: Vec<String> = Vec::new();
+    for child in &record.info.children {
+        if !seen.insert(child.clone()) {
+            continue;
+        }
+        if let Ok(Some(found)) = store.backend().read(child) {
+            children.push(format!(
+                "{} ({})",
+                found.info.name,
+                status_text(&found.info.status)
+            ));
+        }
+    }
+    if let Ok(descendants) = delegation::descendants(store, &record.info.name) {
+        for info in descendants {
+            if !seen.insert(info.name.clone()) {
+                continue;
+            }
+            if let Ok(Some(found)) = store.backend().read(&info.name) {
+                let label = descendant_label(store, &record.info.name, &found);
+                children.push(format!("{label} ({})", status_text(&found.info.status)));
+            }
+        }
+    }
     if !children.is_empty() {
         text.push_str(&format!(
             "Your children now: {}. `by children` and `by inspect <child>` say more.",

@@ -1026,6 +1026,18 @@ impl Delegate {
         }
     }
 
+    /// Spawn an engine-internal ephemeral helper (such as a read-only pre-land
+    /// reviewer) under this branch's budget and harness envelope without
+    /// requiring a rig seat or consuming `max_children`.
+    pub(crate) fn spawn_internal(&self, spawn: Spawn) -> Result<Spawned, Error> {
+        match &self.via {
+            Via::Local(local) => local.spawn_internal(&spawn),
+            Via::Remote(_) => Err(Error::Denied(
+                "internal engine spawn requires a local delegate".into(),
+            )),
+        }
+    }
+
     /// Create the children of `plan` as one graph proposal, all or none,
     /// with its brief added to this branch's shared brief before any of
     /// them starts. Those that wait for nothing start at once; returns once
@@ -2904,10 +2916,23 @@ impl Local {
     }
 
     fn spawn(&self, request: &Spawn) -> Result<Spawned, Error> {
+        self.spawn_with(request, false)
+    }
+
+    fn spawn_internal(&self, request: &Spawn) -> Result<Spawned, Error> {
+        self.spawn_with(request, true)
+    }
+
+    fn spawn_with(&self, request: &Spawn, internal: bool) -> Result<Spawned, Error> {
         let span = self.delegating("spawn");
         let _in = span.enter();
         let result = self
-            .try_apply_graph(&[Edit::Spawn(Box::new(request.clone()))], None, None)
+            .try_apply_graph_with(
+                &[Edit::Spawn(Box::new(request.clone()))],
+                None,
+                None,
+                internal,
+            )
             .and_then(|applied| {
                 applied
                     .spawned
@@ -3076,6 +3101,16 @@ impl Local {
         expected: Option<u64>,
         brief: Option<&str>,
     ) -> Result<GraphApplied, Error> {
+        self.try_apply_graph_with(edits, expected, brief, false)
+    }
+
+    fn try_apply_graph_with(
+        &self,
+        edits: &[Edit],
+        expected: Option<u64>,
+        brief: Option<&str>,
+        internal: bool,
+    ) -> Result<GraphApplied, Error> {
         let store = self.store();
         let _spawning = lock(&self.yard.hub.spawning);
         if edits.is_empty() {
@@ -3119,7 +3154,8 @@ impl Local {
         let mut taken: BTreeSet<String> = BTreeSet::new();
         for edit in edits {
             if let Edit::Spawn(request) = edit {
-                let child = self.plan_child(&caller, &grant, request, &planned, &taken)?;
+                let child =
+                    self.plan_child(&caller, &grant, request, &planned, &taken, internal)?;
                 taken.insert(child.record.info.name.clone());
                 planned.push(child);
             }
@@ -3360,17 +3396,22 @@ impl Local {
         request: &Spawn,
         planned: &[Planned],
         taken: &BTreeSet<String>,
+        internal: bool,
     ) -> Result<Planned, Error> {
         let store = self.store();
         // A removed, discarded or otherwise settled child holds no slot.
-        let live = live_children(&store, caller, None) + planned.len();
-        if live >= grant.envelope.max_children as usize {
-            return Err(Error::Denied(format!(
-                "{} already has {live} live children (running, waiting, blocked, awaiting \
-                 plan approval or waiting on its children), its envelope's max_children; settled children do not count, \
-                 so wait for one to settle, or `by discard` or `by rm` one, to free its slot",
-                self.branch
-            )));
+        // Internal ephemeral helpers (pre-land reviewers) do not consume the
+        // parent's max_children budget so a full batch can still be reviewed.
+        if !internal {
+            let live = live_children(&store, caller, None) + planned.len();
+            if live >= grant.envelope.max_children as usize {
+                return Err(Error::Denied(format!(
+                    "{} already has {live} live children (running, waiting, blocked, awaiting \
+                     plan approval or waiting on its children), its envelope's max_children; settled children do not count, \
+                     so wait for one to settle, or `by discard` or `by rm` one, to free its slot",
+                    self.branch
+                )));
+            }
         }
         if request.prompt.trim().is_empty() {
             return Err(Error::Denied("a child needs a prompt".into()));
@@ -3387,7 +3428,7 @@ impl Local {
             }
             _ => request,
         };
-        let seated = self.seat(caller, grant, request, planned)?;
+        let seated = self.seat(caller, grant, request, planned, internal)?;
         let filled;
         let request = match &seated {
             Some((name, seat, below)) => {
@@ -3679,9 +3720,11 @@ impl Local {
         grant: &Grant,
         request: &Spawn,
         planned: &[Planned],
+        internal: bool,
     ) -> Result<Option<(String, Seat, Seats)>, Error> {
         let seats = match (&grant.seats, &request.seat) {
             (None, None) => return Ok(None),
+            (Some(_), None) if internal => return Ok(None),
             (None, Some(seat)) => {
                 return Err(Error::Denied(format!(
                     "{} is not in a rig, so it has no seat {seat} to fill; spawn without a seat",
@@ -5922,6 +5965,8 @@ Checks on the merged result: \
             credential: None,
 
             result_contract: None,
+            instructions_digest: None,
+            capabilities_digest: None,
         }
     }
 

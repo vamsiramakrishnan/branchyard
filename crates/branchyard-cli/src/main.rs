@@ -153,6 +153,12 @@ fn main() -> ExitCode {
     let Some(command) = cli.command else {
         return errors::finish(setup_cmd::card(), errors::wants_json(&argv));
     };
+    if let Command::Status { json } = &command {
+        return errors::finish(
+            setup_cmd::status(*json || errors::wants_json(&argv)),
+            *json || errors::wants_json(&argv),
+        );
+    }
     // Run by a Claude Code session on every prompt and redraw: the
     // configuration only to find the yard, no logging, and never a failure, whatever the
     // repository holds (docs/harness-integration.md).
@@ -655,7 +661,12 @@ fn dispatch(env: &Env, target: &Target, command: Command) -> commands::Outcome {
             },
         ),
         Command::Reincarnate { branch, task } => commands::reincarnate(env, target, &branch, &task),
-        Command::Ls { json } => commands::ls(env, target, json),
+        Command::Status { json } => setup_cmd::status(json),
+        Command::Ls {
+            active,
+            status,
+            json,
+        } => commands::ls(env, target, json, active, &status),
         Command::Stats { json } => stats_cmd::main(env, target, json),
         Command::Trace {
             branch,
@@ -684,7 +695,7 @@ fn dispatch(env: &Env, target: &Target, command: Command) -> commands::Outcome {
             json,
             refresh,
         } => commands::show(env, target, &branch, json, refresh),
-        Command::Diff { branch } => commands::diff(env, target, &branch),
+        Command::Diff { branch, stat, json } => commands::diff(env, target, &branch, stat, json),
         Command::Log {
             branch,
             json,
@@ -793,13 +804,22 @@ fn dispatch(env: &Env, target: &Target, command: Command) -> commands::Outcome {
             plan,
             brief,
             land,
+            review,
             parent,
             json,
             perms,
         } => {
             let mut task = args::TaskArgs::default();
             perms.apply(&mut task);
-            commands::delegate(env, target, &plan, (brief, land), parent, &task, json)
+            commands::delegate(
+                env,
+                target,
+                &plan,
+                (brief, land, review),
+                parent,
+                &task,
+                json,
+            )
         }
         Command::Brief {
             text,

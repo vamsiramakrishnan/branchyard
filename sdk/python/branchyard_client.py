@@ -87,12 +87,14 @@ __all__ = [
     "Client",
     "ConflictError",
     "Conversation",
+    "Decision",
     "Delegator",
     "DeniedError",
     "Effect",
     "EventStream",
     "FeedEntry",
     "Grant",
+    "Ground",
     "IdempotencyKeyReusedError",
     "Inspection",
     "InvalidRequestError",
@@ -151,19 +153,28 @@ class BranchyardError(Exception):
     `code` is stable (`docs/server.md#errors`), and `kind` is the same
     value under the name `by --json` gives it, so one `except` and one
     attribute read serve both. `message` is for people, `detail` the
-    code's extra data (`{}` when it has none), `status` the HTTP status (0
+    code's extra data (`{}` when it has none), `next` the suggested
+    follow-up commands (`()` when none), `status` the HTTP status (0
     from `by`). `sdk/python/branchyard.py` raises these same classes."""
 
     # The failed operation, when the error is one's: `OperationFailedError`,
     # and a `Delegator`'s errors over HTTP.
     operation: Optional["Operation"] = None
 
-    def __init__(self, code: str, message: str, detail: Optional[JSON] = None, status: int = 0):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        detail: Optional[JSON] = None,
+        status: int = 0,
+        next: Optional[Sequence[str]] = None,
+    ):
         super().__init__(message)
         self.code = code
         self.message = message
         self.detail = detail or {}
         self.status = status
+        self.next: tuple[str, ...] = tuple(str(h) for h in next) if next else ()
 
     @property
     def kind(self) -> str:
@@ -193,12 +204,18 @@ class UnauthorizedError(BranchyardError):
 class NotFoundError(BranchyardError):
     """`unknown_repo`, `unknown_branch`, `unknown_operation`,
     `unknown_trigger`, `unknown_checkpoint`, `unknown_knowledge`,
-    `unknown_message` or `not_found`: no such thing, or another tenant's."""
+    `unknown_memory`, `unknown_message`, `unknown_preset`,
+    `unknown_artifact`, `unknown_effect`, `unknown_skill`,
+    `unknown_preview_asset` or `not_found`: no such thing, or another
+    tenant's."""
 
 
 class DeniedError(BranchyardError):
-    """`denied`, `scope_required` or `repo_not_allowed`: the caller's
-    principal, the envelope or the branch's authority refused it."""
+    """`denied`, `scope_required`, `repo_not_allowed`, `policy_changed`,
+    `policy_denied`, `member_policy_denied`, `workspace_access_denied`,
+    `tool_not_allowed` or `connector_over_ceiling`: the caller's
+    principal, the policy, the envelope or the branch's authority refused
+    it."""
 
 
 class NotAllowedError(BranchyardError):
@@ -206,14 +223,16 @@ class NotAllowedError(BranchyardError):
     `connectors_not_configured`, `delegation_not_allowed`,
     `command_not_allowed`, `provider_not_allowed`, `secret_not_allowed`,
     `unapproved_tools_not_allowed`, `precheck_not_allowed`,
-    `push_not_enabled`."""
+    `push_not_enabled`, `preset_required`."""
 
 
 class InvalidRequestError(BranchyardError):
-    """`invalid_request`, `invalid_name`, `unknown_harness`,
-    `cursor_out_of_range`, `unsupported_media_type`, `body_too_large`.
-    `field` names the request field that broke a rule when the server says
-    which (`Repo.report_status`: `state`, `summary` or `link`)."""
+    """`invalid_request`, `invalid_name`, `invalid_rig`, `invalid_memory`,
+    `invalid_plan`, `unknown_harness`, `cursor_out_of_range`,
+    `unsupported_media_type`, `body_too_large`, `preset_choice_unavailable`,
+    `usage`, `config`. `field` names the request field that broke a rule
+    when the server says which (`Repo.report_status`: `state`, `summary` or
+    `link`; `preset_choice_unavailable`: `harness` or `model`)."""
 
     @property
     def field(self) -> Optional[str]:
@@ -250,20 +269,24 @@ class SteerRefusedError(BranchyardError):
 
 
 class UnsupportedError(BranchyardError):
-    """`unsupported` or `harness_unavailable`: the harness cannot do this
-    (take input mid-turn, choose a model), or cannot run here."""
+    """`unsupported`, `harness_unavailable`, `issue_unavailable` or
+    `tool_unavailable`: the harness or tool cannot do this or cannot run
+    here."""
 
 
 class ConflictError(BranchyardError):
-    """An engine refusal: `branch_exists`, `no_candidate`, `target_moved`,
-    `conflict`, `dirty_target`, `already_merged`, `fenced`,
+    """An engine or workspace refusal: `branch_exists`, `no_candidate`,
+    `target_moved`, `conflict`, `dirty_target`, `already_merged`, `fenced`,
     `detached_head`, `trigger_exists`, `no_plan`, `stale_revision`,
-    `checkpoint_unavailable`, `service_held`, `invalid_candidate`."""
+    `revision_conflict`, `stale_workspace_operation`,
+    `checkpoint_unavailable`, `service_held`, `invalid_candidate`,
+    `workspace_busy`, `producer_busy`."""
 
 
 class StaleRevisionError(ConflictError):
-    """`stale_revision`: a graph proposal was made against a revision that
-    moved on; read the graph again."""
+    """`stale_revision`, `revision_conflict` or
+    `stale_workspace_operation`: a graph proposal or workspace action was
+    made against a revision that moved on; inspect again before retrying."""
 
 
 class CheckFailedError(BranchyardError):
@@ -315,8 +338,16 @@ class QuotaExceededError(BranchyardError):
     """`quota_exceeded` or `rate_limited`; `retry_after` seconds when the
     server said."""
 
-    def __init__(self, code: str, message: str, detail: Optional[JSON] = None, status: int = 0, retry_after=None):
-        super().__init__(code, message, detail, status)
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        detail: Optional[JSON] = None,
+        status: int = 0,
+        retry_after=None,
+        next: Optional[Sequence[str]] = None,
+    ):
+        super().__init__(code, message, detail, status, next=next)
         self.retry_after: Optional[float] = retry_after
 
 
@@ -423,10 +454,20 @@ _BY_CODE: dict[str, Callable[..., BranchyardError]] = {
     "unknown_knowledge": NotFoundError,
     "unknown_memory": NotFoundError,
     "unknown_message": NotFoundError,
+    "unknown_preset": NotFoundError,
+    "unknown_artifact": NotFoundError,
+    "unknown_effect": NotFoundError,
+    "unknown_skill": NotFoundError,
     "unknown_preview_asset": NotFoundError,
     "denied": DeniedError,
     "scope_required": DeniedError,
     "repo_not_allowed": DeniedError,
+    "policy_changed": DeniedError,
+    "policy_denied": DeniedError,
+    "member_policy_denied": DeniedError,
+    "workspace_access_denied": DeniedError,
+    "tool_not_allowed": DeniedError,
+    "connector_over_ceiling": DeniedError,
     "connectors_not_configured": NotAllowedError,
     "delegation_not_allowed": NotAllowedError,
     "command_not_allowed": NotAllowedError,
@@ -435,20 +476,29 @@ _BY_CODE: dict[str, Callable[..., BranchyardError]] = {
     "unapproved_tools_not_allowed": NotAllowedError,
     "precheck_not_allowed": NotAllowedError,
     "push_not_enabled": NotAllowedError,
+    "preset_required": NotAllowedError,
     "invalid_request": InvalidRequestError,
     "invalid_name": InvalidRequestError,
+    "invalid_rig": InvalidRequestError,
+    "invalid_memory": InvalidRequestError,
+    "invalid_plan": InvalidRequestError,
     "unknown_harness": InvalidRequestError,
     "cursor_out_of_range": InvalidRequestError,
     "unsupported_media_type": InvalidRequestError,
     "body_too_large": InvalidRequestError,
     "invalid_pairing_code": InvalidRequestError,
     "invalid_source_title": InvalidRequestError,
+    "preset_choice_unavailable": InvalidRequestError,
+    "usage": InvalidRequestError,
+    "config": InvalidRequestError,
     "branch_busy": BranchBusyError,
     "running": RunningError,
     "not_running": NotRunningError,
     "steer_refused": SteerRefusedError,
     "unsupported": UnsupportedError,
     "harness_unavailable": UnsupportedError,
+    "issue_unavailable": UnsupportedError,
+    "tool_unavailable": UnsupportedError,
     "branch_exists": ConflictError,
     "no_candidate": ConflictError,
     "target_moved": ConflictError,
@@ -460,16 +510,21 @@ _BY_CODE: dict[str, Callable[..., BranchyardError]] = {
     "trigger_exists": ConflictError,
     "no_plan": ConflictError,
     "stale_revision": StaleRevisionError,
+    "revision_conflict": StaleRevisionError,
+    "stale_workspace_operation": StaleRevisionError,
     "checkpoint_unavailable": ConflictError,
     "stale_candidate": ConflictError,
     "service_held": ConflictError,
     "invalid_candidate": ConflictError,
+    "workspace_busy": ConflictError,
+    "producer_busy": ConflictError,
     "check_failed": CheckFailedError,
     "check_timed_out": CheckTimedOutError,
     "check_not_started": CheckNotStartedError,
     "quota_exceeded": QuotaExceededError,
     "rate_limited": QuotaExceededError,
     "idempotency_key_reused": IdempotencyKeyReusedError,
+    "idempotency_conflict": IdempotencyKeyReusedError,
 }
 
 # Server-side failures by the kinds `by --json` gives them; the server's
@@ -488,11 +543,20 @@ def error_for(status: int, body: Any, headers: Optional[dict[str, str]] = None) 
     value = (headers or {}).get("retry-after")
     if value and value.strip().isdigit():
         retry_after = float(value)
-    return error_for_code(code, str(error.get("message", code)), error.get("detail"), status, retry_after)
+    hints = error.get("next")
+    next_hints = tuple(str(h) for h in hints) if isinstance(hints, list) else None
+    return error_for_code(
+        code, str(error.get("message", code)), error.get("detail"), status, retry_after, next=next_hints
+    )
 
 
 def error_for_code(
-    code: str, message: str, detail: Any = None, status: int = 0, retry_after: Optional[float] = None
+    code: str,
+    message: str,
+    detail: Any = None,
+    status: int = 0,
+    retry_after: Optional[float] = None,
+    next: Optional[Sequence[str]] = None,
 ) -> BranchyardError:
     """The exception for an error `code`, the server's or the `kind` `by
     --json` prints, else by `status` (5xx `ServerError`, the rest
@@ -501,10 +565,10 @@ def error_for_code(
     message = _with_fix(code, message, detail)
     cls = _BY_CODE.get(code)
     if cls is QuotaExceededError:
-        return QuotaExceededError(code, message, detail, status, retry_after)
+        return QuotaExceededError(code, message, detail, status, retry_after, next=next)
     if cls is None:
         cls = ServerError if status >= 500 or code in _BY_FAILURES else BranchyardError
-    return cls(code, message, detail, status)
+    return cls(code, message, detail, status, next=next)
 
 
 # ---------------------------------------------------------------------------
@@ -742,7 +806,10 @@ class BranchInfo(Record):
     def settled(self) -> bool:
         """Not running, waiting, blocked, waiting on children or awaiting
         plan approval."""
-        return self.state not in ("running", "waiting", "blocked", "waiting_on_children", "awaiting_plan_approval")
+        return self.state not in _LIVE_STATES
+
+
+_LIVE_STATES = ("running", "waiting", "blocked", "waiting_on_children", "awaiting_plan_approval")
 
 
 class StatusReport(Record):
@@ -802,7 +869,8 @@ class CheckReport(Record):
     `inherited_from`, `work` (a commit), `target` (the parent's git branch
     it was merged into), `checked` (the commit the check ran on),
     `outcome` (`passed`, `failed`, `timed_out`, `not_started`, or `not_run`
-    when there is no check or `conflicts` names files), `conflicts` and
+    when there is no check or `conflicts` names files), `conflicts`,
+    `outside_scope` (paths changed outside the branch's owned paths), and
     `output_tail`. From `Operation.check_report`."""
 
     branch: str
@@ -812,9 +880,17 @@ class CheckReport(Record):
     output_tail: Optional[str]
 
     @property
+    def outside_scope(self) -> tuple[str, ...]:
+        """Paths changed outside the branch's owned paths; empty when none."""
+        return tuple(str(path) for path in (self.get("outside_scope") or ()))
+
+    @property
     def passed(self) -> bool:
         """Whether integrating the work as it is would get past its check:
-        the check passed, or there is none and nothing conflicted."""
+        nothing outside its owned paths, and either the check passed or
+        there is none and nothing conflicted."""
+        if self.outside_scope:
+            return False
         if self.get("check") is not None:
             return self.get("outcome") == "passed"
         return not self.get("conflicts")
@@ -822,10 +898,11 @@ class CheckReport(Record):
 
 class Inspection(Record):
     """`Inspection`, as `by inspect --json`: `name`, `status`, `harness`,
-    `parent`, `children`, `depth`, `turns`, `cost_usd`, `subtree_cost_usd`,
-    `max_usd`, `remaining_usd`, `tree_remaining_usd`, `tree_capped_by`,
-    `envelope`, `allowed_harnesses`,
-    `last_message`, `check`, `model`, `grants`, `reported`, ...
+    `provider`, `isolated`, `guard`, `parent`, `children`, `depth`, `turns`,
+    `cost_usd`, `subtree_cost_usd`, `max_usd`, `remaining_usd`,
+    `tree_remaining_usd`, `tree_capped_by`, `envelope`, `allowed_harnesses`,
+    `last_message`, `check`, `model`, `grants`, `reported`, `owns`, `land`,
+    `landing`, `review`, `result_contract`, `result`, ...
     (`docs/delegation.md`)."""
 
     name: str
@@ -845,6 +922,22 @@ class Inspection(Record):
     def state(self) -> str:
         """The name of the status's state, such as `ready`; the empty string when there is none."""
         return str(self.status.get("state", ""))
+
+    @property
+    def running(self) -> bool:
+        """Whether a turn is currently running on the branch."""
+        return self.state == "running"
+
+    @property
+    def waiting(self) -> bool:
+        """Created with prerequisites that have not all settled yet."""
+        return self.state == "waiting"
+
+    @property
+    def settled(self) -> bool:
+        """Not running, waiting, blocked, waiting on children or awaiting
+        plan approval."""
+        return self.state not in _LIVE_STATES
 
     @property
     def grants(self) -> list[Grant]:
@@ -2860,8 +2953,10 @@ class Repo:
 
     def steer(self, branch: str, text: str) -> Steer:
         """`POST .../steer`: `text` joins `branch`'s running turn without
-        interrupting it. Not an operation; `RunningError`-free, but refused
-        (`steer_refused`) when no turn runs or the harness cannot."""
+        interrupting it. Not an operation; raises `NotRunningError` when no
+        turn runs, `UnsupportedError` when the harness cannot steer
+        mid-turn, and `SteerRefusedError` when the turn rejected the
+        input."""
         return Steer(self.client.post(self._branch(branch, "/steer"), {"text": text}))
 
     def cancel(self, branch: str) -> list[str]:
@@ -4412,14 +4507,14 @@ class Delegator:
     ) -> BranchInfo:
         """`branch`'s next turn with `prompt`, or with `retry` its cut-off
         one again; its `BranchInfo` (inside, `name` and `status` only)."""
+        if retry and prompt is not None:
+            raise ValueError("retry submits the cut-off turn's own prompt; give no prompt")
+        if not retry and prompt is None:
+            raise ValueError("send needs a prompt, or retry=True")
         if self.inside:
             if session_patch is not None:
                 raise DeniedError("denied", "session_patch is an operator send option; a child keeps its provisioning")
             return BranchInfo(self._by("send", branch, prompt, retry=retry))
-        if retry and prompt is not None:
-            raise DeniedError("denied", "retry submits the cut-off turn's own prompt; give no prompt")
-        if not retry and prompt is None:
-            raise DeniedError("denied", "send needs a prompt, or retry=True")
         return self._done(self._http().send(branch, prompt, retry=retry, session_patch=session_patch)).result_branches[
             0
         ]
@@ -4436,7 +4531,7 @@ class Delegator:
         `check_results`) for several. A failed check raises
         `CheckFailedError` (`CheckTimedOutError`, `CheckNotStartedError`)."""
         if not branches:
-            raise DeniedError("denied", "name at least one branch to integrate")
+            raise ValueError("name at least one branch to integrate")
         if self.inside:
             return Record(self._by("integrate", *branches))
         op = self._done(self._http().integrate(branches[0], with_=branches[1:]))
@@ -4450,6 +4545,61 @@ class Delegator:
             return CheckReport(self._by("check", branch))
         op = self._done(self._http().check(branch or self._acting("check")))
         return op.check_report or CheckReport({})
+
+    def cancel(self, branch: str) -> Record:
+        """Stop a descendant's running turn and every turn running below it."""
+        if self.inside:
+            return Record(self._by("cancel", branch))
+        repo = self._http()
+        return Record(repo.client.post(repo._branch(branch, "/cancel"), {}))
+
+    def discard(self, branch: str, reason: Optional[str] = None) -> Inspection:
+        """Set a settled descendant aside: keeps its record and cost, never integrates it."""
+        if self.inside:
+            return Inspection(self._by("discard", branch, reason))
+        return self._http().discard(branch, reason)
+
+    def children(self) -> Record:
+        """This branch's descendants (`branch`, `descendants`)."""
+        if self.inside:
+            raw = dict(self._by("children"))
+        else:
+            repo = self._http()
+            raw = dict(repo.client.get(repo._branch(self._acting("children"), "/children")))
+        raw["descendants"] = [BranchInfo(b) for b in raw.get("descendants") or ()]
+        return Record(raw)
+
+    def graph(self, branch: Optional[str] = None) -> Record:
+        """A branch's task graph (`branch`, `revision`, `children`, `dependencies`)."""
+        if self.inside:
+            return Record(self._by("graph", branch))
+        return self._http().graph(branch or self._acting("graph"))
+
+    def apply_graph(self, edits: Sequence[JSON], expected_revision: int) -> Record:
+        """Apply an atomic graph proposal against `expected_revision`; `StaleRevisionError` when it moved on."""
+        if self.inside:
+            return Record(self._by("apply_graph", list(edits), expected_revision))
+        return self._http().apply_graph(self._acting("apply_graph"), expected_revision, edits)
+
+    def approve_plan(self, branch: str, edited: Optional[str] = None) -> BranchInfo:
+        """Approve a descendant's plan awaiting approval, optionally replaced by `edited`."""
+        if self.inside:
+            return BranchInfo(self._by("approve_plan", branch, edited))
+        return self._done(self._http().approve_plan(branch, edited=edited)).result_branches[0]
+
+    def reject_plan(self, branch: str, reason: Optional[str] = None, replan: bool = False) -> BranchInfo:
+        """Reject a descendant's plan; with `replan=True`, it plans again read-only."""
+        if self.inside:
+            return BranchInfo(self._by("reject_plan", branch, reason, replan))
+        return self._done(self._http().reject_plan(branch, reason or "", replan=replan)).result_branches[0]
+
+    def answer_approval(self, id: str, allow: bool = True, reason: Optional[str] = None) -> Approval:
+        """Answer a pending approval ask from a descendant (`allow=True` or `False`)."""
+        if self.inside:
+            return Approval(self._by("answer_approval", id, allow, reason))
+        if allow:
+            return self._http().allow(id, reason=reason)
+        return self._http().deny(id, reason=reason)
 
     # -- waiting and looking -----------------------------------------------
 
@@ -4501,7 +4651,70 @@ class Delegator:
             return Message(self._by("handoff", source, to, list(artifacts or ()), note, expected))
         return self._http().handoff(source, to, artifacts or (), note, expected)
 
-    # -- reporting, as this branch -----------------------------------------
+    # -- messaging and reporting, as this branch ---------------------------
+
+    def ask(self, text: str, wait: Optional[float] = None, key: Optional[str] = None) -> Record:
+        """Ask this branch's parent a question, optionally waiting up to `wait` seconds."""
+        if self.inside:
+            raw = dict(self._by("ask", text, wait, key))
+        else:
+            raw = dict(self._http().ask(self._acting("ask"), text, wait_seconds=wait, key=key))
+        if isinstance(raw.get("message"), dict):
+            raw["message"] = Message(raw["message"])
+        if isinstance(raw.get("answer"), dict):
+            raw["answer"] = Message(raw["answer"])
+        return Record(raw)
+
+    def escalate(self, text: str) -> Message:
+        """Escalate `text` to this branch's parent (or further up if a rig seat allows)."""
+        if self.inside:
+            return Message(self._by("escalate", text))
+        return self._http().escalate(self._acting("escalate"), text)
+
+    def answer(self, message_id: int, text: str) -> Message:
+        """Answer a message from one of this branch's descendants."""
+        if self.inside:
+            return Message(self._by("answer", message_id, text))
+        return self._http().answer(self._acting("answer"), message_id, text)
+
+    def inbox(self, unread: bool = False) -> Record:
+        """Every message addressed to this branch, oldest first; `unread=True` for only unread ones."""
+        if self.inside:
+            raw = dict(self._by("inbox", unread))
+        else:
+            repo = self._http()
+            raw = dict(repo.client.get(repo._branch(self._acting("inbox"), "/inbox")))
+            if unread:
+                answered = set(raw.get("answered") or ())
+                steered = set(raw.get("steered_this_turn") or ())
+                msgs = [
+                    m
+                    for m in raw.get("messages") or ()
+                    if (not m.get("delivered") and m.get("id") not in answered) or m.get("id") in steered
+                ]
+                raw["messages"] = msgs
+                if "answered" in raw:
+                    ids = {m.get("id") for m in msgs}
+                    raw["answered"] = [i for i in raw["answered"] if i in ids]
+        raw["messages"] = [Message(m) for m in raw.get("messages") or ()]
+        return Record(raw)
+
+    def message(
+        self,
+        to: str,
+        text: str,
+        kind: Optional[str] = None,
+        payload: Optional[Any] = None,
+        key: Optional[str] = None,
+        deadline: Optional[float] = None,
+    ) -> Message:
+        """Message a sibling branch (`to`) with an optional registered `kind`, `payload`, `key`, and `deadline` (seconds from now)."""
+        if self.inside:
+            return Message(self._by("message", to, text, kind, payload, key, deadline))
+        deadline_ms = int((time.time() + deadline) * 1000) if deadline is not None else None
+        return self._http().message(
+            self._acting("message"), to, text, kind=kind, payload=payload, key=key, deadline_ms=deadline_ms
+        )
 
     def report(self, text: str, result: Optional[Any] = None) -> Message:
         """Report to this branch's parent, with `result` as its answer."""

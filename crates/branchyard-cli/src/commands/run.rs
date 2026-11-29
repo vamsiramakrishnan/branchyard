@@ -244,6 +244,7 @@ pub fn fan(
     let mut options = TaskOptions {
         workspace,
         repository_skills,
+        user_skills: crate::skills_cmd::user_skills_for_new_branch(),
         ..live.options(task)?
     };
     if let Some(task_id) = &private_task {
@@ -292,6 +293,11 @@ pub fn fan(
         }
     }
     let descendants = wait_for_descendants(&branches.iter().collect::<Vec<_>>());
+    // Branches woken when their children settled ran more turns since.
+    let branches: Vec<Branch> = branches
+        .into_iter()
+        .map(|branch| branch.yard().branch(&branch.info().name).unwrap_or(branch))
+        .collect();
     live.console.finish();
     let descendants = descendants?.unwrap_or_default();
     let infos: Vec<&BranchInfo> = branches
@@ -592,6 +598,7 @@ pub fn send(
         };
         let descendants = wait_for_descendants(&[&branch]);
         descendants?;
+        let branch = branch.yard().branch(&branch.info().name).unwrap_or(branch);
         let sent = branchyard::Sent {
             name: branch.info().name.clone(),
             status: branch.info().status.clone(),

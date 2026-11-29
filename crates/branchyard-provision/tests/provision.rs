@@ -1200,6 +1200,7 @@ fn antigravity_gets_mcp_servers_instructions_and_rules_in_its_configuration() {
     context.instructions = Some(Instructions {
         text: "Use the docs server.".into(),
         plugin_dir: None,
+        plugin_append: None,
     });
     context.model = Some("Gemini 3.8 Flash (Medium)".into());
     // `full`, on a harness that has `by`.
@@ -1346,6 +1347,7 @@ fn oh_my_pi_gets_its_key_model_thinking_level_and_tool_policies() {
     context.instructions = Some(Instructions {
         text: "Use the docs server.".into(),
         plugin_dir: None,
+        plugin_append: None,
     });
     context.model = Some("google/gemini-3.5-flash".into());
     context.effort = Some(Effort::Medium);
@@ -1556,6 +1558,7 @@ fn no_plan_turns_approvals_or_the_sandbox_off() {
             context.instructions = Some(Instructions {
                 text: "rules".into(),
                 plugin_dir: None,
+                plugin_append: None,
             });
             for (model, effort, telemetry) in [
                 (None, None, None),

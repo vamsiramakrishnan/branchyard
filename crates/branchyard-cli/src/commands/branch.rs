@@ -2,11 +2,21 @@
 
 use super::*;
 
-pub fn ls(env: &Env, target: &Target, as_json: bool) -> Outcome {
-    let infos = match target {
+pub fn ls(env: &Env, target: &Target, as_json: bool, active: bool, statuses: &[String]) -> Outcome {
+    let parsed_statuses = parse_status_filters(statuses)?;
+    let mut infos = match target {
         Target::Local => open()?.branches()?,
         Target::Remote(remote) => remote.repo.branches()?,
     };
+    if active {
+        infos.retain(is_active_branch);
+    }
+    if !parsed_statuses.is_empty() {
+        infos.retain(|info| {
+            let state = status_state_name(&info.status);
+            parsed_statuses.iter().any(|wanted| wanted == state)
+        });
+    }
     if as_json {
         let list = infos.iter().map(json::branch).collect();
         return print(&json::text(&serde_json::Value::Array(list)));
@@ -20,9 +30,12 @@ pub fn ls(env: &Env, target: &Target, as_json: bool) -> Outcome {
         Target::Remote(remote) => remote::queued_line(remote, &infos),
     };
     if infos.is_empty() {
-        return print(&format!(
-            "no branches; start one with: by run \"<prompt>\"\n{queued}{maps}"
-        ));
+        let msg = if active || !parsed_statuses.is_empty() {
+            format!("no matching branches\n{queued}{maps}")
+        } else {
+            format!("no branches; start one with: by run \"<prompt>\"\n{queued}{maps}")
+        };
+        return print(&msg);
     }
     print(&format!(
         "{}{queued}{maps}",
@@ -32,6 +45,70 @@ pub fn ls(env: &Env, target: &Target, as_json: bool) -> Outcome {
             env.style()
         )
     ))
+}
+
+const VALID_STATUS_FILTERS: &[&str] = &[
+    "running",
+    "waiting",
+    "waiting_on_children",
+    "awaiting_plan_approval",
+    "ready",
+    "no_changes",
+    "merged",
+    "failed",
+    "budget_exceeded",
+    "blocked",
+    "interrupted",
+    "discarded",
+];
+
+fn parse_status_filters(raw: &[String]) -> Result<Vec<String>, Failure> {
+    let mut out = Vec::new();
+    for entry in raw {
+        for part in entry.split(',') {
+            let normalized = part.trim().to_ascii_lowercase().replace('-', "_");
+            if normalized.is_empty() {
+                continue;
+            }
+            if !VALID_STATUS_FILTERS.contains(&normalized.as_str()) {
+                return Err(Report::usage(format!(
+                    "unknown status {part:?}; expected one of: {}",
+                    VALID_STATUS_FILTERS.join(", ")
+                ))
+                .next("by ls --help")
+                .into());
+            }
+            out.push(normalized);
+        }
+    }
+    Ok(out)
+}
+
+fn is_active_branch(info: &branchyard::BranchInfo) -> bool {
+    matches!(
+        info.status,
+        branchyard::BranchStatus::Running
+            | branchyard::BranchStatus::Waiting
+            | branchyard::BranchStatus::WaitingOnChildren
+            | branchyard::BranchStatus::AwaitingPlanApproval
+    )
+}
+
+fn status_state_name(status: &branchyard::BranchStatus) -> &'static str {
+    match status {
+        branchyard::BranchStatus::Running => "running",
+        branchyard::BranchStatus::Waiting => "waiting",
+        branchyard::BranchStatus::WaitingOnChildren => "waiting_on_children",
+        branchyard::BranchStatus::AwaitingPlanApproval => "awaiting_plan_approval",
+        branchyard::BranchStatus::Ready => "ready",
+        branchyard::BranchStatus::NoChanges => "no_changes",
+        branchyard::BranchStatus::Merged { .. } => "merged",
+        branchyard::BranchStatus::Failed { .. } => "failed",
+        branchyard::BranchStatus::BudgetExceeded { .. } => "budget_exceeded",
+        branchyard::BranchStatus::Blocked { .. } => "blocked",
+        branchyard::BranchStatus::Interrupted => "interrupted",
+        branchyard::BranchStatus::Discarded { .. } => "discarded",
+    }
 }
 
 /// `by show`, with the merge-readiness line `by pr` and `by pr --watch`
@@ -159,6 +236,24 @@ pub fn show(env: &Env, target: &Target, branch: &str, as_json: bool, refresh: bo
             if let (Some(left), Some(by)) = (i.tree_remaining_usd, &i.tree_capped_by) {
                 value["tree_remaining_usd"] = serde_json::json!(left);
                 value["tree_capped_by"] = serde_json::json!(by);
+            }
+            if !i.owns.is_empty() {
+                value["owns"] = serde_json::json!(i.owns);
+            }
+            if !i.depends_on.is_empty() {
+                value["depends_on"] = serde_json::to_value(&i.depends_on).unwrap_or_default();
+            }
+            if i.land {
+                value["land"] = serde_json::json!(true);
+            }
+            if let Some(review) = &i.review {
+                value["review"] = serde_json::to_value(review).unwrap_or_default();
+            }
+            if let Some(contract) = &i.result_contract {
+                value["result_contract"] = serde_json::to_value(contract).unwrap_or_default();
+            }
+            if let Some(result) = &i.result {
+                value["result"] = result.clone();
             }
         }
         value["merge_readiness"] = readiness;
@@ -324,16 +419,96 @@ pub(crate) fn egress_summary(
     Some((value, text))
 }
 
-pub fn diff(env: &Env, target: &Target, branch: &str) -> Outcome {
-    let diff = match target {
-        Target::Local => open()?.branch(branch)?.diff()?,
-        Target::Remote(remote) => remote.repo.diff(branch)?,
+pub fn diff(env: &Env, target: &Target, branch: &str, stat: bool, as_json: bool) -> Outcome {
+    let (info, diff) = match target {
+        Target::Local => {
+            let b = open()?.branch(branch)?;
+            let info = b.info().clone();
+            let diff = b.diff()?;
+            (info, diff)
+        }
+        Target::Remote(remote) => {
+            let info = remote.repo.branch(branch)?;
+            let diff = remote.repo.diff(branch)?;
+            (info, diff)
+        }
     };
+    let files = parse_diff_files(&diff);
+    if as_json {
+        let doc = serde_json::json!({
+            "branch": info.name,
+            "base": info.base,
+            "commit": info.candidate.as_ref().map(|c| c.commit.as_str()),
+            "files": files,
+            "diff": if stat { serde_json::Value::Null } else { serde_json::Value::String(diff) },
+        });
+        return print(&json::text(&doc));
+    }
+    if stat {
+        return print(&render_diff_stat(&files));
+    }
     if !env.stdout_tty || diff.is_empty() {
         return print(&diff);
     }
     let text = if env.color { color_diff(&diff) } else { diff };
     page(&text)
+}
+
+#[derive(serde::Serialize)]
+struct DiffFileStat {
+    path: String,
+    added: u64,
+    removed: u64,
+}
+
+fn parse_diff_files(diff: &str) -> Vec<DiffFileStat> {
+    let mut files: Vec<DiffFileStat> = Vec::new();
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let path = rest
+                .rsplit_once(" b/")
+                .map_or_else(|| rest.to_owned(), |(_, p)| p.to_owned());
+            files.push(DiffFileStat {
+                path,
+                added: 0,
+                removed: 0,
+            });
+            continue;
+        }
+        if let Some(current) = files.last_mut() {
+            if let Some(plus) = line.strip_prefix("+++ b/") {
+                current.path = plus.to_owned();
+            } else if line.starts_with('+') && !line.starts_with("+++") {
+                current.added += 1;
+            } else if line.starts_with('-') && !line.starts_with("---") {
+                current.removed += 1;
+            }
+        }
+    }
+    files
+}
+
+fn render_diff_stat(files: &[DiffFileStat]) -> String {
+    if files.is_empty() {
+        return "no changes\n".into();
+    }
+    let width = files.iter().map(|f| f.path.len()).max().unwrap_or(0);
+    let mut out = String::new();
+    let (mut total_added, mut total_removed) = (0u64, 0u64);
+    for file in files {
+        total_added += file.added;
+        total_removed += file.removed;
+        out.push_str(&format!(
+            " {:<width$} | +{} -{}\n",
+            file.path, file.added, file.removed
+        ));
+    }
+    let count = files.len();
+    out.push_str(&format!(
+        " {count} file{} changed, {total_added} insertions(+), {total_removed} deletions(-)\n",
+        if count == 1 { "" } else { "s" }
+    ));
+    out
 }
 
 /// Color a unified diff the way `git diff` does.

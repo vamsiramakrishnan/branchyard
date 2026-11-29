@@ -14,17 +14,17 @@ turn and receive the children's results on your next turn.
    lands. Files every part needs, such as a lockfile, belong to no child:
    regenerate them yourself afterwards.
 2. **Settle the interfaces first, in a brief.** The brief is what every
-   child shares and no prompt should repeat: the goal, the conventions, and
-   the contracts between the parts (a type, a function signature, a file
-   format). Children are given it each turn. A decision you make later, such
-   as an interface settled after a child's question, is one more entry:
-   `by brief "The lexer returns Spanned<Token>."`; children running now are
-   sent it at once.
+   descendant (children and grandchildren, oldest ancestor first) inherits and
+   no prompt should repeat: the goal, the conventions, and the contracts
+   between the parts (a type, a function signature, a file format). A decision
+   you make later, such as an interface settled after a child's question, is
+   one more entry: `by brief "The lexer returns Spanned<Token>."`; children
+   running now are sent it at once.
 3. **Delegate the plan, left to land.** One call creates every child, all
    or none:
 
    ```sh
-   by delegate --plan "$TMPDIR/plan.json" --land
+   by delegate --plan "$TMPDIR/plan.json" --land --review codex
    ```
 
    ```json
@@ -40,18 +40,22 @@ turn and receive the children's results on your next turn.
    With `--land` (or `"land": true` in the plan), the engine integrates each
    child into your branch when it is ready, as `by integrate` would, its
    check on the exact merge included. A child that conflicts with your
-   branch is sent a turn to merge your branch and resolve it; one whose
-   check fails on the merge is sent the failure to fix; one that changed
-   paths it does not own is told to undo them. At most two such turns; then
-   it is left for you, with why. With `review` (a harness you may delegate
-   to, ideally another vendor's than the children's), a reviewer reads each
-   child's work before it lands; its findings go back to the child as a turn
-   to fix them. Give the review a `budget_usd` when you have a cost limit:
-   each review is a child of yours and spends from your budget. A task may
-   name `"harness": "auto"`: the router places it on the harness you may run
-   whose recorded outcomes for that kind of task are best, preferring one
-   with a free slot, and records why. A child whose harness is full waits
-   for a free slot and starts by itself (`waiting_for` says so).
+   branch or an earlier sibling is sent a turn to merge that branch and
+   resolve it; one whose check fails on the merge is sent the failure to fix;
+   one that changed paths it does not own is told to undo them. At most two
+   such turns; then it is left for you, with why. With `review` (a harness
+   you may delegate to, ideally another vendor's than the children's),
+   pre-land reviews run concurrently across a batch and do not count against
+   `max_children` or rig seats; each reviewer receives the child's `owns`
+   scope and the shared brief, and its findings go back to the child as a
+   turn to fix them. Give the review a `budget_usd` when you have a cost
+   limit: each review still spends from your budget. When oversized check
+   outputs, diffs, or wake messages print a Straitjacket handle, read the full
+   text with `ctx get <ref>`. A task may name `"harness": "auto"`: the router
+   places it on the harness you may run whose recorded outcomes for that kind
+   of task are best, preferring one with a free slot, and records why. A child
+   whose harness is full waits for a free slot and starts by itself
+   (`waiting_for` says so).
 4. **End your turn.** Do not wait, poll or integrate. When everything has
    settled, Branchyard starts your next turn with a summary: what landed in
    your branch (it is in your worktree and your candidate already), what

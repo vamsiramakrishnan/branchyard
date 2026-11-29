@@ -86,7 +86,7 @@
       "why": "a folder's .branchyardignore: absent or unreadable adds no patterns."
     },
     "crates/branchyard/src/wake.rs": {
-      "count": 2,
+      "count": 1,
       "why": "parked branches, and children's names in a wake: an unreadable record is left out of the list. Follow-up: say so in the wake prompt, as its log reads do."
     },
     "crates/branchyard/src/workspace.rs": {

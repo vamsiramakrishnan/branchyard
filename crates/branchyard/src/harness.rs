@@ -419,18 +419,28 @@ pub(crate) fn environment(isolated_home: Option<&Path>) -> Environment {
 }
 
 /// The isolated environment with `home`, keeping each of `inherited` that
-/// [`kept_when_isolated`] names.
+/// [`kept_when_isolated`] names. Preserves `PYTHONUSERBASE` (defaulting to
+/// `<original_home>/.local` when unset) so user-installed Python tools such
+/// as `~/.local/bin/ctx` continue to locate their packages after `HOME` is
+/// replaced.
 fn isolated(home: &Path, inherited: impl Iterator<Item = String>) -> Environment {
     let names: std::collections::BTreeSet<String> = CLAUDE_ISOLATED
         .iter()
         .map(|name| (*name).to_owned())
         .chain(inherited.filter(|name| kept_when_isolated(name)))
         .collect();
-    names
+    let env = names
         .into_iter()
         .fold(Environment::new(home).strip("BRANCHYARD_"), |env, name| {
             env.keep(name)
-        })
+        });
+    if std::env::var_os("PYTHONUSERBASE").is_none() {
+        if let Some(original_home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+            let user_base = PathBuf::from(original_home).join(".local");
+            return env.set("PYTHONUSERBASE", user_base.to_string_lossy().into_owned());
+        }
+    }
+    env
 }
 
 pub(crate) fn list() -> Vec<HarnessInfo> {

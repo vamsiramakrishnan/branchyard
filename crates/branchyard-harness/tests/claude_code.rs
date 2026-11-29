@@ -26,6 +26,7 @@ fn open_with(mode: SessionMode) -> (ClaudeCode, Opened) {
             max_budget_usd: None,
             mcp_servers: Vec::new(),
             instructions: None,
+            instructions_changed: false,
             mcp_config_file: None,
             remote_mcp_servers: Vec::new(),
             permission_profile: None,
@@ -921,13 +922,27 @@ fn instructions_load_as_a_plugin_or_append_to_the_system_prompt() {
     let argv = launch(Instructions {
         text: "Delegate.".into(),
         plugin_dir: Some("/repo/.branchyard/plugin".into()),
+        plugin_append: None,
     });
     let at = argv.iter().position(|a| a == "--plugin-dir").unwrap();
     assert_eq!(argv[at + 1], "/repo/.branchyard/plugin");
     assert!(!argv.contains(&"--append-system-prompt".to_owned()));
     let argv = launch(Instructions {
+        text: "Extra.\n\nDelegate.".into(),
+        plugin_dir: Some("/repo/.branchyard/plugin".into()),
+        plugin_append: Some("Extra.".into()),
+    });
+    let at = argv.iter().position(|a| a == "--plugin-dir").unwrap();
+    assert_eq!(argv[at + 1], "/repo/.branchyard/plugin");
+    let at = argv
+        .iter()
+        .position(|a| a == "--append-system-prompt")
+        .unwrap();
+    assert_eq!(argv[at + 1], "Extra.");
+    let argv = launch(Instructions {
         text: "Delegate.".into(),
         plugin_dir: None,
+        plugin_append: None,
     });
     let at = argv
         .iter()

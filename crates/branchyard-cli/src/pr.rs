@@ -2220,9 +2220,12 @@ fn deliver(
     ) {
         Ok(()) => Ok(()),
         // The turn ran and failed; the feedback reached it.
-        Err(Failure::Reported) => Err(Failure::Message(format!(
-            "{name}'s turn with the feedback failed; stopped watching (by log {name})"
-        ))),
+        Err(Failure::Reported) => Err(crate::errors::Report::new(
+            "harness",
+            format!("{name}'s turn with the feedback failed; stopped watching"),
+        )
+        .next(format!("by log {name}"))
+        .into()),
         Err(failure) => {
             branch.record_pull_request(PullRequestActivity::FeedbackUndelivered {
                 keys,

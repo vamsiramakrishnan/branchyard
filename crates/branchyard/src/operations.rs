@@ -333,12 +333,6 @@ impl Operation {
         self
     }
 
-    const fn no_python(mut self, why: &'static str) -> Operation {
-        self.python = None;
-        self.why = why;
-        self
-    }
-
     /// The `by` command line's words, such as `by artifact publish` or
     /// `by send --steer`.
     pub fn command(&self) -> String {
@@ -462,13 +456,7 @@ pub const OPERATIONS: &[Operation] = &[
             Param::all("--plan", "tasks", "tasks"),
             Param::all("--brief", "brief", "brief"),
             Param::all("--land", "land", "land"),
-            Param {
-                cli: None,
-                tool: Some("review"),
-                python: Some("review"),
-                why: "by delegate reads the plan's reviewer from its JSON, beside its tasks",
-                inside: None,
-            },
+            Param::all("--review", "review", "review"),
             JSON,
             Param::outside(
                 "--parent",
@@ -1007,20 +995,16 @@ pub const OPERATIONS: &[Operation] = &[
         "answer_approval",
         &["approvals", "allow"],
         "answer_approval",
-        "",
+        "answer_approval",
         "answer_approval",
         Capability::Delegate,
         &[
-            Param::all("<ID>", "id", "id").without_python(
-                "approvals reach a parent's inbox; Python answers them with by approvals",
-            ),
-            Param::all("--reason", "reason", "reason").without_python(
-                "approvals reach a parent's inbox; Python answers them with by approvals",
-            ),
+            Param::all("<ID>", "id", "id"),
+            Param::all("--reason", "reason", "reason"),
             Param {
                 cli: None,
                 tool: Some("allow"),
-                python: None,
+                python: Some("allow"),
                 why: "the CLI's subcommand says it: by approvals allow, or by approvals deny",
                 inside: None,
             },
@@ -1029,8 +1013,7 @@ pub const OPERATIONS: &[Operation] = &[
                 "picks the oldest approval waiting on a branch; the tool names it by id",
             ),
         ],
-    )
-    .no_python("approvals reach a parent's inbox; Python answers them with by approvals"),
+    ),
 ];
 
 /// Every operation an MCP tool reaches.
@@ -1378,10 +1361,18 @@ mod tests {
     }
 
     /// The Python module has each operation's function, taking exactly
-    /// the keyword arguments the table names.
+    /// the keyword arguments the table names, and exports it in `__all__`.
     #[test]
     fn python_functions_take_the_tables_arguments() {
         let module = source("sdk/python/branchyard.py");
+        let all_start = module
+            .find("__all__ = [")
+            .expect("branchyard.py defines __all__");
+        let all_end = all_start
+            + module[all_start..]
+                .find(']')
+                .expect("branchyard.py closes __all__");
+        let exports = &module[all_start..=all_end];
         for operation in OPERATIONS {
             let Some(function) = operation.python else {
                 continue;
@@ -1400,7 +1391,7 @@ mod tests {
             wanted.sort();
             assert_eq!(sorted, wanted, "branchyard.{function}'s parameters");
             assert!(
-                module.contains(&format!("\"{function}\",")),
+                exports.contains(&format!("\"{function}\",")),
                 "branchyard.py's __all__ lacks {function}"
             );
         }

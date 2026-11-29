@@ -59,6 +59,9 @@ pub(crate) struct TurnState {
     /// The branch as tokens and usage name it (`<repo>/<branch>` on a
     /// server).
     pub by_branch: String,
+    /// Root branch of this delegation DAG/swarm when the branch belongs to a
+    /// delegation tree (`by_dag` correlation tag on AIPlex).
+    pub by_dag: Option<String>,
     pub turn: u32,
     pub subject: String,
     /// The harness's catalog id, as the branch records it: the
@@ -88,6 +91,9 @@ pub(crate) struct TurnState {
     pub deadline_ms: Option<u64>,
     /// The signed tokens presented so far, by audience.
     pub signed: SignedTokens,
+    /// Private per-branch telemetry file (`CTX_WINDOW_FILE`) updated
+    /// atomically after each forwarded model call carrying token usage.
+    pub window_file: Option<std::path::PathBuf>,
 }
 
 /// How long before it expires a signed token is replaced, so no call is
@@ -780,7 +786,12 @@ impl Attribution {
         }
         Ok(Attribution {
             client_request_id: id,
-            tags: tags(&state.by_branch, state.turn, &state.harness),
+            tags: tags_with_dag(
+                &state.by_branch,
+                state.turn,
+                &state.harness,
+                state.by_dag.as_deref(),
+            ),
             traceparent: state.trace_parent.clone().filter(|t| traceparent_ok(t)),
         })
     }
@@ -803,33 +814,71 @@ pub(crate) fn error_code_ok(code: &str) -> bool {
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// Whether `value` fits a tag: 1 to 64 of
+/// Whether every byte in `value` is allowed in an AIPlex tag value:
 /// `A-Z a-z 0-9 _ . : / @ + ( ) -` and space.
-fn tag_value_ok(value: &str) -> bool {
-    (1..=MAX_TAG_VALUE).contains(&value.len())
-        && value.bytes().all(|b| {
-            b.is_ascii_alphanumeric()
-                || matches!(
-                    b,
-                    b'_' | b'.' | b':' | b'/' | b'@' | b'+' | b'(' | b')' | b'-' | b' '
-                )
-        })
+fn tag_chars_ok(value: &str) -> bool {
+    value.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'_' | b'.' | b':' | b'/' | b'@' | b'+' | b'(' | b')' | b'-' | b' '
+            )
+    })
 }
 
-/// `by_branch=<branch>,by_turn=<turn>,by_harness=<harness>`: a value that
-/// does not fit is left out with its key, never cut short, and keys are
-/// dropped from the end until the whole is at most 512 bytes. `None` when
-/// no tag is left.
-pub(crate) fn tags(branch: &str, turn: u32, harness: &str) -> Option<String> {
+/// Whether `value` fits a tag: 1 to 64 of
+/// `A-Z a-z 0-9 _ . : / @ + ( ) -` and space, and not whitespace-only.
+fn tag_value_ok(value: &str) -> bool {
+    (1..=MAX_TAG_VALUE).contains(&value.len()) && !value.trim().is_empty() && tag_chars_ok(value)
+}
+
+/// Fit a branch or DAG name into [`MAX_TAG_VALUE`] (64) bytes without
+/// silently dropping it: values longer than 64 bytes that use only valid
+/// tag characters are shortened to `<prefix>-<8-char sha256 suffix>`.
+/// Values containing invalid characters or only whitespace are left untouched
+/// so [`tag_value_ok`] rejects them.
+fn fit_tag_name(value: &str) -> String {
+    if value.len() <= MAX_TAG_VALUE || value.trim().is_empty() || !tag_chars_ok(value) {
+        return value.to_owned();
+    }
+    use sha2::{Digest, Sha256};
+    let hash = hex::encode(Sha256::digest(value.as_bytes()));
+    let suffix = &hash[..8];
+    let prefix = value[..(MAX_TAG_VALUE - 9)].trim_end();
+    format!("{prefix}-{suffix}")
+}
+
+/// `by_branch=<branch>,by_turn=<turn>,by_harness=<harness>` (plus optional
+/// `by_dag=<root>`): branch/dag names longer than 64 bytes are safely
+/// shortened with a deterministic hash suffix; invalid or whitespace-only
+/// values are omitted with their key, and keys are dropped from the end until
+/// the whole is at most 512 bytes. `None` when no tag is left.
+pub(crate) fn tags_with_dag(
+    branch: &str,
+    turn: u32,
+    harness: &str,
+    dag: Option<&str>,
+) -> Option<String> {
+    let branch = fit_tag_name(branch);
     let turn = turn.to_string();
-    fit_tags(&[
-        ("by_branch", branch),
+    let dag = dag.map(fit_tag_name);
+    let mut pairs: Vec<(&str, &str)> = vec![
+        ("by_branch", branch.as_str()),
         ("by_turn", turn.as_str()),
         ("by_harness", harness),
-    ])
+    ];
+    if let Some(dag) = dag.as_deref() {
+        pairs.push(("by_dag", dag));
+    }
+    fit_tags(&pairs)
 }
 
-/// `key=value` pairs joined by commas, under [`tags`]' rules.
+#[cfg(test)]
+pub(crate) fn tags(branch: &str, turn: u32, harness: &str) -> Option<String> {
+    tags_with_dag(branch, turn, harness, None)
+}
+
+/// `key=value` pairs joined by commas, under [`tags_with_dag`]'s rules.
 fn fit_tags(pairs: &[(&str, &str)]) -> Option<String> {
     let mut parts: Vec<String> = pairs
         .iter()
@@ -1999,11 +2048,78 @@ fn handle(stream: TcpStream, state: &TurnState) {
         state.yard.store().usage().put_usage(&row),
     );
     done(&mut call, decision, status, reason);
+    write_window_telemetry(state, &call, &request.headers, &verdict, &attribution);
     alert(state);
     if !no_body && !client_gone && broken.is_none() && withheld.is_none() {
         best_effort("end the streamed response", out.write_all(wire::LAST_CHUNK));
     }
     best_effort("flush the streamed response", out.flush());
+}
+
+/// Estimated context window limit in tokens for `model`, matching Straitjacket's
+/// default window-pressure thresholds across Anthropic, OpenAI, and Gemini models.
+fn context_limit(model: &str, beta_1m_header: bool) -> u64 {
+    let lower = model.to_ascii_lowercase();
+    if lower.contains("[1m]")
+        || (lower.starts_with("claude-") && beta_1m_header)
+        || lower.starts_with("gemini-")
+        || lower.starts_with("gpt-4.1")
+    {
+        return 1_000_000;
+    }
+    if lower.starts_with("gpt-5") {
+        return 400_000;
+    }
+    if lower.starts_with("gpt-4o") || lower.starts_with("gpt-4-turbo") {
+        return 128_000;
+    }
+    200_000
+}
+
+/// Atomically publish context-window telemetry to `state.window_file`
+/// (`CTX_WINDOW_FILE`) when a forwarded call carries positive input tokens.
+fn write_window_telemetry(
+    state: &TurnState,
+    call: &ModelCall,
+    request_headers: &[(String, String)],
+    verdict: &Verdict,
+    attribution: &Attribution,
+) {
+    let Some(path) = &state.window_file else {
+        return;
+    };
+    let Some(tokens) = call.tokens else {
+        return;
+    };
+    let context_tokens = tokens.input_total();
+    if context_tokens == 0 {
+        return;
+    }
+    let beta_1m = request_headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("anthropic-beta") && value.contains("context-1m")
+    });
+    let limit = context_limit(&call.model, beta_1m);
+    let window_pct = ((1000.0 * context_tokens as f64) / (limit as f64)).round() / 10.0;
+    let request_id = verdict
+        .request_id
+        .as_deref()
+        .unwrap_or(attribution.client_request_id.as_str());
+    let doc = json!({
+        "window_pct": window_pct,
+        "context_tokens": context_tokens,
+        "last_input_tokens": context_tokens,
+        "context_limit": limit,
+        "input_tokens": tokens.input,
+        "cache_read_tokens": tokens.cache_read,
+        "output_tokens": tokens.output,
+        "model": call.model,
+        "api": call.api.as_str(),
+        "request_id": request_id,
+    });
+    best_effort(
+        "write context window telemetry",
+        crate::context_sidecar::write_window_file(path, &doc),
+    );
 }
 
 /// The chat completion `body` as a Gemini backend takes it (`gemini`): the
@@ -3458,13 +3574,25 @@ mod tests {
             tags(&longest, 1, "h"),
             Some(format!("by_branch={longest},by_turn=1,by_harness=h"))
         );
-        // 65 characters, or one outside the alphabet: left out with its
-        // key, never cut short.
+        // >64 valid tag bytes: safely shortened with a deterministic 8-char
+        // hash suffix instead of silently dropping `by_branch`.
         let long = "b".repeat(65);
-        assert_eq!(
-            tags(&long, 1, "h").as_deref(),
-            Some("by_turn=1,by_harness=h")
+        let long_tags = tags(&long, 1, "h").unwrap();
+        let branch_val = long_tags
+            .split(',')
+            .find_map(|part| part.strip_prefix("by_branch="))
+            .unwrap();
+        assert_eq!(branch_val.len(), MAX_TAG_VALUE, "{branch_val}");
+        assert!(branch_val.starts_with(&"b".repeat(55)), "{branch_val}");
+        assert!(tag_value_ok(branch_val), "{branch_val}");
+        assert!(
+            long_tags.ends_with(",by_turn=1,by_harness=h"),
+            "{long_tags}"
         );
+        // Distinct long names get distinct hash suffixes.
+        let long_other = format!("{}c", "b".repeat(64));
+        assert_ne!(tags(&long, 1, "h"), tags(&long_other, 1, "h"));
+        // Invalid characters or whitespace-only values are omitted.
         for bad in [
             "fix,login",
             "a=b",
@@ -3474,6 +3602,7 @@ mod tests {
             "a;b",
             "a#b",
             "",
+            "   ",
         ] {
             assert_eq!(
                 tags(bad, 2, "codex").as_deref(),
@@ -3481,6 +3610,11 @@ mod tests {
                 "{bad:?}"
             );
         }
+        // `by_dag` correlates every branch in a delegation tree back to its root.
+        assert_eq!(
+            tags_with_dag("worker-a", 1, "claude-code", Some("root")).as_deref(),
+            Some("by_branch=worker-a,by_turn=1,by_harness=claude-code,by_dag=root")
+        );
         assert_eq!(tags("b", 7, "").as_deref(), Some("by_branch=b,by_turn=7"));
         // Nothing fits: no header.
         assert_eq!(fit_tags(&[("by_branch", ""), ("by_harness", "a,b")]), None);
