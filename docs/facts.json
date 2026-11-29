@@ -1170,6 +1170,7 @@
           "steer_refused",
           "target_moved",
           "unclassified",
+          "unknown_checkpoint",
           "would_overwrite"
         ]
       },
@@ -1185,7 +1186,6 @@
           "invalid_rig",
           "not_found",
           "unknown_branch",
-          "unknown_checkpoint",
           "unknown_harness",
           "unknown_knowledge",
           "unknown_memory",
