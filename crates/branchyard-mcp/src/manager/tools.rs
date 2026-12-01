@@ -5,6 +5,7 @@ use serde_json::{json, Map, Value};
 
 pub(super) const NAMES: &[&str] = &[
     "list_harnesses",
+    "list_execution_presets",
     "worker_inventory",
     "list_projects",
     "create_project",
@@ -44,6 +45,8 @@ fn definition(name: &str) -> (&'static str, Value, Vec<&'static str>, bool) {
     let id = || text(256);
     match name {
         "list_harnesses" => ("Read configured native agent profiles and reported readiness before selecting a session harness.", json!({}), vec![], true),
+        "list_execution_presets" => ("List operator execution presets offered to this principal, optionally scoped to one workspace, with each preset's allowed harnesses and models.",
+            json!({"workspace_id":id()}), vec![], true),
         "worker_inventory" => ("Read workers and advertised capabilities available to this principal; catalog presence is not live qualification.", json!({}), vec![], true),
         "list_projects" => ("List projects this authenticated principal can access.", json!({}), vec![], true),
         "create_project" => ("Create a knowledge or registered-repository project. Reuse idempotency_key when retrying.",
@@ -58,14 +61,18 @@ fn definition(name: &str) -> (&'static str, Value, Vec<&'static str>, bool) {
         "inspect_workspace" => ("Read workspace state, conversations, source references and accepted deliverables.",json!({"workspace_id":id()}),vec!["workspace_id"],true),
         "list_sessions" => ("List native conversations attached to the workspace.",json!({"workspace_id":id()}),vec!["workspace_id"],true),
         "start_session" => ("Start an isolated writer or constrained reviewer through the ordinary durable queue. Native plans and subagents remain native. \
-Pass preset, an operator execution preset ID, when the server answers preset_required or the operator names one. The preset supplies the provider, secrets and worker labels; \
+Pass preset, an operator execution preset ID (from list_execution_presets), when the server answers preset_required or the operator names one. The preset supplies the provider, secrets and worker labels; \
 harness and model must be ones it offers (preset_choice_unavailable lists them in detail.allowed), and an omitted model runs the preset's default.",
-            json!({"workspace_id":id(),"name":text(500),"prompt":text(131072),"harness":id(),"preset":{"type":"string","pattern":"^[a-z0-9-]{1,64}$"},"model":text(500),"effort":choices(&["low","medium","high","xhigh","max","ultra"]),
-                "access":choices(&["writer","reviewer"]),"unapproved_tools":{"type":"boolean"},"result_contract":{"type":"object"},"sources":strings(),"artifacts":strings(),"idempotency_key":id()}),
+            json!({"workspace_id":id(),"name":text(500),"prompt":text(131072),"harness":id(),"preset":{"type":"string","pattern":"^[a-z0-9-]{1,64}$"},"model":text(500),"effort":choices(&["low","medium","high","xhigh"]),
+                "access":choices(&["writer","reviewer"]),"unapproved_tools":{"type":"boolean"},"result_contract":{"type":"object","description":"Answer schema ({schema, required?, purpose?: report|deliverable, capture?: {manifest, max_files?, max_bytes?}}) enforced on reported or deliverable output."},"sources":strings(),"artifacts":strings(),"idempotency_key":id()}),
             vec!["workspace_id","name","prompt","harness","access","idempotency_key"],false),
         "session_messages" => ("Read a native conversation without copying or replacing its session state. Pass next_cursor as after.",
             json!({"workspace_id":id(),"session_id":id(),"after":text(1024)}),vec!["workspace_id","session_id"],true),
-        "send_message" | "steer_session" | "resume_session" => ("Continue or steer the existing native session; this does not create a replacement lead.",
+        "send_message" => ("Start a new turn on an idle native session with a follow-up prompt; does not create a replacement lead.",
+            json!({"workspace_id":id(),"session_id":id(),"prompt":text(131072),"idempotency_key":id()}),vec!["workspace_id","session_id","prompt","idempotency_key"],false),
+        "steer_session" => ("Add guidance into a currently running native turn without interrupting it; refused if no turn is active.",
+            json!({"workspace_id":id(),"session_id":id(),"prompt":text(131072),"idempotency_key":id()}),vec!["workspace_id","session_id","prompt","idempotency_key"],false),
+        "resume_session" => ("Resume an interrupted, stalled, or paused native session with a prompt; does not create a replacement lead.",
             json!({"workspace_id":id(),"session_id":id(),"prompt":text(131072),"idempotency_key":id()}),vec!["workspace_id","session_id","prompt","idempotency_key"],false),
         "cancel_session" => ("Request cancellation of a native turn. Existing side effects are not undone.",
             json!({"workspace_id":id(),"session_id":id(),"idempotency_key":id()}),vec!["workspace_id","session_id","idempotency_key"],false),
@@ -102,7 +109,10 @@ pub(super) fn tools() -> Vec<Tool> {
             let mut tool = Tool::new(*name, description, Arc::new(schema));
             let mut annotations = ToolAnnotations::default();
             annotations.read_only_hint = Some(read_only);
-            annotations.destructive_hint = Some(*name == "cancel_session");
+            annotations.destructive_hint = Some(matches!(
+                *name,
+                "cancel_session" | "workspace_action" | "finalize_deliverables"
+            ));
             annotations.idempotent_hint = Some(true);
             annotations.open_world_hint = Some(!read_only);
             tool.annotations = Some(annotations);

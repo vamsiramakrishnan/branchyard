@@ -585,7 +585,10 @@ table says where branches run:
   host             unprivileged user namespaces (egress confinement), a loopback
                    listener, /dev/kvm
   server           a configured [remote] answers GET /v1/repos with its token
-  model gateway    [models] backends' key variables set; routed models priced
+  model gateway    [models] backends' key variables set (with control_plane noted);
+                   routed models priced
+  context sidecar  optional Straitjacket (ctx) availability and .branchyard/context/
+                   window telemetry files
 
 Exit status: 0 when nothing failed (a todo and a warning do not fail), 1 when something
 did. Offline apart from a configured server, which gets 5 seconds. It opens an existing
@@ -774,7 +777,7 @@ pub const FRONT: &[(&str, &[&str])] = &[
             "run", "fan", "send", "steer", "wait", "cancel", "merge", "pr",
         ],
     ),
-    ("Look", &["ls", "show", "diff", "log", "watch"]),
+    ("Look", &["status", "ls", "show", "diff", "log", "watch"]),
     ("Clean up", &["rm", "rewind"]),
 ];
 
@@ -863,12 +866,12 @@ pub(crate) fn command_listing(cmd: &clap::Command, listing: Listing, color: bool
                 .iter()
                 .flat_map(|(_, names)| names.iter().copied())
                 .collect();
-            let others: Vec<&str> = built
+            let mut others: Vec<&clap::Command> = built
                 .get_subcommands()
                 .filter(|c| !c.is_hide_set() && c.get_name() != "help")
-                .map(|c| c.get_name())
-                .filter(|name| !shown.contains(name))
+                .filter(|c| !shown.contains(&c.get_name()))
                 .collect();
+            others.sort_by_key(|c| (c.get_display_order(), c.get_name()));
             text.push_str(&format!("{header}More:{header:#}\n"));
             for (what, says) in [
                 ("by help all", "Every command, with what agents use"),
@@ -878,7 +881,36 @@ pub(crate) fn command_listing(cmd: &clap::Command, listing: Listing, color: bool
                 let pad = " ".repeat(22 - what.len());
                 text.push_str(&format!("  {literal}{what}{literal:#}{pad}{says}\n"));
             }
-            text.push_str(&wrapped("Also", &others));
+            if !others.is_empty() {
+                let mut grouped: Vec<String> = Vec::new();
+                for (group_id, label) in [
+                    (1, "workflows"),
+                    (2, "inspect"),
+                    (3, "delegation"),
+                    (4, "harnesses & config"),
+                    (5, "server & fleet"),
+                    (6, "tools"),
+                ] {
+                    let names: Vec<&str> = others
+                        .iter()
+                        .filter(|c| c.get_display_order() / 100 == group_id)
+                        .map(|c| c.get_name())
+                        .collect();
+                    if !names.is_empty() {
+                        grouped.push(format!("{label} ({})", names.join(", ")));
+                    }
+                }
+                let ungrouped: Vec<&str> = others
+                    .iter()
+                    .filter(|c| !(1..=6).contains(&(c.get_display_order() / 100)))
+                    .map(|c| c.get_name())
+                    .collect();
+                if !ungrouped.is_empty() {
+                    grouped.push(ungrouped.join(", "));
+                }
+                let refs: Vec<&str> = grouped.iter().map(String::as_str).collect();
+                text.push_str(&wrapped("Also", &refs));
+            }
             text.push('\n');
         }
         Listing::All => {
@@ -905,17 +937,28 @@ pub(crate) fn command_listing(cmd: &clap::Command, listing: Listing, color: bool
             }
         }
         Listing::Agents => {
-            let mut members: Vec<&clap::Command> = built
+            let mut agent_cmds: Vec<&clap::Command> = built
                 .get_subcommands()
                 .filter(|c| {
-                    c.get_display_order() / 100 == 3 || AGENT_PLUMBING.contains(&c.get_name())
+                    c.get_display_order() / 100 == 3 && !AGENT_PLUMBING.contains(&c.get_name())
                 })
                 .collect();
-            members.sort_by_key(|c| (c.get_display_order(), c.get_name()));
+            agent_cmds.sort_by_key(|c| (c.get_display_order(), c.get_name()));
             text.push_str(&titled(
-                "Commands a harness runs for itself (usually from inside its branch)",
-                &members,
+                "Agent commands (run by a harness from inside its branch)",
+                &agent_cmds,
             ));
+            let mut plumbing: Vec<&clap::Command> = built
+                .get_subcommands()
+                .filter(|c| AGENT_PLUMBING.contains(&c.get_name()))
+                .collect();
+            plumbing.sort_by_key(|c| (c.get_display_order(), c.get_name()));
+            if !plumbing.is_empty() {
+                text.push_str(&titled(
+                    "Harness plumbing (run by the engine and plugins)",
+                    &plumbing,
+                ));
+            }
         }
     }
     text

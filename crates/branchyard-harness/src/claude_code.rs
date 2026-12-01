@@ -1490,8 +1490,14 @@ impl Driver for ClaudeCode {
         match &open.instructions {
             Some(Instructions {
                 plugin_dir: Some(dir),
+                plugin_append,
                 ..
-            }) => argv.extend(["--plugin-dir".into(), dir.clone()]),
+            }) => {
+                argv.extend(["--plugin-dir".into(), dir.clone()]);
+                if let Some(extra) = plugin_append.as_deref().filter(|s| !s.trim().is_empty()) {
+                    argv.extend(["--append-system-prompt".into(), extra.to_owned()]);
+                }
+            }
             Some(instructions) => {
                 argv.extend(["--append-system-prompt".into(), instructions.text.clone()])
             }

@@ -219,7 +219,7 @@ fn sweep(yard: &Yard, parent: &str, given: Option<&TaskOptions>) -> Result<bool,
 /// Land each batch of `parent`'s children that is ready; see [`sweep`].
 fn land(yard: &Yard, parent: &Record, given: Option<&TaskOptions>) -> Result<bool, Error> {
     let store = yard.store();
-    let options = parent_options(yard, &parent.info.name, given);
+    let options = parent_options(yard, parent, given);
     let delegate =
         crate::delegation::trusted(yard, &parent.info.name, options.clone().unwrap_or_default())?;
     let can_run = options.is_some();
@@ -229,13 +229,18 @@ fn land(yard: &Yard, parent: &Record, given: Option<&TaskOptions>) -> Result<boo
         .iter()
         .filter_map(|child| store.backend().read(child).ok().flatten())
         .collect();
+    let deps = store.graph().dependencies(&parent.info.name)?;
     let mut progress = false;
-    for batch in batches(&children) {
+    for batch in batches(&children, &deps) {
         // A change outside the paths it owns keeps a child out, whatever
-        // its check says; the rest of its batch waits for it.
+        // its check says; the rest of its batch waits for it. Earlier
+        // siblings' candidates in the same batch are excluded so a sibling
+        // that merged an earlier sibling to resolve a conflict is not
+        // blamed for that sibling's files.
         let target_head = git::local_branch(yard.root(), &parent.info.git_branch)?
             .ok_or_else(|| Error::Git(format!("{} is missing", parent.info.git_branch)))?;
         let mut strays = Vec::new();
+        let mut earlier: Vec<String> = Vec::new();
         for child in &batch {
             let Some(candidate) = &child.info.candidate else {
                 continue;
@@ -247,7 +252,7 @@ fn land(yard: &Yard, parent: &Record, given: Option<&TaskOptions>) -> Result<boo
                 &child.info.base,
                 &candidate.commit,
                 &target_head,
-                &[],
+                &earlier,
             )?;
             if !outside.is_empty() {
                 strays.push((
@@ -258,6 +263,7 @@ fn land(yard: &Yard, parent: &Record, given: Option<&TaskOptions>) -> Result<boo
                     },
                 ));
             }
+            earlier.push(candidate.commit.clone());
         }
         if !strays.is_empty() {
             for (child, why) in strays {
@@ -268,7 +274,9 @@ fn land(yard: &Yard, parent: &Record, given: Option<&TaskOptions>) -> Result<boo
         // A reviewer reads each child's work before it lands, unless one
         // approved this candidate already; the rest of its batch waits, and
         // an approved batch lands on the next pass, from fresh records.
-        let mut reviewing = false;
+        // Multiple independent reviews in a batch run concurrently.
+        let mut to_review = Vec::new();
+        let mut taken_names: BTreeSet<String> = BTreeSet::new();
         for child in &batch {
             let (Some(spec), Some(candidate)) = (crate::review::of(child), &child.info.candidate)
             else {
@@ -278,46 +286,95 @@ fn land(yard: &Yard, parent: &Record, given: Option<&TaskOptions>) -> Result<boo
             if approved == Some(candidate.commit.as_str()) {
                 continue;
             }
-            reviewing = true;
+            let reviewer = crate::names::plan_one(
+                &store,
+                yard.root(),
+                None,
+                &format!("review {}", child.info.name),
+                &taken_names,
+            )?;
+            taken_names.insert(reviewer.clone());
+            to_review.push((*child, spec, candidate, reviewer));
+        }
+        if !to_review.is_empty() {
             if !can_run {
                 continue;
             }
-            match crate::review::run(yard, &delegate, parent, child, spec) {
-                Ok((Verdict::Approve, reviewer)) => {
-                    let text = format!("its reviewer on {} approved it", spec.harness);
-                    let commit = candidate.commit.clone();
-                    update_landing(yard, &child.info.name, |l| {
-                        l.reviewed = Some(commit);
-                        l.note = Some(text.clone());
-                    })?;
-                    note(
-                        &store,
-                        &parent.info.name,
-                        &child.info.name,
-                        format!("{text} (its review: by log {reviewer})"),
-                        false,
-                    );
-                    progress = true;
-                }
-                Ok((Verdict::Changes(findings), _)) => {
-                    let why = Fix::Review {
-                        harness: spec.harness.clone(),
-                        findings,
-                    };
-                    progress |= fix(yard, &delegate, can_run, parent, child, why)?;
-                }
-                Err(error) => {
-                    leave(
-                        yard,
-                        parent,
-                        child,
-                        format!("its review could not be done: {error}"),
-                    )?;
-                    progress = true;
+            let outcomes: Vec<_> = if to_review.len() == 1 {
+                to_review
+                    .into_iter()
+                    .map(|(child, spec, candidate, reviewer)| {
+                        let res =
+                            crate::review::run_as(yard, &delegate, parent, child, spec, reviewer);
+                        (child, spec, candidate, res)
+                    })
+                    .collect()
+            } else {
+                let delegate_ref = &delegate;
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = to_review
+                        .into_iter()
+                        .map(|(child, spec, candidate, reviewer)| {
+                            let handle = scope.spawn(move || {
+                                crate::review::run_as(
+                                    yard,
+                                    delegate_ref,
+                                    parent,
+                                    child,
+                                    spec,
+                                    reviewer,
+                                )
+                            });
+                            (child, spec, candidate, handle)
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|(child, spec, candidate, handle)| {
+                            let res = handle.join().unwrap_or_else(|_| {
+                                Err(Error::Harness("review thread panicked".into()))
+                            });
+                            (child, spec, candidate, res)
+                        })
+                        .collect()
+                })
+            };
+            for (child, spec, candidate, outcome) in outcomes {
+                match outcome {
+                    Ok((Verdict::Approve, reviewer)) => {
+                        let text = format!("its reviewer on {} approved it", spec.harness);
+                        let commit = candidate.commit.clone();
+                        update_landing(yard, &child.info.name, |l| {
+                            l.reviewed = Some(commit);
+                            l.note = Some(text.clone());
+                        })?;
+                        note(
+                            &store,
+                            &parent.info.name,
+                            &child.info.name,
+                            format!("{text} (its review: by log {reviewer})"),
+                            false,
+                        );
+                        progress = true;
+                    }
+                    Ok((Verdict::Changes(findings), _)) => {
+                        let why = Fix::Review {
+                            harness: spec.harness.clone(),
+                            findings,
+                        };
+                        progress |= fix(yard, &delegate, can_run, parent, child, why)?;
+                    }
+                    Err(error) => {
+                        leave(
+                            yard,
+                            parent,
+                            child,
+                            format!("its review could not be done: {error}"),
+                        )?;
+                        progress = true;
+                    }
                 }
             }
-        }
-        if reviewing {
             continue;
         }
         let names: Vec<String> = batch.iter().map(|r| r.info.name.clone()).collect();
@@ -360,7 +417,10 @@ fn land(yard: &Yard, parent: &Record, given: Option<&TaskOptions>) -> Result<boo
                         can_run,
                         parent,
                         child,
-                        Fix::Conflict { files },
+                        Fix::Conflict {
+                            files,
+                            against: Vec::new(),
+                        },
                     )?;
                 }
                 many => {
@@ -379,7 +439,21 @@ fn land(yard: &Yard, parent: &Record, given: Option<&TaskOptions>) -> Result<boo
                     progress = true;
                 }
             },
-            Err(Error::ConflictBetween { branch, files, .. }) => {
+            Err(Error::ConflictBetween {
+                branch,
+                merged,
+                files,
+                ..
+            }) => {
+                let against: Vec<String> = merged
+                    .iter()
+                    .map(|sibling| {
+                        batch
+                            .iter()
+                            .find(|r| r.info.name == *sibling)
+                            .map_or_else(|| format!("by/{sibling}"), |r| r.info.git_branch.clone())
+                    })
+                    .collect();
                 match batch.iter().find(|r| r.info.name == branch) {
                     Some(child) => {
                         progress |= fix(
@@ -388,16 +462,23 @@ fn land(yard: &Yard, parent: &Record, given: Option<&TaskOptions>) -> Result<boo
                             can_run,
                             parent,
                             child,
-                            Fix::Conflict { files },
+                            Fix::Conflict { files, against },
                         )?;
                     }
                     None => {
                         for child in &batch {
+                            let with = match against.is_empty() {
+                                true => parent.info.git_branch.clone(),
+                                false => against.join(", "),
+                            };
                             leave(
                                 yard,
                                 parent,
                                 child,
-                                format!("{branch} conflicted in {}", crate::scope::named(&files)),
+                                format!(
+                                    "{branch} conflicted with {with} in {}",
+                                    crate::scope::named(&files)
+                                ),
                             )?;
                         }
                         progress = true;
@@ -405,9 +486,29 @@ fn land(yard: &Yard, parent: &Record, given: Option<&TaskOptions>) -> Result<boo
                 }
             }
             Err(error @ (Error::CheckFailed { .. } | Error::CheckTimedOut { .. })) => {
-                let (summary, tail) = check_failure(&error, &parent.info.git_branch);
+                let raw_tail = match &error {
+                    Error::CheckFailed { output_tail, .. }
+                    | Error::CheckTimedOut { output_tail, .. } => output_tail.trim_end(),
+                    _ => "",
+                };
+                let (summary, mut tail) = check_failure(&error, &parent.info.git_branch);
                 match batch.as_slice() {
                     [child] => {
+                        if raw_tail.chars().count() > OUTPUT_SHOWN
+                            && crate::context_sidecar::is_local_record(child)
+                        {
+                            if let Some(handle) = crate::context_sidecar::offload_text(
+                                &child.info.worktree,
+                                &format!("check-{}", child.info.name),
+                                raw_tail,
+                            ) {
+                                tail.push_str(&format!(
+                                    "\n\n[Full check output ({} bytes) stored in Straitjacket \
+                                     handle `{}`; inspect with `ctx get {}`]",
+                                    handle.total_bytes, handle.ref_id, handle.ref_id
+                                ));
+                            }
+                        }
                         progress |= fix(
                             yard,
                             &delegate,
@@ -418,6 +519,24 @@ fn land(yard: &Yard, parent: &Record, given: Option<&TaskOptions>) -> Result<boo
                         )?;
                     }
                     many => {
+                        let handle_note = (!raw_tail.is_empty()
+                            && crate::context_sidecar::is_local_record(parent))
+                        .then(|| {
+                            crate::context_sidecar::offload_text(
+                                &parent.info.worktree,
+                                &format!("check-{}", parent.info.name),
+                                raw_tail,
+                            )
+                        })
+                        .flatten()
+                        .map(|h| {
+                            format!(
+                                " (full check output {} bytes: `ctx get {}`)",
+                                h.total_bytes, h.ref_id
+                            )
+                        })
+                        .unwrap_or_default();
+                        let excerpt = shared_check_excerpt(&tail);
                         for child in many {
                             let others: Vec<&str> = many
                                 .iter()
@@ -431,7 +550,7 @@ fn land(yard: &Yard, parent: &Record, given: Option<&TaskOptions>) -> Result<boo
                                 format!(
                                     "{summary} with {} merged together, the siblings it shares \
                                      its check with, so which of them is at fault is yours to \
-                                     find: integrate them yourself once fixed",
+                                     find: integrate them yourself once fixed{handle_note}{excerpt}",
                                     others.join(", ")
                                 ),
                             )?;
@@ -456,12 +575,85 @@ fn land(yard: &Yard, parent: &Record, given: Option<&TaskOptions>) -> Result<boo
     Ok(progress)
 }
 
+/// Whether a shared-check sibling is still in progress (including awaiting
+/// plan approval) and should keep independent siblings from landing alone.
+fn still_working(status: &BranchStatus) -> bool {
+    crate::wake::unsettled(status) || matches!(status, BranchStatus::AwaitingPlanApproval)
+}
+
+/// Descendants in `parent`'s task graph that cannot start until at least one
+/// branch in `ready` is integrated: direct `After::Integrated` dependents of
+/// `ready`, plus anything transitively depending on them.
+fn blocked_on_integration<'a>(
+    ready: &BTreeSet<&'a str>,
+    deps: &'a [crate::graph::Dependency],
+) -> BTreeSet<&'a str> {
+    let mut blocked: BTreeSet<&'a str> = deps
+        .iter()
+        .filter(|dep| {
+            dep.after == crate::graph::After::Integrated
+                && ready.contains(dep.prerequisite.as_str())
+        })
+        .map(|dep| dep.dependent.as_str())
+        .collect();
+    loop {
+        let mut added = false;
+        for dep in deps {
+            if blocked.contains(dep.prerequisite.as_str()) && blocked.insert(dep.dependent.as_str())
+            {
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    blocked
+}
+
+/// The children of `parent` that can form a landable batch right now (as
+/// [`batches`] sees them): empty when every pending shared-check child is
+/// still waiting on an active or unapproved sibling.
+pub(crate) fn landable_children(store: &Store, parent: &str) -> Vec<String> {
+    let Some(record) = branchyard_support::best_effort(
+        "read parent record for landable batches",
+        store.backend().read(parent),
+    )
+    .flatten() else {
+        return Vec::new();
+    };
+    let children: Vec<Record> = record
+        .info
+        .children
+        .iter()
+        .filter_map(|child| {
+            branchyard_support::best_effort(
+                "read child record for landable batches",
+                store.backend().read(child),
+            )
+            .flatten()
+        })
+        .collect();
+    let deps = branchyard_support::best_effort(
+        "read task graph dependencies for landable batches",
+        store.graph().dependencies(parent),
+    )
+    .unwrap_or_default();
+    batches(&children, &deps)
+        .into_iter()
+        .flatten()
+        .map(|r| r.info.name.clone())
+        .collect()
+}
+
 /// The children ready to land, in the batches that land together, in the
 /// order of `children`: those that inherited their parent's check, which
-/// they pass only together, in one batch once none of the others left to
-/// land with that check still runs; every other child alone.
-fn batches(children: &[Record]) -> Vec<Vec<&Record>> {
-    let mut out: Vec<Vec<&Record>> = Vec::new();
+/// they pass only together, in one batch once none of the other siblings
+/// left to land with that check still works — except siblings that cannot
+/// start until a ready sibling is integrated (`After::Integrated` and their
+/// transitive dependents); every other child alone.
+fn batches<'a>(children: &'a [Record], deps: &[crate::graph::Dependency]) -> Vec<Vec<&'a Record>> {
+    let mut out: Vec<Vec<&'a Record>> = Vec::new();
     let mut grouped: BTreeSet<Vec<String>> = BTreeSet::new();
     for child in children.iter().filter(|r| pending(r)) {
         let shared = match (&child.check, child.check_inherited) {
@@ -474,24 +666,53 @@ fn batches(children: &[Record]) -> Vec<Vec<&Record>> {
         if !grouped.insert(shared.clone()) {
             continue;
         }
-        let siblings = children
+        let siblings: Vec<&'a Record> = children
             .iter()
-            .filter(|r| wanted(r) && r.check_inherited && r.check.as_ref() == Some(&shared));
+            .filter(|r| wanted(r) && r.check_inherited && r.check.as_ref() == Some(&shared))
+            .collect();
+        let ready: Vec<&'a Record> = siblings.iter().copied().filter(|r| pending(r)).collect();
+        if ready.is_empty() {
+            continue;
+        }
+        let ready_names: BTreeSet<&str> = ready.iter().map(|r| r.info.name.as_str()).collect();
+        let downstream = blocked_on_integration(&ready_names, deps);
         if siblings
-            .clone()
-            .any(|r| crate::wake::unsettled(&r.info.status))
+            .iter()
+            .any(|r| still_working(&r.info.status) && !downstream.contains(r.info.name.as_str()))
         {
             continue;
         }
-        out.push(siblings.filter(|r| pending(r)).collect());
+        out.push(ready);
     }
     out
 }
 
+/// A compact output excerpt appended to a multi-sibling shared-check failure
+/// note so the parent still sees why the check failed.
+fn shared_check_excerpt(tail: &str) -> String {
+    let trimmed = tail.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let count = trimmed.chars().count();
+    let shown = match count > NOTE_SHOWN {
+        true => format!(
+            "…{}",
+            trimmed.chars().skip(count - NOTE_SHOWN).collect::<String>()
+        ),
+        false => trimmed.to_owned(),
+    };
+    format!("; check output ended: {shown}")
+}
+
 /// Why a child cannot land, and what its fix turn asks of it.
 enum Fix {
-    /// Its work conflicts with the parent's branch in these files.
-    Conflict { files: Vec<String> },
+    /// Its work conflicts with the parent's branch (when `against` is empty)
+    /// or with earlier sibling branches in `against` in these files.
+    Conflict {
+        files: Vec<String>,
+        against: Vec<String>,
+    },
     /// Its check failed on its work merged into the parent's branch.
     Check { summary: String, tail: String },
     /// It changed these paths outside the scope `scope` describes.
@@ -507,11 +728,12 @@ impl Fix {
     /// One line for the parent's log and the child's landing note.
     fn reason(&self, target: &str) -> String {
         match self {
-            Fix::Conflict { files } => {
-                format!(
-                    "it conflicts with {target} in {}",
-                    crate::scope::named(files)
-                )
+            Fix::Conflict { files, against } => {
+                let with = match against.is_empty() {
+                    true => target.to_owned(),
+                    false => against.join(", "),
+                };
+                format!("it conflicts with {with} in {}", crate::scope::named(files))
             }
             Fix::Check { summary, .. } => summary.clone(),
             Fix::Scope { paths, scope } => format!(
@@ -532,7 +754,7 @@ impl Fix {
     /// The turn the engine sends the child, the `n`th it sends it.
     fn prompt(&self, target: &str, base: &str, n: u32) -> String {
         let (what, how) = match self {
-            Fix::Conflict { files } => (
+            Fix::Conflict { files, against } if against.is_empty() => (
                 format!(
                     "your work conflicts with your parent's branch {target} in {}",
                     files.join(", ")
@@ -544,6 +766,36 @@ impl Fix {
                      reports."
                 ),
             ),
+            Fix::Conflict { files, against } => {
+                let with = against.join(", ");
+                let noun = if against.len() == 1 {
+                    "sibling branch"
+                } else {
+                    "sibling branches"
+                };
+                let pronoun = if against.len() == 1 {
+                    "that sibling branch"
+                } else {
+                    "those sibling branches"
+                };
+                let merge_cmd = against
+                    .iter()
+                    .map(|branch| format!("git merge {branch}"))
+                    .collect::<Vec<_>>()
+                    .join(" && ");
+                (
+                    format!(
+                        "your work conflicts with {noun} {with} in {} when landing together into \
+                         {target}",
+                        files.join(", ")
+                    ),
+                    format!(
+                        "Merge {pronoun} into yours and resolve the conflicts, keeping what both \
+                         sides meant: run `{merge_cmd}` in your worktree, fix each conflicted \
+                         file, and commit the merge. Then run `by check` and fix what it reports."
+                    ),
+                )
+            }
             Fix::Check { summary, tail } => (
                 format!(
                     "{}. Its output ended:\n\n{tail}",
@@ -731,15 +983,40 @@ fn note(store: &Store, parent: &str, branch: &str, outcome: String, refused: boo
 
 /// The options the engine runs a child's turn with for `parent`: those the
 /// parent's own graph was applied with in this process, its parked turn's,
-/// else the caller's. `None` when this process has none.
-fn parent_options(yard: &Yard, parent: &str, given: Option<&TaskOptions>) -> Option<TaskOptions> {
-    if let Some(found) = lock(&yard.hub.graph_options).get(parent) {
-        return Some(found.clone());
+/// else the caller's, always preserving `parent`'s budget limits so pre-land
+/// reviews and fix turns stay within the parent's cap. `None` when this
+/// process has none.
+fn parent_options(
+    yard: &Yard,
+    parent: &Record,
+    given: Option<&TaskOptions>,
+) -> Option<TaskOptions> {
+    let mut options = if let Some(found) = lock(&yard.hub.graph_options).get(&parent.info.name) {
+        found.clone()
+    } else if let Some(found) = lock(&yard.hub.wake_options).get(&parent.info.name) {
+        found.clone()
+    } else {
+        crate::graph::child_options(given?)
+    };
+    let stored = parent
+        .parked
+        .as_ref()
+        .map(|p| &p.budget)
+        .or(parent.limits.as_ref())
+        .or_else(|| parent.grant.as_ref().and_then(|g| g.limits.as_ref()));
+    if let Some(limits) = stored {
+        if options.budget.max_usd.is_none() {
+            options.budget.max_usd = limits.max_usd;
+        }
+        if options.budget.max_turns.is_none() {
+            options.budget.max_turns = limits.max_turns;
+        }
+        if options.budget.max_duration.is_none() {
+            options.budget.max_duration =
+                limits.max_duration_ms.map(std::time::Duration::from_millis);
+        }
     }
-    if let Some(found) = lock(&yard.hub.wake_options).get(parent) {
-        return Some(crate::graph::child_options(found));
-    }
-    given.map(crate::graph::child_options)
+    Some(options)
 }
 
 /// `parent` as it should be stored now that its branch may have moved: its
@@ -841,6 +1118,7 @@ mod tests {
     fn each_fix_says_what_failed_and_how_to_make_it_land() {
         let conflict = Fix::Conflict {
             files: vec!["a.rs".into()],
+            against: Vec::new(),
         };
         assert_eq!(
             conflict.reason("by/root"),
@@ -851,6 +1129,22 @@ mod tests {
         assert!(text.contains("`git merge by/root`"), "{text}");
         assert!(text.contains("turn 1 of at most 2"), "{text}");
         assert!(text.ends_with("</branchyard-land>"), "{text}");
+
+        let sibling_conflict = Fix::Conflict {
+            files: vec!["shared.txt".into()],
+            against: vec!["by/a".into()],
+        };
+        assert_eq!(
+            sibling_conflict.reason("by/root"),
+            "it conflicts with by/a in shared.txt"
+        );
+        let text = sibling_conflict.prompt("by/root", "1234", 1);
+        assert!(
+            text.contains("conflicts with sibling branch by/a in shared.txt"),
+            "{text}"
+        );
+        assert!(text.contains("`git merge by/a`"), "{text}");
+        assert!(!text.contains("`git merge by/root`"), "{text}");
 
         let check = Fix::Check {
             summary: "its check failed on its work merged into by/root".into(),

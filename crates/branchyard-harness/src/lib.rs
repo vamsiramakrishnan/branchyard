@@ -131,6 +131,13 @@ pub struct Open {
     pub mcp_servers: Vec<McpServer>,
     /// Standing instructions that are not part of any prompt.
     pub instructions: Option<Instructions>,
+    /// Whether `instructions` changed since the session's previous turn.
+    /// Drivers that prepend instructions to the prompt rather than passing
+    /// them out of band (ACP) omit the preamble on [`SessionMode::Resume`]
+    /// unless this is `true`, avoiding repeated instruction bloat across
+    /// resumed turns while still delivering updates such as new shared-brief
+    /// entries.
+    pub instructions_changed: bool,
     /// A file, as the harness sees it, already holding `mcp_servers` in the
     /// harness's configuration format, for a driver that would otherwise
     /// pass them on its command line, where every process on the host can
@@ -166,6 +173,7 @@ impl Open {
             max_budget_usd: None,
             mcp_servers: Vec::new(),
             instructions: None,
+            instructions_changed: false,
             mcp_config_file: None,
             remote_mcp_servers: Vec::new(),
             permission_profile: None,
@@ -179,17 +187,24 @@ impl Open {
 /// instructions, never in the working tree:
 ///
 /// - Claude Code loads `plugin_dir` with `--plugin-dir`, so the text
-///   arrives as a skill; without one, it appends `text` to the system
-///   prompt.
+///   arrives as a skill; when `plugin_append` is also set, it passes only
+///   that extra task text via `--append-system-prompt`. Without
+///   `plugin_dir`, it appends `text` to the system prompt.
 /// - Codex sends `text` as the thread's `developerInstructions`.
-/// - ACP has no instructions field; the first prompt the driver submits
-///   starts with `text` between `<branchyard-instructions>` tags.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// - ACP has no instructions field; the first prompt of a fresh session (or
+///   a resumed session with `Open::instructions_changed`) starts with `text`
+///   between `<branchyard-instructions>` tags.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Instructions {
+    /// Full standing instructions text for drivers that do not load a plugin.
     pub text: String,
     /// A Claude Code plugin directory (`.claude-plugin/plugin.json` and
-    /// `skills/<name>/SKILL.md`) carrying the same instructions.
+    /// `skills/<name>/SKILL.md`) carrying the delegation skill.
     pub plugin_dir: Option<String>,
+    /// Optional task-specific instructions appended via
+    /// `--append-system-prompt` alongside `--plugin-dir` so Claude Code keeps
+    /// the skill in its plugin without duplicating it on the command line.
+    pub plugin_append: Option<String>,
 }
 
 /// Opening tag of the ACP instructions preamble.

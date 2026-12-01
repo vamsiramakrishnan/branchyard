@@ -497,9 +497,22 @@ pub enum Command {
         #[arg(long)]
         no_url_site: bool,
     },
+    /// Show repository readiness, branch counts, gateway, and next step
+    #[command(display_order = 200)]
+    Status {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// List branches
     #[command(display_order = 200)]
     Ls {
+        /// Show only active branches (running, waiting, waiting on children, awaiting plan approval)
+        #[arg(long)]
+        active: bool,
+        /// Show only branches with this status (comma-separated or repeatable; e.g. ready,failed)
+        #[arg(long, value_name = "STATUS")]
+        status: Vec<String>,
         /// Print JSON
         #[arg(long)]
         json: bool,
@@ -556,13 +569,23 @@ pub enum Command {
     Diff {
         /// The branch whose changes to show
         branch: String,
+        /// Show only changed files and line counts
+        #[arg(long)]
+        stat: bool,
+        /// Print JSON ({"branch", "base", "commit", "files", "diff"})
+        #[arg(long)]
+        json: bool,
     },
     /// Show a branch's recorded events
+    ///
+    /// Prints every recorded event in order; `--json` prints a JSON array `[...]` (or one
+    /// JSON object per line with `--follow`). For bounded, cursor-paginated output use
+    /// `by events --json` (`{"events", "next_cursor", "total"}`).
     #[command(display_order = 203)]
     Log {
         /// The branch whose events to show
         branch: String,
-        /// Print JSON
+        /// Print JSON array `[...]` (or NDJSON with --follow)
         #[arg(long)]
         json: bool,
         /// Keep printing events as they are recorded, until interrupted; with --json, one
@@ -707,6 +730,10 @@ pub enum Command {
         /// into your branch when it is ready, and your next turn says what landed
         #[arg(long)]
         land: bool,
+        /// Have a reviewer on this harness read each task's work before it lands, in place of
+        /// the plan's own reviewer (needs `land` on the plan or `--land`)
+        #[arg(long, value_name = "HARNESS", value_parser = non_blank)]
+        review: Option<String>,
         /// The delegating branch (outside a harness; inside one, it is the harness's own)
         #[arg(long, value_name = "BRANCH")]
         parent: Option<String>,
@@ -744,7 +771,11 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Show a branch's recorded events from a cursor
+    /// Show a bounded page of a branch's recorded events from a cursor
+    ///
+    /// Returns at most `--limit` events (default 50, max 200); `--json` prints a paginated
+    /// object `{"branch", "events", "next_cursor", "total"}`. For the full event array `[...]`
+    /// or live streaming (`--follow`), use `by log`.
     #[command(hide = true, display_order = 302)]
     Events {
         /// Default: this harness's own branch
@@ -755,7 +786,7 @@ pub enum Command {
         /// At most N events (default 50, at most 200)
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
-        /// Print JSON
+        /// Print JSON object `{"branch", "events", "next_cursor", "total"}`
         #[arg(long)]
         json: bool,
     },

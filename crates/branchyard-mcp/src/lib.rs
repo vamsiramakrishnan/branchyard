@@ -72,7 +72,7 @@ pub fn tool_names() -> Vec<&'static str> {
 /// What every branch is told, whatever else it holds: the core tools, the
 /// messaging tools, and how a result is reported.
 const INSTRUCTIONS_CORE: &str = "Branchyard runs you on a git branch. inspect shows your status, \
-your remaining budget and the result_contract you must answer in; events reads your activity; \
+your remaining budget and any result_contract you must answer in; events reads your activity; \
 check runs your branch's check on your current work: run it on yourself before you finish. You \
 act only as your own branch. You can message: ask your parent (the person, if you have none) a \
 question (optionally waiting for its answer), report to it (with a result, a JSON value, when \
@@ -83,41 +83,42 @@ blocked and failure also reach your parent's inbox), which is a claim shown besi
 Branchyard derives, not a message; read your own inbox; and message a sibling (another child \
 of your parent) with message, which it reads at its next turn. Each harness keeps its native \
 planning, subagents and internal task graph; Branchyard depth limits count Branchyard branches \
-only. For native final JSON without requiring the reporting tool, use a result contract with \
-purpose: deliverable and required: true; a valid current-turn answer can complete without a Git \
-diff. For file outputs add capture: {manifest: \"outputs/artifacts.json\"} to a required \
-deliverable contract. Write the declared manifest after checking files; collection publishes \
-producer-owned artifacts after transfer and before acceptance. Missing files or invalid hashes \
-fail the deliverable. Your skills and connectors are listed in .branchyard/tools/INDEX.md of \
-your home.";
+only. If your result_contract has purpose: deliverable and required: true, your final JSON \
+answer in the current turn can complete without a Git diff; if it declares a capture manifest \
+(such as outputs/artifacts.json), write that manifest after verifying the files—missing files \
+or invalid hashes fail delivery. When a check output, diff or wake cites a Straitjacket handle, \
+read the full text with `ctx get <ref>`. Your skills and connectors are listed in \
+.branchyard/tools/INDEX.md of your home.";
 
 /// What a branch with helpers is also told. It lists the tools of
 /// [`branchyard::operations::Surface::delegation`], so a branch without
 /// them is not given it.
 const INSTRUCTIONS_DELEGATION: &str = " These tools let you delegate. The shortest way: call \
-delegate once with a plan (each task as spawn takes it, with the paths it owns, and a brief they \
-all share), then end your turn; you are woken with a summary when the children have settled. \
-Otherwise: spawn child branches with their own harness and budget, watch them with inspect and \
-events, continue them with send, add to a child's running turn with steer, merge a finished \
-child into your own branch with propose_integration (its check must pass; give several in \
-branches to merge them together and check the result once), stop them with cancel, set a settled \
-one aside with discard (it is never run again), and list them with children. Children run in \
-parallel; spawn returns once a child has started. To wait for them, call wait, or end your turn: \
+delegate once with a plan (each task as spawn takes it, with the paths it owns, and a brief \
+every descendant—children and grandchildren—inherits), then end your turn; you are woken with a \
+summary when the children have settled. Otherwise: spawn child branches with their own harness \
+and budget, watch them with inspect and events, continue them with send, add to a child's \
+running turn with steer, merge a finished child into your own branch with propose_integration \
+(its check must pass; give several in branches to merge them together and check the result once), \
+stop them with cancel, set a settled one aside with discard (it is never run again), and list \
+them with children. Children run in parallel; spawn returns once a child has started. Pre-land \
+reviews (review with land) run concurrently across a batch and do not count against max_children \
+or rig seats (parent cost budgets still apply). To wait for them, call wait, or end your turn: \
 when every child has settled, Branchyard starts your next turn with a summary of what each did. \
-A child may depend on its siblings (depends_on): it waits, and starts once they have settled; \
-apply_graph creates several children and dependencies at once, all or nothing, against the \
-revision graph shows. You act only on your descendants. inspect with no branch shows the budget \
-you may grant, and in a rig your seat and the seats you may spawn. Answer a descendant's message \
-with answer. To read a child's answer as JSON, give spawn a result contract ({schema, required}): \
-the child reports a result matching it, and you read it as the result of inspect or of each \
-settled child in wait. A rig seat can fix owned paths and a result contract: children may narrow \
-ownership and may not replace the contract. Use handoff to freeze a settled descendant result \
-and selected artifact IDs for another descendant; it waits for that recipient's next turn \
-without steering or starting one. A child spawned with plan: true writes a plan read-only and \
-escalates it to you: approve_plan runs it (as proposed or edited), reject_plan ends it or, with \
-replan, has it plan again. When a descendant's tool or connector call needs approval, the ask is \
-escalated to you: answer_approval allows or denies it. Children inherit the skills you run \
-with, fixed when the branch was created.";
+A child may depend on its siblings (depends_on, with after: settled or integrated): it waits and \
+starts once those prerequisites settle or merge into your branch; apply_graph creates several \
+children and dependencies at once, all or nothing, against the revision graph shows. You act \
+only on your descendants. inspect with no branch shows the budget you may grant, and in a rig \
+your seat and the seats you may spawn. Answer a descendant's message with answer. To read a \
+child's answer as JSON, give spawn a result contract ({schema, required}): the child reports a \
+result matching it, and you read it as the result of inspect or of each settled child in wait. A \
+rig seat can fix owned paths and a result contract: children may narrow ownership and may not \
+replace the contract. Use handoff to freeze a settled descendant result and selected artifact IDs \
+for another descendant; it waits for that recipient's next turn without steering or starting one. \
+A child spawned with plan: true writes a plan read-only and escalates it to you: approve_plan \
+runs it (as proposed or edited), reject_plan ends it or, with replan, has it plan again. When a \
+descendant's tool or connector call needs approval, the ask is escalated to you: answer_approval \
+allows or denies it. Children inherit the skills you run with, fixed when the branch was created.";
 
 /// The instructions a server with `surface` gives its client.
 fn instructions(surface: Surface) -> String {
@@ -160,6 +161,14 @@ fn all_tools() -> Vec<Tool> {
         let mut annotations = ToolAnnotations::default();
         annotations.title = Some(title.to_owned());
         annotations.read_only_hint = Some(true);
+        annotations.open_world_hint = Some(false);
+        annotations
+    };
+    let destructive = |title: &str| {
+        let mut annotations = ToolAnnotations::default();
+        annotations.title = Some(title.to_owned());
+        annotations.read_only_hint = Some(false);
+        annotations.destructive_hint = Some(true);
         annotations.open_world_hint = Some(false);
         annotations
     };
@@ -321,7 +330,8 @@ fn all_tools() -> Vec<Tool> {
             "additionalProperties": false,
         },
     });
-    let mut spawn_edit = spawn_properties.clone();
+    let spawn_properties_compact = compact_schema(&spawn_properties);
+    let mut spawn_edit = spawn_properties_compact.clone();
     spawn_edit["kind"] = json!({"const": "spawn"});
     let edge = |kind: &str, after: bool| {
         let mut properties = json!({
@@ -330,7 +340,11 @@ fn all_tools() -> Vec<Tool> {
             "prerequisite": branch_property("Another of your children"),
         });
         if after {
-            properties["after"] = json!({"type": "string", "enum": ["settled", "integrated"]});
+            properties["after"] = json!({
+                "type": "string",
+                "enum": ["settled", "integrated"],
+                "description": "settled (default): start once prerequisite settles; integrated: start once merged into your branch",
+            });
         }
         json!({
             "type": "object",
@@ -360,32 +374,33 @@ fn all_tools() -> Vec<Tool> {
         ),
         Tool::new(
             "delegate",
-            "Hand your engine a plan: several children at once, each task as spawn takes it, \
-             with the brief they share. They are created all or none; those that wait for \
-             nothing (depends_on may name another task) start at once. The brief (the goal, \
+            "Hand your engine a plan: several children at once, each task using the same fields \
+             as spawn, with the brief they share. They are created all or none; those that wait \
+             for nothing (depends_on may name another task) start at once. The brief (the goal, \
              the conventions, the interfaces between their parts) is added to your shared brief \
-             before any of them starts, and every child you delegate to is given it each turn. \
-             Give each task the paths it owns, disjoint from its siblings', so they cannot \
-             conflict. With land, your engine integrates each child into your branch when it is \
-             ready, and sends one that cannot land a turn to fix it. Then end your turn: you are \
-             started again with a summary of each child when they have all settled.",
+             before any of them starts, and every descendant inherits it each turn. Give each task \
+             the paths it owns, disjoint from its siblings', so they cannot conflict. With land, \
+             your engine integrates each child into your branch when it is ready, and sends one \
+             that cannot land a turn to fix it. Then end your turn: you are started again with a \
+             summary of each child when they have all settled.",
             schema(json!({
                 "type": "object",
                 "properties": {
-                    "brief": {"type": "string", "description": "What every child shares: the goal, the conventions, the interfaces between their parts. Added to your shared brief; add later decisions with brief"},
+                    "brief": {"type": "string", "description": "What every descendant shares: the goal, the conventions, the interfaces between their parts. Added to your shared brief; add later decisions with brief"},
                     "tasks": {
                         "type": "array",
                         "minItems": 1,
                         "items": {
                             "type": "object",
-                            "properties": spawn_properties,
+                            "description": "One child task; accepts the same properties as `spawn`.",
+                            "properties": spawn_properties_compact,
                             "required": ["prompt"],
                             "additionalProperties": false,
                         },
-                        "description": "The subtasks, each as spawn takes a child; give each a name when another depends on it",
+                        "description": "The subtasks, each accepting the same fields as spawn; give each a name when another depends on it",
                     },
                     "land": {"type": "boolean", "description": "Leave every task to your engine to land, as spawn's land does: each is integrated into your branch when it is ready, and your next turn says what landed"},
-                    "review": spawn_properties["review"].clone(),
+                    "review": compact_schema(&spawn_properties["review"]),
                 },
                 "required": ["tasks"],
                 "additionalProperties": false,
@@ -393,7 +408,7 @@ fn all_tools() -> Vec<Tool> {
         ),
         Tool::new(
             "brief",
-            "Your shared brief: what every child you delegate to is given each turn, oldest \
+            "Your shared brief: what every descendant you delegate to is given each turn, oldest \
              entry first. With text, add a new entry first, such as an interface you settled: \
              children running now are sent it, the rest read it at their next turn.",
             schema(json!({
@@ -436,60 +451,72 @@ fn all_tools() -> Vec<Tool> {
                 "additionalProperties": false,
             })),
         ),
-        Tool::new(
-            "propose_integration",
-            "Integrate (merge now): merge a finished descendant's candidate into your own \
-             branch, after its check passes on the exact merge. With branches, merge several together, in order, all or \
-             none, and run their check once on the result: for children that share a test \
-             suite none passes alone. Your uncommitted changes are committed first, and your \
-             working tree moves to the merge. A candidate your branch already contains is \
-             recorded as merged (already: true), not refused. Never touches the user's branches.",
-            schema(json!({
-                "type": "object",
-                "properties": {
-                    "branch": branch_property("A descendant that is not running"),
-                    "branches": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "minItems": 1,
-                        "description": "Instead of branch (give exactly one of the two): several descendants, integrated together",
+        {
+            let mut t = Tool::new(
+                "propose_integration",
+                "Integrate (merge now): merge a finished descendant's candidate into your own \
+                 branch, after its check passes on the exact merge. With branches, merge several together, in order, all or \
+                 none, and run their check once on the result: for children that share a test \
+                 suite none passes alone. Your uncommitted changes are committed first, and your \
+                 working tree moves to the merge. A candidate your branch already contains is \
+                 recorded as merged (already: true), not refused. Never touches the user's branches.",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "branch": branch_property("A descendant that is not running"),
+                        "branches": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "minItems": 1,
+                            "description": "Instead of branch (give exactly one of the two): several descendants, integrated together",
+                        },
                     },
-                },
-                // Exactly one of the two, checked when called: a tool's
-                // input schema may not have oneOf, anyOf or allOf at its top
-                // level, and Claude Code drops every tool of a server that
-                // lists one.
-                "additionalProperties": false,
-            })),
-        ),
+                    // Exactly one of the two, checked when called: a tool's
+                    // input schema may not have oneOf, anyOf or allOf at its top
+                    // level, and Claude Code drops every tool of a server that
+                    // lists one.
+                    "additionalProperties": false,
+                })),
+            );
+            t.annotations = Some(destructive("Integrate descendant branches"));
+            t
+        },
         check,
-        Tool::new(
-            "cancel",
-            "Stop a descendant's running turn and every turn running below it. Each ends \
-             interrupted; returns the branches that were stopped.",
-            schema(json!({
-                "type": "object",
-                "properties": {"branch": branch_property("A descendant")},
-                "required": ["branch"],
-                "additionalProperties": false,
-            })),
-        ),
-        Tool::new(
-            "discard",
-            "Set a settled descendant aside: it ends discarded with your reason, runs no more \
-             turns, is never integrated, keeps its record and cost, and no longer counts \
-             against your max_children. Refused while it runs (cancel it first). Returns it as \
-             inspect shows it.",
-            schema(json!({
-                "type": "object",
-                "properties": {
-                    "branch": branch_property("A descendant that is not running"),
-                    "reason": {"type": "string", "description": "Why, recorded with it"},
-                },
-                "required": ["branch"],
-                "additionalProperties": false,
-            })),
-        ),
+        {
+            let mut t = Tool::new(
+                "cancel",
+                "Stop a descendant's running turn and every turn running below it. Each ends \
+                 interrupted; returns the branches that were stopped.",
+                schema(json!({
+                    "type": "object",
+                    "properties": {"branch": branch_property("A descendant")},
+                    "required": ["branch"],
+                    "additionalProperties": false,
+                })),
+            );
+            t.annotations = Some(destructive("Cancel a descendant branch"));
+            t
+        },
+        {
+            let mut t = Tool::new(
+                "discard",
+                "Set a settled descendant aside: it ends discarded with your reason, runs no more \
+                 turns, is never integrated, keeps its record and cost, and no longer counts \
+                 against your max_children. Refused while it runs (cancel it first). Returns it as \
+                 inspect shows it.",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "branch": branch_property("A descendant that is not running"),
+                        "reason": {"type": "string", "description": "Why, recorded with it"},
+                    },
+                    "required": ["branch"],
+                    "additionalProperties": false,
+                })),
+            );
+            t.annotations = Some(destructive("Discard a descendant branch"));
+            t
+        },
         children,
         {
             let mut t = Tool::new(
@@ -800,7 +827,8 @@ fn all_tools() -> Vec<Tool> {
         ),
         Tool::new(
             "approve_plan",
-            "Approve a descendant's plan that awaits approval, as proposed or with edited in its              place, and start the turn that carries it out; returns once it has started.",
+            "Approve a descendant's plan that awaits approval, as proposed or with edited in its \
+             place, and start the turn that carries it out; returns once it has started.",
             schema(json!({
                 "type": "object",
                 "properties": {
@@ -811,20 +839,25 @@ fn all_tools() -> Vec<Tool> {
                 "additionalProperties": false,
             })),
         ),
-        Tool::new(
-            "reject_plan",
-            "Reject a descendant's plan: it ends, or with replan it plans again (read-only)              with your reason.",
-            schema(json!({
-                "type": "object",
-                "properties": {
-                    "branch": branch_property("A descendant whose plan awaits approval"),
-                    "reason": {"type": "string"},
-                    "replan": {"type": "boolean"},
-                },
-                "required": ["branch"],
-                "additionalProperties": false,
-            })),
-        ),
+        {
+            let mut t = Tool::new(
+                "reject_plan",
+                "Reject a descendant's plan: it ends, or with replan it plans again (read-only) \
+                 with your reason.",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "branch": branch_property("A descendant whose plan awaits approval"),
+                        "reason": {"type": "string"},
+                        "replan": {"type": "boolean"},
+                    },
+                    "required": ["branch"],
+                    "additionalProperties": false,
+                })),
+            );
+            t.annotations = Some(destructive("Reject a descendant's plan"));
+            t
+        },
         Tool::new(
             "answer_approval",
             "Allow or deny a descendant's approval ask: a tool or connector call its turn waits \
@@ -841,6 +874,27 @@ fn all_tools() -> Vec<Tool> {
             })),
         ),
     ]
+}
+
+/// Strip prose `description` fields from a JSON schema recursively while
+/// keeping every property name, type, constraint, enum and nested object shape.
+/// Keeps `delegate` and `apply_graph` strictly aligned with `spawn` without
+/// repeating ~12 KB of identical field documentation in `tools/list`.
+fn compact_schema(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (k, v) in map {
+                if k == "description" {
+                    continue;
+                }
+                out.insert(k.clone(), compact_schema(v));
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(compact_schema).collect()),
+        other => other.clone(),
+    }
 }
 
 /// One branch's tools over MCP.
@@ -958,8 +1012,8 @@ impl ServerHandler for Server {
     }
 }
 
-/// A failed call as the model reads it: the error's message, and its
-/// detail, when it has one, as structured content.
+/// A failed call as the model reads it: the error's message, and structured
+/// content `{"error": {"kind", "message", "detail"?}}`.
 fn tool_error(error: &branchyard::Error) -> CallToolResult {
     // The model reads no `kind` in the text, so a refusal says it is one.
     let text = match error {
@@ -971,11 +1025,14 @@ fn tool_error(error: &branchyard::Error) -> CallToolResult {
         other => other.to_string(),
     };
     let mut result = CallToolResult::error(vec![ContentBlock::text(text)]);
+    let mut payload = json!({
+        "kind": error.kind(),
+        "message": error.to_string(),
+    });
     if let Some(detail) = error.detail() {
-        result.structured_content = Some(json!({
-            "error": {"kind": error.kind(), "message": error.to_string(), "detail": detail}
-        }));
+        payload["detail"] = detail;
     }
+    result.structured_content = Some(json!({ "error": payload }));
     result
 }
 
@@ -1099,9 +1156,8 @@ mod tests {
         );
     }
 
-    /// An error with a detail, as the broker returns a failed integration
-    /// check, gives it as structured content beside its text; one without
-    /// gives text alone.
+    /// Every error gives `{"error": {"kind", "message", "detail"?}}` as
+    /// structured content beside its text.
     #[test]
     fn an_error_with_a_detail_has_it_as_structured_content() {
         let detail = json!({"checks": [
@@ -1119,7 +1175,10 @@ mod tests {
         assert_eq!(structured["error"]["detail"], detail);
         let plain = tool_error(&branchyard::Error::Denied("no".into()));
         assert_eq!(plain.is_error, Some(true));
-        assert!(plain.structured_content.is_none());
+        assert_eq!(
+            plain.structured_content.unwrap(),
+            json!({"error": {"kind": "denied", "message": "no"}})
+        );
     }
 
     /// A check of an integration that could not start, run in this

@@ -27,14 +27,15 @@ except branchyard.BranchyardError as error:
 ```
 
 A managed lead whose native work is finished can hand the engine the split
-and end its turn; its next turn says
-what landed:
+and end its turn; its next turn says what landed (briefs inherit across nested
+delegations, and `after="integrated"` tasks unblock as prerequisites land):
 
 ```python
 branchyard.delegate(
     [
         {"name": "tokenizer", "prompt": "Port the tokenizer; run its tests", "owns": ["src/tokenizer"]},
-        {"name": "formatter", "prompt": "Port the formatter; run its tests", "owns": ["src/formatter"]},
+        {"name": "formatter", "prompt": "Port the formatter; run its tests", "owns": ["src/formatter"],
+         "depends_on": ["tokenizer"], "after": "integrated"},
     ],
     brief="The new API is in src/api.rs; keep the public names.",
     land=True,
@@ -42,21 +43,27 @@ branchyard.delegate(
 )
 ```
 
-`branchyard.wait_any(...)` returns when the first settles. Errors are
-`DeniedError` (envelope, budget or authority), `RunningError` (also a wait
-that timed out), `NotFoundError`, or `BranchyardError` with a `kind`.
+`branchyard.wait_any(...)` returns when the first settles; `branchyard.obligations()`
+and `branchyard.answer_approval(id, allow=True)` handle pending obligations and
+descendant approvals. Errors are `DeniedError` (envelope, budget or authority),
+`RunningError` (also a wait that timed out), `NotFoundError`, or
+`BranchyardError` (carrying `kind`, `message`, `detail` and `next` hints). If a
+prompt or wake note cites a Straitjacket handle (`ctx get <ref>`), fetch the
+full output on demand with `ctx get <ref>`.
 
 ## Without a shell
 
 If you cannot run commands, the same operations are MCP tools on the
-`branchyard` server: `delegate` (`tasks`, `brief`, `land`, `review`), `brief`,
-`spawn` (with `depends_on`, `owns`, `land`, `review` and `result`), `inspect`, `events`, `send`,
-`steer`, `propose_integration` (`branch`, or `branches` to integrate several
-together), `check` (configured checks for your coding work or a child's), `wait` (`branches`, `any`, `timeout_seconds`), `cancel`, `discard`,
-`children`, `graph`, `apply_graph`, `approve_plan` and `reject_plan` (a
-plan-first child's plan), `answer_approval`, the artifact and scratch tools, and
-`ask`, `report` (with `result`), `escalate`, `report_status`, `answer`,
-`inbox` and `message` (`to`, `text`, optional `kind`, `payload`, `key`: a
-sibling reads it at its next turn). `handoff` (`from`, `to`, optional
-`artifacts`, `note`, and `expected`) relays a settled result without
-starting a recipient turn.
+`branchyard` server: `delegate` (`tasks`, `brief`, `land`, `review`), `brief`
+(inherited by descendants), `spawn` (with `depends_on`, `after: "integrated"`,
+`owns`, `land`, `review` and `result`), `inspect`, `events`, `send`, `steer`,
+`propose_integration` (`branch`, or `branches` to integrate several together),
+`check` (configured checks for your coding work or a child's), `wait`
+(`branches`, `any`, `timeout_seconds`), `cancel`, `discard`, `children`,
+`graph`, `apply_graph`, `approve_plan` and `reject_plan` (a plan-first child's
+plan), `answer_approval`, the artifact and scratch tools, and `ask`, `report`
+(with `result`), `escalate`, `report_status`, `answer`, `inbox` and `message`
+(`to`, `text`, optional `kind`, `payload`, `key`: a sibling reads it at its next
+turn). `handoff` (`from`, `to`, optional `artifacts`, `note`, and `expected`)
+relays a settled result without starting a recipient turn. Tool failures carry
+structured JSON (`{"error": {"kind", "message"}}`) alongside the error text.

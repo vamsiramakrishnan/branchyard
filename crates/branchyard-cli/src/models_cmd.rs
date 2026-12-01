@@ -339,6 +339,14 @@ pub fn summary(events: &[RecordedEvent]) -> Option<(Value, String)> {
                         None => totals.unpriced += 1,
                     }
                 }
+                "refused" => {
+                    let bucket = call
+                        .control_plane
+                        .as_ref()
+                        .and_then(|plane| plane.error_code.as_deref())
+                        .unwrap_or("control_plane");
+                    *refused.entry(bucket.to_owned()).or_default() += 1;
+                }
                 other => *refused.entry(other.to_owned()).or_default() += 1,
             },
             ModelActivity::Alert { .. } => {}

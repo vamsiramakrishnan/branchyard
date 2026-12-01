@@ -11,7 +11,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use branchyard::{
-    Activity, Branch, BranchStatus, Envelope, Policy, ReviewSpec, Spawn, TaskOptions,
+    Activity, After, Branch, BranchStatus, Budget, CheckVerdict, ChildBudget, Envelope, GraphEdit,
+    Policy, ReviewSpec, Seat, Seats, Spawn, SpawnSpec, TaskOptions,
 };
 use branchyard_testkit::wait;
 use common::{fake_agent, Fixture};
@@ -634,4 +635,478 @@ fn a_review_is_refused_without_land_or_a_harness_the_parent_may_run() {
         "{elsewhere:?}"
     );
     assert!(f.yard.branch("a").is_err() && f.yard.branch("b").is_err());
+}
+
+/// Regression for Repro #1: a shared-check parent with `land: true` and an
+/// `after: integrated` dependency chain lands the upstream prerequisite first
+/// instead of deadlocking while waiting for its dependent to finish.
+#[test]
+fn shared_check_after_integrated_dag_lands_without_deadlock() {
+    let f = Fixture::new();
+    let options = TaskOptions {
+        check: Some(vec!["sh".into(), "-c".into(), "true".into()]),
+        ..delegating(&f, None)
+    };
+    let p = parent(&f, options);
+    p.delegate
+        .apply_graph(
+            vec![
+                GraphEdit::Spawn(SpawnSpec {
+                    name: Some("a".into()),
+                    prompt: held(&p.go, "echo from-a > a.txt"),
+                    land: true,
+                    ..SpawnSpec::default()
+                }),
+                GraphEdit::Spawn(SpawnSpec {
+                    name: Some("b".into()),
+                    prompt: "SH cat a.txt > b.txt && echo from-b >> b.txt".into(),
+                    depends_on: vec!["a".into()],
+                    after: After::Integrated,
+                    land: true,
+                    ..SpawnSpec::default()
+                }),
+            ],
+            0,
+        )
+        .unwrap();
+    p.end_turn("say hi again");
+    p.release();
+
+    assert_eq!(settled(&f, "root"), BranchStatus::Ready);
+    assert!(merged_into_root(&status(&f, "a")), "{:?}", status(&f, "a"));
+    assert!(merged_into_root(&status(&f, "b")), "{:?}", status(&f, "b"));
+    assert_eq!(f.git(&["show", "by/root:a.txt"]), "from-a\n");
+    assert_eq!(f.git(&["show", "by/root:b.txt"]), "from-a\nfrom-b\n");
+}
+
+/// Regression for Repro #2: when two siblings in a shared-check batch modify
+/// the same file, the conflicting sibling's fix prompt names the conflicting
+/// sibling branch (`by/a`) rather than falsely blaming `by/root`, and merging
+/// `by/a` allows both siblings to land cleanly.
+#[test]
+fn multi_sibling_conflict_names_sibling_branch_and_lands_after_merge() {
+    let f = Fixture::new();
+    let script = f.dir.join("resolve.txt");
+    fs::write(
+        &script,
+        "SH git merge --no-edit by/a || (printf 'from-a\\nfrom-b\\n' > shared.txt && git add shared.txt && git commit -m resolve)\n",
+    )
+    .unwrap();
+    let options = TaskOptions {
+        check: Some(vec!["sh".into(), "-c".into(), "true".into()]),
+        ..delegating(&f, Some(&script))
+    };
+    let p = parent(&f, options);
+    p.delegate
+        .spawn(landing(held(&p.go, "echo from-a > shared.txt"), "a"))
+        .unwrap();
+    p.delegate
+        .spawn(landing(held(&p.go, "echo from-b > shared.txt"), "b"))
+        .unwrap();
+    p.end_turn("say hi again");
+    p.release();
+
+    assert_eq!(settled(&f, "root"), BranchStatus::Ready);
+    assert!(merged_into_root(&status(&f, "a")), "{:?}", status(&f, "a"));
+    assert!(merged_into_root(&status(&f, "b")), "{:?}", status(&f, "b"));
+    let b_prompts = prompts(&f, "b");
+    let fix = b_prompts
+        .iter()
+        .find(|prompt| prompt.contains("<branchyard-land>"))
+        .expect("b should receive a land fix prompt");
+    assert!(fix.contains("sibling branch by/a"), "{fix}");
+    assert!(fix.contains("git merge by/a"), "{fix}");
+    assert!(!fix.contains("git merge by/root"), "{fix}");
+    assert_eq!(f.git(&["show", "by/root:shared.txt"]), "from-a\nfrom-b\n");
+}
+
+/// Regression for Repro #3 + multi-hop shared brief inheritance:
+/// 1. A grandchild inherits its grandparent's shared brief in oldest-first order.
+/// 2. When a root parks on a grandchild (whose direct parent settled earlier),
+///    the root's `<branchyard-wake>` lists the grandchild with its parent lineage.
+#[test]
+fn grandchild_wake_includes_lineage_and_multi_hop_brief() {
+    let f = Fixture::new();
+    let options = TaskOptions {
+        delegation: Some(Envelope {
+            max_depth: 2,
+            ..Envelope::default()
+        }),
+        ..delegating(&f, None)
+    };
+    let p = parent(&f, options.clone());
+    p.delegate.brief(Some("Root contract: API=v2.")).unwrap();
+
+    p.delegate
+        .spawn(Spawn {
+            prompt: "say hi".into(),
+            name: Some("lead".into()),
+            ..Spawn::default()
+        })
+        .unwrap();
+    wait::until("lead to finish first turn", || {
+        status(&f, "lead") == BranchStatus::NoChanges
+    });
+
+    let lead = f.yard.branch("lead").unwrap();
+    let lead_delegate = lead.delegate(options.clone()).unwrap();
+    lead_delegate
+        .brief(Some("Lead contract: keep errors typed."))
+        .unwrap();
+
+    // Verify 2-hop brief inheritance on a grandchild.
+    lead_delegate
+        .spawn(Spawn {
+            prompt: "SHOW_INSTRUCTIONS".into(),
+            name: Some("leaf-brief".into()),
+            ..Spawn::default()
+        })
+        .unwrap();
+    wait::until("leaf-brief to settle", || {
+        status(&f, "leaf-brief") == BranchStatus::NoChanges
+    });
+    let leaf_text = common::text(&f.yard.branch("leaf-brief").unwrap().events().unwrap());
+    let root_pos = leaf_text
+        .find("Root contract: API=v2.")
+        .expect("grandchild must inherit root brief");
+    let lead_pos = leaf_text
+        .find("Lead contract: keep errors typed.")
+        .expect("grandchild must inherit lead brief");
+    assert!(root_pos < lead_pos, "oldest ancestor first: {leaf_text}");
+
+    // Hold another grandchild running, fail `lead`, park `root` on `leaf`,
+    // then release `leaf` and verify `root`'s wake names `leaf (under lead)`.
+    lead_delegate
+        .spawn(Spawn {
+            prompt: held(&p.go, "echo leaf-done > leaf.txt"),
+            name: Some("leaf".into()),
+            ..Spawn::default()
+        })
+        .unwrap();
+    wait::until("leaf to be running", || {
+        status(&f, "leaf") == BranchStatus::Running
+    });
+    let lead_failed = lead.send("EXIT", options).unwrap();
+    assert!(
+        matches!(lead_failed.info().status, BranchStatus::Failed { .. }),
+        "{:?}",
+        lead_failed.info().status
+    );
+
+    p.end_turn("say hi again");
+    p.release();
+
+    assert_eq!(settled(&f, "root"), BranchStatus::NoChanges);
+    let wake = prompts(&f, "root").pop().unwrap();
+    assert!(wake.contains("<branchyard-wake>"), "{wake}");
+    assert!(
+        wake.contains("- leaf (under lead): ready"),
+        "expected grandchild with lineage in wake prompt:\n{wake}"
+    );
+}
+
+/// Regression for Repro #7: a non-landing child (`land: false`) with a waiting
+/// `after: integrated` sibling wakes the parked parent once the prerequisite is
+/// ready instead of deadlocking forever in `waiting_on_children`.
+#[test]
+fn non_landing_after_integrated_wakes_parent_without_deadlock() {
+    let f = Fixture::new();
+    let p = parent(&f, delegating(&f, None));
+    p.delegate
+        .apply_graph(
+            vec![
+                GraphEdit::Spawn(SpawnSpec {
+                    name: Some("a".into()),
+                    prompt: held(&p.go, "echo from-a > a.txt"),
+                    land: false,
+                    ..SpawnSpec::default()
+                }),
+                GraphEdit::Spawn(SpawnSpec {
+                    name: Some("b".into()),
+                    prompt: "WRITE b.txt=from-b".into(),
+                    depends_on: vec!["a".into()],
+                    after: After::Integrated,
+                    land: false,
+                    ..SpawnSpec::default()
+                }),
+            ],
+            0,
+        )
+        .unwrap();
+    p.end_turn("say hi again");
+    p.release();
+
+    assert_eq!(settled(&f, "root"), BranchStatus::NoChanges);
+    assert_eq!(status(&f, "a"), BranchStatus::Ready);
+    assert_eq!(status(&f, "b"), BranchStatus::Waiting);
+    let wake = prompts(&f, "root").pop().unwrap();
+    assert!(wake.contains("<branchyard-wake>"), "{wake}");
+    assert!(wake.contains("- a: ready"), "{wake}");
+}
+
+/// Regression for Repro #8, Bug 6C, and Bug 6D: inside a rig at `max_children`
+/// capacity with a `max_usd` budget, internal pre-land reviewers bypass rig
+/// seat enforcement and `max_children`, inherit parent budget, receive the
+/// shared brief and child `owns` scope, and run concurrently across a batch.
+#[test]
+fn rig_pre_land_review_preserves_budget_bypasses_seat_and_cap_and_sees_brief_and_owns() {
+    let f = Fixture::new();
+    let approve = f.dir.join("approve.json");
+    fs::write(&approve, r#"{"approve": true}"#).unwrap();
+    let worker = Seat {
+        harness: "gemini-cli".into(),
+        budget: ChildBudget {
+            max_usd: Some(0.5),
+            ..ChildBudget::default()
+        },
+        check: None,
+        deny: Vec::new(),
+        isolated: false,
+        provision: None,
+        delegates_to: Vec::new(),
+        escalates_to: Vec::new(),
+        instances: 2,
+        bindings: Vec::new(),
+        owns: Vec::new(),
+        result: None,
+    };
+    let seats = Seats {
+        rig: "team".into(),
+        seat: "lead".into(),
+        delegates_to: vec!["worker".into()],
+        escalates_to: Vec::new(),
+        table: [("worker".to_owned(), worker)].into_iter().collect(),
+    };
+    let options = TaskOptions {
+        check: Some(vec!["sh".into(), "-c".into(), "true".into()]),
+        delegation: Some(Envelope {
+            max_children: 2,
+            ..Envelope::default()
+        }),
+        seats: Some(seats),
+        budget: Budget {
+            max_usd: Some(2.5),
+            ..Budget::default()
+        },
+        ..delegating(&f, None)
+    };
+    let p = parent(&f, options);
+    p.delegate.brief(Some("Shared interface=v3.")).unwrap();
+
+    for (name, owns, file) in [("a", "a/**", "a/out.txt"), ("b", "b/**", "b/out.txt")] {
+        p.delegate
+            .spawn(Spawn {
+                seat: Some("worker".into()),
+                owns: vec![owns.into()],
+                review: Some(ReviewSpec {
+                    harness: "gemini-cli".into(),
+                    model: None,
+                    rubric: Some(format!("REPLY_FILE {}", approve.display())),
+                    budget_usd: Some(0.25),
+                }),
+                ..landing(
+                    held(&p.go, &format!("mkdir -p {name} && echo ok > {file}")),
+                    name,
+                )
+            })
+            .unwrap();
+    }
+    p.end_turn("say hi again");
+    p.release();
+
+    assert_eq!(settled(&f, "root"), BranchStatus::Ready);
+    assert!(merged_into_root(&status(&f, "a")), "{:?}", status(&f, "a"));
+    assert!(merged_into_root(&status(&f, "b")), "{:?}", status(&f, "b"));
+    for (name, owns) in [("a", "a/**"), ("b", "b/**")] {
+        let rev = reviewers(&f, name);
+        assert_eq!(rev.len(), 1, "expected 1 reviewer for {name}: {rev:?}");
+        assert_eq!(p.delegate.inspect(&rev[0]).unwrap().max_usd, Some(0.25));
+        let asked = prompts(&f, &rev[0]).remove(0);
+        assert!(asked.contains("Shared interface=v3."), "{asked}");
+        assert!(asked.contains(owns), "{asked}");
+    }
+}
+
+/// Regression for Repro #9: a `plan: true` child waiting for approval wakes its
+/// parked parent despite a waiting dependent sibling, and rejecting the plan
+/// with `replan: false` settles the graph so the dependent transitions to
+/// `blocked`.
+#[test]
+fn plan_approval_wakes_parent_and_reject_blocks_dependent() {
+    let f = Fixture::new();
+    let p = parent(&f, delegating(&f, None));
+    p.delegate
+        .apply_graph(
+            vec![
+                GraphEdit::Spawn(SpawnSpec {
+                    name: Some("p".into()),
+                    prompt: held(&p.go, "echo plan ready"),
+                    plan: true,
+                    ..SpawnSpec::default()
+                }),
+                GraphEdit::Spawn(SpawnSpec {
+                    name: Some("q".into()),
+                    prompt: "WRITE q.txt=done".into(),
+                    depends_on: vec!["p".into()],
+                    after: After::Settled,
+                    ..SpawnSpec::default()
+                }),
+            ],
+            0,
+        )
+        .unwrap();
+    p.end_turn("say hi again");
+    p.release();
+
+    assert_eq!(settled(&f, "root"), BranchStatus::NoChanges);
+    assert_eq!(status(&f, "p"), BranchStatus::AwaitingPlanApproval);
+    assert_eq!(status(&f, "q"), BranchStatus::Waiting);
+
+    let rejected = f
+        .yard
+        .reject_plan("p", Some("not needed"), false, "root", &p.options)
+        .unwrap();
+    assert!(
+        matches!(rejected.info().status, BranchStatus::Failed { .. }),
+        "{:?}",
+        rejected.info().status
+    );
+    wait::until("q to transition to blocked", || {
+        matches!(status(&f, "q"), BranchStatus::Blocked { .. })
+    });
+}
+
+/// Regression for Finding #2: when siblings `a` and `b` both edit `other.txt`
+/// non-conflictingly and `c` (which does NOT own `other.txt`) resolves a
+/// batch conflict by running `git merge by/a && git merge by/b`, `scope::outside`
+/// compares `c` against the cumulative merged tree of `target + a + b` so `c`
+/// is not falsely rejected with `Fix::Scope`.
+#[test]
+fn three_sibling_conflict_with_shared_other_file_lands_without_false_scope_rejection() {
+    let f = Fixture::new();
+    let script = f.dir.join("resolve-3.txt");
+    fs::write(
+        &script,
+        "SH git merge --no-edit by/a || (printf 'from-a\\nfrom-c\\n' > shared.txt && git add shared.txt && git commit -m merge-a); \
+         git merge --no-edit by/b || (printf 'from-a\\nfrom-b\\nfrom-c\\n' > shared.txt && git add shared.txt && git commit -m merge-b)\n",
+    )
+    .unwrap();
+    let options = TaskOptions {
+        check: Some(vec!["sh".into(), "-c".into(), "true".into()]),
+        ..delegating(&f, Some(&script))
+    };
+    // Seed a multi-line `other.txt` and `shared.txt` on root's branch before
+    // spawning `a`, `b`, and `c` so `a` and `b` can touch disjoint lines of `other.txt`.
+    let root = f
+        .yard
+        .task(
+            "SH printf 'L1\\nL2\\nL3\\nL4\\nL5\\nL6\\nL7\\nL8\\nL9\\nL10\\n' > other.txt && \
+             printf 'base\\n' > shared.txt",
+        )
+        .options(options.clone())
+        .name("root")
+        .run()
+        .unwrap();
+    let delegate = root.delegate(options.clone()).unwrap();
+    let go = f.dir.join("go");
+
+    delegate
+        .spawn(Spawn {
+            owns: vec!["a.txt".into(), "other.txt".into(), "shared.txt".into()],
+            ..landing(
+                held(
+                    &go,
+                    "echo a > a.txt && sed -i '1s/L1/A1/' other.txt && printf 'from-a\\n' > shared.txt",
+                ),
+                "a",
+            )
+        })
+        .unwrap();
+    delegate
+        .spawn(Spawn {
+            owns: vec!["b.txt".into(), "other.txt".into()],
+            ..landing(
+                held(&go, "echo b > b.txt && sed -i '10s/L10/B10/' other.txt"),
+                "b",
+            )
+        })
+        .unwrap();
+    delegate
+        .spawn(Spawn {
+            // `c` deliberately does NOT own `other.txt`.
+            owns: vec!["c.txt".into(), "shared.txt".into()],
+            ..landing(
+                held(&go, "echo c > c.txt && printf 'from-c\\n' > shared.txt"),
+                "c",
+            )
+        })
+        .unwrap();
+
+    let after = root.send("say hi again", options).unwrap();
+    assert_eq!(after.info().status, BranchStatus::WaitingOnChildren);
+    fs::write(&go, "").unwrap();
+
+    assert_eq!(settled(&f, "root"), BranchStatus::Ready);
+    assert!(merged_into_root(&status(&f, "a")), "{:?}", status(&f, "a"));
+    assert!(merged_into_root(&status(&f, "b")), "{:?}", status(&f, "b"));
+    assert!(merged_into_root(&status(&f, "c")), "{:?}", status(&f, "c"));
+    let other = f.git(&["show", "by/root:other.txt"]);
+    assert!(other.starts_with("A1\n"), "{other}");
+    assert!(other.ends_with("B10\n"), "{other}");
+    assert_eq!(f.git(&["show", "by/root:c.txt"]), "c\n");
+}
+
+/// Regression for Finding #3: after `b` merges sibling `by/a` to resolve a
+/// conflict (while `a` is still `Ready` and not yet merged into `by/root`),
+/// `by check` (`integrate::check_work`) passes `a` in `earlier` to
+/// `scope::outside` so `a`'s files are NOT reported in `outside_scope`.
+#[test]
+fn by_check_after_sibling_merge_passes_with_empty_outside_scope() {
+    let f = Fixture::new();
+    let options = TaskOptions {
+        check: Some(vec!["sh".into(), "-c".into(), "true".into()]),
+        ..delegating(&f, None)
+    };
+    let p = parent(&f, options.clone());
+    p.delegate
+        .spawn(Spawn {
+            name: Some("a".into()),
+            prompt: "SH echo a > a.txt && printf 'from-a\\n' > shared.txt".into(),
+            owns: vec!["a.txt".into(), "shared.txt".into()],
+            ..Spawn::default()
+        })
+        .unwrap();
+    p.delegate
+        .spawn(Spawn {
+            name: Some("b".into()),
+            prompt: "SH echo b > b.txt && printf 'from-b\\n' > shared.txt".into(),
+            owns: vec!["b.txt".into(), "shared.txt".into()],
+            ..Spawn::default()
+        })
+        .unwrap();
+    assert_eq!(settled(&f, "a"), BranchStatus::Ready);
+    assert_eq!(settled(&f, "b"), BranchStatus::Ready);
+
+    // `b` follows the Fix::Conflict instruction: merge `by/a`, resolve
+    // `shared.txt`, commit, and run `by check`.
+    let b = f.yard.branch("b").unwrap();
+    b.send(
+        "SH git merge --no-edit by/a || (printf 'from-a\\nfrom-b\\n' > shared.txt && git add shared.txt && git commit -m resolve)",
+        options,
+    )
+    .unwrap();
+    assert_eq!(
+        status(&f, "a"),
+        BranchStatus::Ready,
+        "a not yet merged into root"
+    );
+
+    let report = p.delegate.check("b").unwrap();
+    assert!(
+        report.outside_scope.is_empty(),
+        "sibling's a.txt should not be flagged outside scope: {:?}",
+        report.outside_scope
+    );
+    assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+    assert_eq!(report.outcome, CheckVerdict::Passed);
 }

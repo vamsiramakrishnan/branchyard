@@ -65,6 +65,9 @@ impl Server {
         let artifact = optional_text(&args, "artifact_id").unwrap_or_default();
         let read = match name {
             "list_harnesses" => Some(Read::Harnesses),
+            "list_execution_presets" => {
+                Some(Read::ExecutionPresets(optional_text(&args, "workspace_id")))
+            }
             "worker_inventory" => Some(Read::Inventory),
             "list_projects" => Some(Read::Projects),
             "list_workspaces" => Some(Read::Workspaces(optional_text(&args, "project_id"))),
@@ -414,6 +417,7 @@ mod tests {
         let server = Server::new(Client::new(&http.url(), "fixture").unwrap());
         for (name, args) in [
             ("list_harnesses", json!({})),
+            ("list_execution_presets", json!({"workspace_id":"w"})),
             ("worker_inventory", json!({})),
             ("list_projects", json!({})),
             ("list_workspaces", json!({"project_id":"p"})),
@@ -469,7 +473,8 @@ mod tests {
             )
             .unwrap();
         let requests = http.requests();
-        assert_eq!(requests.len(), 20);
+        assert_eq!(requests.len(), 21);
+        assert!(requests[1].path == "/v1/execution-presets?workspace=w");
         assert!(requests.last().unwrap().path.contains("limit=25"));
     }
 }

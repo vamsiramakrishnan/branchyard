@@ -441,7 +441,8 @@ fn a_branch_name_that_does_not_fit_a_tag_is_left_out_and_no_trace_is_made_up() {
     let f = Fixture::new();
     let (first, second, direct) = (aiplex("one"), aiplex("two"), aiplex("direct"));
     use_gateway(&f, config(&first, &second, &direct));
-    // 65 characters: one more than a tag value may hold.
+    // 65 characters: one more than a tag value may hold, so it is safely
+    // truncated to 64 bytes with a deterministic hash suffix rather than dropped.
     let name = format!("b{}", "x".repeat(64));
     let plan = json!([call(
         "long",
@@ -454,10 +455,15 @@ fn a_branch_name_that_does_not_fit_a_tag_is_left_out_and_no_trace_is_made_up() {
     assert_eq!(read["long"]["status"], 200, "{}", text(&events));
     let seen = [first.requests(), second.requests()].concat();
     assert_eq!(seen.len(), 1);
-    assert_eq!(
-        seen[0].header_values("X-AIPlex-Tags"),
-        ["by_turn=1,by_harness=gemini-cli"]
-    );
+    let tags = seen[0].header_values("X-AIPlex-Tags");
+    assert_eq!(tags.len(), 1);
+    let parts: Vec<&str> = tags[0].split(',').collect();
+    assert_eq!(parts.len(), 3, "{tags:?}");
+    let branch_val = parts[0].strip_prefix("by_branch=").unwrap();
+    assert_eq!(branch_val.len(), 64, "{branch_val}");
+    assert!(branch_val.starts_with("bxxxxx"), "{branch_val}");
+    assert_eq!(parts[1], "by_turn=1");
+    assert_eq!(parts[2], "by_harness=gemini-cli");
     // The turn has no trace context: the harness's is dropped, none is sent.
     assert!(seen[0].header_values("traceparent").is_empty());
     assert_eq!(seen[0].header_values("X-Client-Request-Id").len(), 1);
@@ -1939,5 +1945,64 @@ fn a_model_routed_to_aiplex_goes_to_aiplex_or_nowhere() {
     assert_eq!(heard[0].path, "/ap/ide/v1/chat/completions");
     assert_eq!(direct.requests().len(), 1);
     access.finish();
+    direct.finish();
+}
+
+#[test]
+fn gateway_writes_ctx_window_file_and_emits_by_dag_for_delegation_trees() {
+    let f = Fixture::new();
+    let (first, second, direct) = (aiplex("one"), aiplex("two"), aiplex("direct"));
+    use_gateway(&f, config(&first, &second, &direct));
+    let plan = json!([call(
+        "anthropic",
+        "anthropic",
+        "/v1/messages",
+        "claude-ok-json",
+        false
+    )]);
+    let (events, read) = run_with(&f, "dag-root", None, &plan, |opts| {
+        opts.delegation = Some(branchyard::Envelope::default());
+        opts.delegation_server = Some(vec![common::fake_agent().display().to_string()]);
+    });
+    assert_eq!(read["anthropic"]["status"], 200, "{}", text(&events));
+    let seen = [first.requests(), second.requests()].concat();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0].header_values("X-AIPlex-Tags"),
+        ["by_branch=dag-root,by_turn=1,by_harness=gemini-cli,by_dag=dag-root"]
+    );
+    let window_path = f.root.join(".branchyard/context/dag-root-window.json");
+    assert!(
+        window_path.is_file(),
+        "expected gateway to write {}",
+        window_path.display()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&window_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "expected 0600 permissions, got {mode:o}");
+    }
+    let payload: Value =
+        serde_json::from_str(&std::fs::read_to_string(&window_path).unwrap()).unwrap();
+    assert!(
+        payload["context_tokens"].as_u64().unwrap_or(0) > 0,
+        "{payload}"
+    );
+    assert_eq!(payload["last_input_tokens"], payload["context_tokens"]);
+    assert!(
+        payload["context_limit"].as_u64().unwrap_or(0) > 0,
+        "{payload}"
+    );
+    assert!(payload["window_pct"].as_f64().is_some(), "{payload}");
+    assert_eq!(payload["api"], "anthropic");
+    assert_eq!(payload["model"], "claude-ok-json");
+    assert!(payload["request_id"].as_str().is_some(), "{payload}");
+    first.finish();
+    second.finish();
     direct.finish();
 }

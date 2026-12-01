@@ -31,6 +31,7 @@ fn fresh() -> Open {
         max_budget_usd: None,
         mcp_servers: Vec::new(),
         instructions: None,
+        instructions_changed: false,
         mcp_config_file: None,
         remote_mcp_servers: Vec::new(),
         permission_profile: None,
@@ -296,6 +297,7 @@ fn fork_and_model_selection_are_rejected_before_launch() {
         max_budget_usd: None,
         mcp_servers: Vec::new(),
         instructions: None,
+        instructions_changed: false,
         mcp_config_file: None,
         remote_mcp_servers: Vec::new(),
         permission_profile: None,
@@ -567,6 +569,7 @@ fn the_claude_acp_profile_keeps_permission_bypass_unavailable() {
             max_budget_usd: None,
             mcp_servers: Vec::new(),
             instructions: None,
+            instructions_changed: false,
             mcp_config_file: None,
             remote_mcp_servers: Vec::new(),
             permission_profile: None,
@@ -593,6 +596,7 @@ fn the_claude_acp_profile_keeps_permission_bypass_unavailable() {
             max_budget_usd: None,
             mcp_servers: Vec::new(),
             instructions: None,
+            instructions_changed: false,
             mcp_config_file: None,
             remote_mcp_servers: Vec::new(),
             permission_profile: None,
@@ -710,6 +714,7 @@ fn instructions_precede_only_the_first_prompt_in_delimiters() {
             instructions: Some(Instructions {
                 text: "Delegate with by.".into(),
                 plugin_dir: None,
+                plugin_append: None,
             }),
             ..fresh()
         })
@@ -728,6 +733,63 @@ fn instructions_precede_only_the_first_prompt_in_delimiters() {
     );
     let second = decode(&driver.submit("Again.").unwrap().frames[0]);
     assert_eq!(second["params"]["prompt"][0]["text"], "Again.");
+}
+
+#[test]
+fn resumed_session_omits_unchanged_instructions_and_sends_updated_ones() {
+    let resume_answer = |request: &Value| -> Vec<Value> {
+        let id = request["id"].clone();
+        match request["method"].as_str() {
+            Some("initialize") => vec![json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": {"sessionCapabilities": {"resume": {}}}
+                }
+            })],
+            Some("session/resume") => vec![json!({"jsonrpc": "2.0", "id": id, "result": {}})],
+            _ => Vec::new(),
+        }
+    };
+    let mut unchanged = Acp::new(vec!["agent".into()]);
+    let opened = unchanged
+        .open(Open {
+            mode: SessionMode::Resume(session("old")),
+            instructions: Some(Instructions {
+                text: "Delegate with by.".into(),
+                plugin_dir: None,
+                plugin_append: None,
+            }),
+            instructions_changed: false,
+            ..fresh()
+        })
+        .unwrap();
+    let events = handshake(&mut unchanged, &opened.frames, resume_answer);
+    assert!(events.contains(&Event::Ready));
+    let prompt = decode(&unchanged.submit("Turn 2.").unwrap().frames[0]);
+    assert_eq!(prompt["params"]["prompt"][0]["text"], "Turn 2.");
+
+    let mut changed = Acp::new(vec!["agent".into()]);
+    let opened = changed
+        .open(Open {
+            mode: SessionMode::Resume(session("old")),
+            instructions: Some(Instructions {
+                text: "Updated brief.".into(),
+                plugin_dir: None,
+                plugin_append: None,
+            }),
+            instructions_changed: true,
+            ..fresh()
+        })
+        .unwrap();
+    let events = handshake(&mut changed, &opened.frames, resume_answer);
+    assert!(events.contains(&Event::Ready));
+    let prompt = decode(&changed.submit("Turn 2.").unwrap().frames[0]);
+    assert_eq!(
+        prompt["params"]["prompt"][0]["text"],
+        "<branchyard-instructions>\nUpdated brief.\n</branchyard-instructions>\n\nTurn 2."
+    );
 }
 
 #[test]

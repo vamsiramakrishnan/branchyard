@@ -1074,7 +1074,13 @@ impl Driver for Acp {
             "ACP v1 has no spending limit; a prompt runs until the agent ends it",
         )?;
         crate::check_all_mcp_servers(&open)?;
-        self.preamble = open.instructions.as_ref().map(|i| i.text.clone());
+        self.preamble = match &open.mode {
+            SessionMode::Fresh => open.instructions.as_ref().map(|i| i.text.clone()),
+            SessionMode::Resume(_) if open.instructions_changed => {
+                open.instructions.as_ref().map(|i| i.text.clone())
+            }
+            SessionMode::Resume(_) | SessionMode::Fork(_) => None,
+        };
         let launch = LaunchSpec {
             argv: self.command.clone(),
             cwd: open.cwd.clone(),

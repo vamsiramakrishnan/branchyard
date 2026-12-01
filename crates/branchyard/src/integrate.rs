@@ -357,16 +357,21 @@ pub(crate) fn check_work(
         None => (None, work.clone()),
     };
     // The paths its work changes outside the scope it owns: integrating it
-    // would be refused for them, whatever its check says.
+    // would be refused for them, whatever its check says. Sibling commits the
+    // child merged in (e.g. after `Fix::Conflict` told it to `git merge by/<a>`)
+    // are passed as `earlier` so sibling-owned files are not flagged.
     let outside_scope = match &parent {
-        Some(_) => crate::scope::outside(
-            yard,
-            &crate::scope::chain(&yard.store(), record)?,
-            &info.base,
-            &work,
-            &onto,
-            &[],
-        )?,
+        Some(parent_rec) => {
+            let earlier = merged_sibling_commits(yard, parent_rec, record, &work)?;
+            crate::scope::outside(
+                yard,
+                &crate::scope::chain(&yard.store(), record)?,
+                &info.base,
+                &work,
+                &onto,
+                &earlier,
+            )?
+        }
         None => Vec::new(),
     };
     let mut report = CheckReport {
@@ -470,6 +475,55 @@ fn parent_work(yard: &Yard, parent: &Record) -> Result<String, Error> {
         None => git::local_branch(&yard.root, target)?
             .ok_or_else(|| Error::Git(format!("{target} is missing"))),
     }
+}
+
+/// Commits of `parent`'s other children that are already ancestors of `work`
+/// (for example after `Fix::Conflict` instructed this branch to run
+/// `git merge by/<sibling>`). Preserves sibling spawn order so multi-sibling
+/// scope checks see the same cumulative merge order as batch landing.
+fn merged_sibling_commits(
+    yard: &Yard,
+    parent: &Record,
+    record: &Record,
+    work: &str,
+) -> Result<Vec<String>, Error> {
+    let store = yard.store();
+    let mut seen = BTreeSet::new();
+    let mut commits = Vec::new();
+    for sibling_name in &parent.info.children {
+        if sibling_name == &record.info.name {
+            continue;
+        }
+        let Some(sibling) = best_effort(
+            "read sibling record for check scope",
+            store.backend().read(sibling_name),
+        )
+        .flatten() else {
+            continue;
+        };
+        let commit = sibling
+            .info
+            .candidate
+            .as_ref()
+            .map(|c| c.commit.clone())
+            .or_else(|| {
+                best_effort(
+                    "read sibling branch head for check scope",
+                    git::local_branch(&yard.root, &sibling.info.git_branch),
+                )
+                .flatten()
+            });
+        let Some(commit) = commit else {
+            continue;
+        };
+        if commit.is_empty() || commit == record.info.base || !seen.insert(commit.clone()) {
+            continue;
+        }
+        if git::test(&yard.root, &["merge-base", "--is-ancestor", &commit, work])? {
+            commits.push(commit);
+        }
+    }
+    Ok(commits)
 }
 
 /// Each check in `owners`, with its branches: those before `stopped`

@@ -862,6 +862,7 @@ mod tests {
             token: token.clone(),
             branch: "gem".into(),
             by_branch: "gem".into(),
+            by_dag: None,
             turn: 1,
             subject: PERSON.into(),
             harness: "deepseek-harness".into(),
@@ -875,6 +876,7 @@ mod tests {
             cost_before: 0.0,
             held: 0.0,
             metered: Mutex::new(0.0),
+            window_file: None,
         };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();

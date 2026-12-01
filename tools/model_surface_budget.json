@@ -1,7 +1,7 @@
 {
   "work-turn-no-helpers": 1000,
   "spawning-branch": 12500,
-  "leaf-branch": 9000,
+  "leaf-branch": 6000,
   "mcp-manager": 2000,
   "generic-agents": 1500,
   "references:delegate": 42000,

@@ -384,7 +384,10 @@ fn an_aiplex_backend_is_shown_its_refusal_is_final_and_bad_ones_are_refused_by_n
     assert!(json_log.contains(r#""plane": "aiplex""#), "{json_log}");
     assert!(json_log.contains(r#""call_id": ""#), "{json_log}");
     let shown = repo.json(&["show", "cp", "--json"]);
-    assert_eq!(shown["models"]["refused"], json!({"refused": 1}));
+    assert_eq!(
+        shown["models"]["refused"],
+        json!({"QUOTA_BUDGET_EXHAUSTED": 1})
+    );
     let models = repo.json(&["models", "--json"]);
     assert_eq!(models["backends"][0]["control_plane"], "aiplex");
     let text = repo.text(&["models"]);

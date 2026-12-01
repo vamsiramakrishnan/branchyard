@@ -196,12 +196,18 @@ pub fn events(
             .and_then(|b| as_user(&b, TaskOptions::default())?.events(&b, cursor, limit)),
     };
     emit(json, result, |page| {
-        format!(
-            "{}next cursor: {} of {}\n",
-            render::log_text(&page.events, env.style()),
-            page.next_cursor,
-            page.total
-        )
+        let body = render::log_text(&page.events, env.style());
+        if body.is_empty() {
+            format!(
+                "no events recorded yet\nnext cursor: {} of {}\n",
+                page.next_cursor, page.total
+            )
+        } else {
+            format!(
+                "{body}next cursor: {} of {}\n",
+                page.next_cursor, page.total
+            )
+        }
     })
 }
 
@@ -977,7 +983,7 @@ pub fn graph(env: &Env, target: &Target, args: &GraphArgs) -> Outcome {
         "apply" => {
             let proposal = match proposal(args) {
                 Ok(proposal) => proposal,
-                Err(error) => return fail(json, &error),
+                Err(report) => return Err((*report).with_json(json).into()),
             };
             let result = match (inside, target) {
                 (Some(delegate), _) => {
@@ -1053,13 +1059,13 @@ pub fn graph(env: &Env, target: &Target, args: &GraphArgs) -> Outcome {
 
 /// `by delegate --plan FILE`: a plan of children, created all or none,
 /// with the brief they share.
-/// `by delegate`: `given` is `--brief` and `--land`, which override the
-/// plan's own.
+/// `by delegate`: `given` is `--brief`, `--land`, and `--review`, which override
+/// the plan's own.
 pub fn delegate(
     env: &Env,
     target: &Target,
     plan: &str,
-    given: (Option<String>, bool),
+    given: (Option<String>, bool, Option<String>),
     parent: Option<String>,
     task: &TaskArgs,
     json: bool,
@@ -1078,13 +1084,24 @@ pub fn delegate(
     }
     let mut plan = match read_plan(plan) {
         Ok(plan) => plan,
-        Err(error) => return fail(json, &error),
+        Err(report) => return Err((*report).with_json(json).into()),
     };
-    let (brief, land) = given;
+    let (brief, land, review) = given;
     if let Some(brief) = brief {
         plan.brief = Some(brief);
     }
     plan.land |= land;
+    if let Some(harness) = review {
+        match &mut plan.review {
+            Some(existing) => existing.harness = harness,
+            None => {
+                plan.review = Some(branchyard::ReviewSpec {
+                    harness,
+                    ..branchyard::ReviewSpec::default()
+                });
+            }
+        }
+    }
     let result = match (inside, target) {
         (Some(delegate), _) => delegate.delegate(plan),
         (None, Target::Remote(_)) => Err(no_plan_route()),
@@ -1145,21 +1162,31 @@ pub(crate) fn no_plan_route() -> branchyard::Error {
 /// The plan `by delegate --plan` was given: a JSON file, `-` for standard
 /// input, read as the `delegate` tool reads its arguments (a task may give
 /// its limits flat).
-pub(crate) fn read_plan(path: &str) -> Result<branchyard::DelegationPlan, branchyard::Error> {
-    let invalid = |why: String| branchyard::Error::Denied(format!("invalid plan: {why}"));
-    let text = match path {
-        "-" => {
-            let mut text = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
-            text
-        }
-        path => std::fs::read_to_string(path)
-            .map_err(|e| branchyard::Error::Denied(format!("--plan {path}: {e}")))?,
+pub(crate) fn read_plan(path: &str) -> Result<branchyard::DelegationPlan, Box<Report>> {
+    let invalid = |why: String| {
+        Box::new(
+            Report::usage(format!("invalid plan: {why}"))
+                .next("by delegate --help (shows the plan JSON shape)"),
+        )
     };
+    let text =
+        match path {
+            "-" => {
+                let mut text = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                    .map_err(|e| Box::new(Report::new("io", format!("reading --plan -: {e}"))))?;
+                text
+            }
+            path => std::fs::read_to_string(path).map_err(|e| {
+                Box::new(Report::new("io", format!("--plan {path}: {e}")).next(
+                    "pass an existing JSON file path, or `--plan -` to read from standard input",
+                ))
+            })?,
+        };
     let mut plan: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| invalid(e.to_string()))?;
     if let Some(tasks) = plan.get_mut("tasks") {
-        branchyard::nest_plan_budgets(tasks)?;
+        branchyard::nest_plan_budgets(tasks).map_err(|e| Box::new(crate::errors::sdk(&e, None)))?;
     }
     serde_json::from_value(plan).map_err(|e| invalid(e.to_string()))
 }
@@ -1167,17 +1194,23 @@ pub(crate) fn read_plan(path: &str) -> Result<branchyard::DelegationPlan, branch
 /// The proposal `by graph apply` was given: a file (`-` for stdin) holding
 /// `{"expected_revision", "edits"}`, or `--edits` with
 /// `--expected-revision`, which also overrides a file's revision.
-pub(crate) fn proposal(args: &GraphArgs) -> Result<branchyard::GraphProposal, branchyard::Error> {
-    let invalid = |why: String| branchyard::Error::Denied(format!("invalid graph proposal: {why}"));
+pub(crate) fn proposal(args: &GraphArgs) -> Result<branchyard::GraphProposal, Box<Report>> {
+    let invalid = |why: String| {
+        Box::new(
+            Report::usage(format!("invalid graph proposal: {why}"))
+                .next("by graph apply --help (shows the proposal JSON shape)"),
+        )
+    };
     // Read as the `apply_graph` tool reads its arguments: a spawn may give
     // its limits flat (`budget_usd`, `max_turns`, `max_minutes`).
-    let read = |text: &str| -> Result<serde_json::Value, branchyard::Error> {
+    let read = |text: &str| -> Result<serde_json::Value, Box<Report>> {
         serde_json::from_str(text).map_err(|e| invalid(e.to_string()))
     };
     let mut proposal = match (&args.edits, args.arg.as_deref()) {
         (Some(edits), _) => {
             let mut edits = read(edits)?;
-            branchyard::nest_graph_budgets(&mut edits)?;
+            branchyard::nest_graph_budgets(&mut edits)
+                .map_err(|e| Box::new(crate::errors::sdk(&e, None)))?;
             branchyard::GraphProposal {
                 expected_revision: args.expected_revision.unwrap_or_default(),
                 edits: serde_json::from_value(edits).map_err(|e| invalid(e.to_string()))?,
@@ -1187,14 +1220,23 @@ pub(crate) fn proposal(args: &GraphArgs) -> Result<branchyard::GraphProposal, br
             let text = match path {
                 "-" => {
                     let mut text = String::new();
-                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(
+                        |e| Box::new(Report::new("io", format!("reading graph proposal -: {e}"))),
+                    )?;
                     text
                 }
-                path => std::fs::read_to_string(path)?,
+                path => std::fs::read_to_string(path).map_err(|e| {
+                    Box::new(
+                        Report::new("io", format!("graph proposal {path}: {e}")).next(
+                            "pass an existing JSON file path, `-` for standard input, or --edits",
+                        ),
+                    )
+                })?,
             };
             let mut proposal = read(&text)?;
             if let Some(edits) = proposal.get_mut("edits") {
-                branchyard::nest_graph_budgets(edits)?;
+                branchyard::nest_graph_budgets(edits)
+                    .map_err(|e| Box::new(crate::errors::sdk(&e, None)))?;
             }
             serde_json::from_value(proposal).map_err(|e| invalid(e.to_string()))?
         }

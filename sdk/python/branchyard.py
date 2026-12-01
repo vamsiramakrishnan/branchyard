@@ -75,6 +75,8 @@ __all__ = [
     "Delegated",
     "Brief",
     "Advice",
+    "Obligation",
+    "ApprovalAsk",
     "spawn",
     "delegate",
     "brief",
@@ -103,6 +105,7 @@ __all__ = [
     "lock_scratch",
     "unlock_scratch",
     "ask",
+    "handoff",
     "report",
     "escalate",
     "report_status",
@@ -111,6 +114,8 @@ __all__ = [
     "message",
     "approve_plan",
     "reject_plan",
+    "obligations",
+    "answer_approval",
 ]
 
 
@@ -280,6 +285,12 @@ class Inspection:
     # value that matched `result_contract` when it has one; None until it
     # reports one. See docs/delegation.md "Result contract".
     result: Optional[Any] = None
+    # Where its harness runs ("local", "microsandbox", "substrate",
+    # "recipe:NAME"), whether it runs on this host with a private HOME, and
+    # what held its harness's writes on its last turn.
+    provider: str = "local"
+    isolated: bool = False
+    guard: Optional[Dict[str, Any]] = None
 
     @property
     def state(self) -> Optional[str]:
@@ -297,8 +308,15 @@ class Inspection:
 
     @property
     def settled(self) -> bool:
-        """Not running, waiting for prerequisites or waiting on its children."""
-        return self.status.get("state") not in ("running", "waiting", "waiting_on_children")
+        """Not running, waiting, blocked, waiting on children or awaiting
+        plan approval."""
+        return self.status.get("state") not in (
+            "running",
+            "waiting",
+            "blocked",
+            "waiting_on_children",
+            "awaiting_plan_approval",
+        )
 
 
 @dataclasses.dataclass
@@ -584,6 +602,41 @@ class Inbox:
     steered_this_turn: Optional[List[int]] = None
 
 
+@dataclasses.dataclass
+class Obligation:
+    """One thing a branch still owes, as `by obligations --json` reports it."""
+
+    kind: str
+    branch: str
+    about: str
+    next: List[str]
+    id: Optional[str] = None
+    since_ms: Optional[int] = None
+    due_ms: Optional[int] = None
+
+
+@dataclasses.dataclass
+class ApprovalAsk:
+    """A pending or answered approval ask, as `by approvals --json` reports it."""
+
+    id: str
+    branch: str
+    turn: int
+    subject: str
+    about: Dict[str, Any]
+    created_ms: int
+    effect: Optional[str] = None
+    resolved: Optional[Dict[str, Any]] = None
+    request: Optional[Any] = None
+    deadline_ms: Optional[int] = None
+    answer: Optional[Dict[str, Any]] = None
+
+    @property
+    def pending(self) -> bool:
+        """Whether nobody has answered it yet."""
+        return self.answer is None
+
+
 def _by() -> str:
     return os.environ.get("BRANCHYARD_BY") or "by"
 
@@ -620,7 +673,9 @@ def _run(args: List[str], result_on_failure: bool = False, stdin: Optional[str] 
         if isinstance(error, dict):
             kind = str(error.get("kind", "error"))
             detail = error.get("detail")
-            raise error_for_code(kind, str(error.get("message", "")), detail)
+            raw_next = error.get("next")
+            hints = tuple(str(h) for h in raw_next) if isinstance(raw_next, list) else ()
+            raise error_for_code(kind, str(error.get("message", "")), detail, next=hints)
         detail = done.stderr.strip() or f"exit status {done.returncode}"
         raise BranchyardError("error", f"by {args[0]}: {detail}")
     _answer.value = value
@@ -628,8 +683,12 @@ def _run(args: List[str], result_on_failure: bool = False, stdin: Optional[str] 
 
 
 def _make(cls, value: Dict[str, Any]):
-    names = {field.name for field in dataclasses.fields(cls)}
-    made = {key: value.get(key) for key in names}
+    made: Dict[str, Any] = {}
+    for field in dataclasses.fields(cls):
+        if field.name in value:
+            made[field.name] = value[field.name]
+        elif field.default is dataclasses.MISSING and field.default_factory is dataclasses.MISSING:
+            made[field.name] = None
     # A status (and a steer's state) reads as attributes too.
     for key in ("status", "state"):
         found = made.get(key)
@@ -829,16 +888,17 @@ def delegate(
 
     Each task is a dict as `spawn` takes its arguments over the MCP tool:
     {"prompt": ..., "name": ..., "harness": ..., "owns": [...],
-    "depends_on": [...], "budget_usd": ..., "check": [...], ...}, where
-    `depends_on` may name another task. They are created all or none, and
-    those that wait for nothing start at once. `brief` (the goal, the
-    conventions, the interfaces between their parts) is added to your shared
-    brief before any of them starts, so every child you delegate to is given
-    it each turn. Then end your turn: you are woken when they have settled.
-    With `land=True` the engine integrates each into your branch when it is
-    ready, as `spawn(land=True)` does, and `review` reviews each task that
-    names no reviewer of its own first, as `spawn(review=...)` does. See
-    docs/delegation.md "Plans and the shared brief".
+    "depends_on": [...], "after": "integrated", "budget_usd": ...,
+    "check": [...], ...}, where `depends_on` may name another task. They
+    are created all or none, and those that wait for nothing start at once.
+    `brief` (the goal, the conventions, the interfaces between their parts)
+    is added to your shared brief before any of them starts, so every
+    descendant receives it each turn. Then end your turn: you are woken
+    when they have settled. With `land=True` the engine integrates each
+    into your branch when it is ready (unblocking `after="integrated"`
+    dependents automatically), and `review` reviews each task that names no
+    reviewer of its own first, in parallel without consuming `max_children`
+    or rig seats. See docs/delegation.md "Plans and the shared brief".
     """
     plan: Dict[str, Any] = {"tasks": tasks}
     if brief is not None:
@@ -871,9 +931,9 @@ def _review(review: Union[str, Dict[str, Any], None]) -> Optional[Dict[str, Any]
 def brief(text: Optional[str] = None) -> Brief:
     """Your shared brief; with `text`, add it as a new entry first.
 
-    Every child you delegate to is given the whole brief each turn; those
-    running now are sent the new entry. Use it for a decision all of them
-    must follow, such as an interface you settled.
+    Every descendant below you inherits the whole brief each turn; direct
+    children running now are sent the new entry. Use it for a decision all
+    of them must follow, such as an interface you settled.
     """
     if text is None:
         return _make(Brief, _run(["brief"]))
@@ -944,40 +1004,43 @@ def send(branch: str, prompt: Optional[str] = None, retry: bool = False) -> Sent
     fresh one that begins with every prompt it was given.
     The child keeps its existing provisioning. Model and effort edits are
     available through the outside-harness operator client, branchyard_client.
+    Raises ValueError if neither `prompt` nor `retry=True` is given, or if
+    both are.
     """
     if retry:
         if prompt is not None:
-            raise DeniedError("denied", "retry submits the cut-off turn's own prompt; give no prompt")
+            raise ValueError("retry submits the cut-off turn's own prompt; give no prompt")
         return _make(Sent, _run(["send", branch, "--retry"]))
     if prompt is None:
-        raise DeniedError("denied", "send needs a prompt, or retry=True")
-    return _make(Sent, _run(["send", branch, "--", prompt]))
+        raise ValueError("send needs a prompt, or retry=True")
+    # On stdin, so a prompt of any length fits beyond Linux's 128 KiB argv cap.
+    return _make(Sent, _run(["send", branch, "--prompt-file", "-"], stdin=prompt))
 
 
 def steer(branch: str, text: str) -> Steer:
     """Add `text` to a descendant's running turn without interrupting it.
 
     Waits briefly for delivery. Raises NotRunningError when it runs no turn,
-    SteerRefusedError when its harness did not take the input, and a
-    BranchyardError of kind "unsupported" when its harness cannot take input
-    mid-turn.
+    SteerRefusedError when its harness did not take the input, and
+    UnsupportedError when its harness cannot take input mid-turn.
     """
-    return _make(Steer, _run(["send", branch, "--steer", "--", text]))
+    return _make(Steer, _run(["send", branch, "--steer", "--prompt-file", "-"], stdin=text))
 
 
-def integrate(*branches: str):
+def integrate(*branches: str) -> Union[Merged, MergedAll]:
     """Merge finished descendants into your own branch after their check
     passes. One branch returns a Merged; several are merged together, in
     order, all or none, with their check run once on the result, and return
     a MergedAll. A candidate your branch already contains is recorded as
-    merged (already=True), not refused. A failed check raises
-    CheckFailedError: its `checks` name every check, the branches it
-    belongs to and how it ended, and when siblings sharing it were left
-    out, its `integrate_together` names the branches to integrate at once.
-    A check that timed out raises CheckTimedOutError, and one that could
-    not start CheckNotStartedError, each with the same `checks`."""
+    merged (already=True), not refused. Raises ValueError when no branches
+    are named. A failed check raises CheckFailedError: its `checks` name
+    every check, the branches it belongs to and how it ended, and when
+    siblings sharing it were left out, its `integrate_together` names the
+    branches to integrate at once. A check that timed out raises
+    CheckTimedOutError, and one that could not start CheckNotStartedError,
+    each with the same `checks`."""
     if not branches:
-        raise DeniedError("denied", "name at least one branch to integrate")
+        raise ValueError("name at least one branch to integrate")
     value = _run(["integrate", *branches])
     if len(branches) == 1:
         return _make(Merged, value)
@@ -1195,6 +1258,26 @@ def message(
     if deadline is not None:
         args += ["--deadline", str(deadline)]
     return _message(_run([*args, "--", to, text]))
+
+
+def obligations(branch: Optional[str] = None) -> List[Obligation]:
+    """What is still owed in this repository, or for `branch` and its
+    descendants: pending approvals, unknown or staged effects, lost turns
+    or engines, blocked or waiting children, parked parents, and undo
+    windows, each with the commands that deal with it."""
+    args = ["obligations"] + ([branch] if branch else [])
+    return [_make(Obligation, item) for item in _run(args)]
+
+
+def answer_approval(id: str, allow: bool = True, reason: Optional[str] = None) -> ApprovalAsk:
+    """Answer a pending approval ask `id` from a descendant (or, outside a
+    harness, in this repository): `allow=True` allows it, `allow=False`
+    denies it, with an optional `reason` recorded alongside the answer."""
+    args = ["approvals", "allow" if allow else "deny"]
+    if reason is not None:
+        args += ["--reason", reason]
+    args += ["--", id]
+    return _make(ApprovalAsk, _run(args))
 
 
 def _wait(branches: List[str], any_: bool, timeout: Optional[float]) -> Waited:

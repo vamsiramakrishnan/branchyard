@@ -109,6 +109,7 @@ pub mod configure;
 #[cfg(test)]
 mod conformance;
 pub mod connectors;
+mod context_sidecar;
 pub mod contract;
 mod delegation;
 pub mod doctor;

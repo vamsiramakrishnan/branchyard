@@ -13,6 +13,8 @@ use crate::{Client, Error};
 pub enum Read {
     /// Configured native harness profiles and their reported readiness.
     Harnesses,
+    /// Operator execution presets available to this principal, optionally scoped to one workspace.
+    ExecutionPresets(Option<String>),
     /// Workers and their advertised execution capabilities.
     Inventory,
     /// Projects visible to the current principal.
@@ -172,6 +174,10 @@ fn session_path(workspace: &str, session: &str) -> String {
 fn read_path(read: &Read) -> Result<String, Error> {
     Ok(match read {
         Read::Harnesses => "/v1/harnesses".into(),
+        Read::ExecutionPresets(workspace) => match workspace {
+            Some(workspace) => format!("/v1/execution-presets?workspace={}", encode(workspace)),
+            None => "/v1/execution-presets".into(),
+        },
         Read::Inventory => "/v1/inventory".into(),
         Read::Projects => "/v1/projects".into(),
         Read::Workspaces(project) => match project {

@@ -562,10 +562,12 @@ pub(crate) fn project(
                     crate::placement::sandboxed(record.provider.as_ref()),
                 ),
                 plugin_dir: Some(plugin.display().to_string()),
+                plugin_append: None,
             },
             false => Instructions {
                 text: LEAF.trim().to_owned(),
                 plugin_dir: None,
+                plugin_append: None,
             },
         },
         cost,

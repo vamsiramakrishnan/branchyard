@@ -127,6 +127,7 @@ pub(crate) const KINDS: &[(&str, Exit)] = &[
     ("not_a_repository", Exit::Environment),
     ("harness_unavailable", Exit::Environment),
     ("config", Exit::Environment),
+    ("connectors_not_configured", Exit::Environment),
     ("remote_unreachable", Exit::Environment),
     ("remote_protocol", Exit::Environment),
     ("unauthorized", Exit::Environment),
@@ -144,6 +145,11 @@ pub(crate) const KINDS: &[(&str, Exit)] = &[
     ("provider_not_allowed", Exit::Refused),
     ("secret_not_allowed", Exit::Refused),
     ("unapproved_tools_not_allowed", Exit::Refused),
+    ("preset_required", Exit::Refused),
+    ("preset_choice_unavailable", Exit::Refused),
+    ("policy_changed", Exit::Refused),
+    ("precheck_not_allowed", Exit::Refused),
+    ("push_not_enabled", Exit::Refused),
     ("quota_exceeded", Exit::Refused),
     ("rate_limited", Exit::Refused),
     // The operation ran and failed.
@@ -158,10 +164,15 @@ pub(crate) const KINDS: &[(&str, Exit)] = &[
     ("invalid_candidate", Exit::Failed),
     ("no_plan", Exit::Failed),
     ("running", Exit::Failed),
+    ("branch_busy", Exit::Failed),
     ("not_running", Exit::Failed),
     ("steer_refused", Exit::Failed),
     ("fenced", Exit::Failed),
     ("stale_revision", Exit::Failed),
+    ("revision_conflict", Exit::Failed),
+    ("unknown_checkpoint", Exit::Failed),
+    ("issue_unavailable", Exit::Failed),
+    ("idempotency_key_reused", Exit::Failed),
     ("git", Exit::Failed),
     ("harness", Exit::Failed),
     ("io", Exit::Failed),
@@ -421,6 +432,15 @@ pub(crate) fn sdk(error: &Error, branch: Option<&str>) -> Report {
             reason,
             private_home_binds,
         } => unbound(profile, reason, *private_home_binds),
+        Error::StaleRevision { .. } => Report::new(error.kind(), error.to_string())
+            .next("by graph (reads the current revision and state)"),
+        Error::DirtyTarget(_) => Report::new(error.kind(), error.to_string())
+            .next("commit or stash your changes on the target worktree, then retry"),
+        Error::NoCandidate(name) if is_name(name) => Report::new(error.kind(), error.to_string())
+            .next(format!("by show {name} (checks what the branch did)"))
+            .next(format!("by send {name} \"<prompt>\" (starts another turn)")),
+        Error::Config(_) => Report::new(error.kind(), error.to_string())
+            .next("by doctor (checks branchyard.toml and the user configuration)"),
         other => Report::new(other.kind(), other.to_string()),
     };
     report.detail = error.detail();
@@ -556,6 +576,13 @@ fn by_kind(kind: &str, message: &str, detail: Option<&Value>, branch: Option<&st
             Some(name) => report.next(format!("by check {name} (runs the check without merging)")),
             None => report,
         },
+        "stale_revision" | "revision_conflict" => {
+            report.next("by graph (reads the current revision and state)")
+        }
+        "dirty_target" => {
+            report.next("commit or stash your changes on the target worktree, then retry")
+        }
+        "config" => report.next("by doctor (checks branchyard.toml and the user configuration)"),
         _ => report,
     }
 }

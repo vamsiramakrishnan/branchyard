@@ -522,6 +522,7 @@ mod tests {
         context.instructions = Some(crate::Instructions {
             text: "Be brief.".into(),
             plugin_dir: None,
+            plugin_append: None,
         });
         context.permissions = Some(Permissions::new(Fallback::Allow));
         // Local mode: nothing is written, nothing is refused.

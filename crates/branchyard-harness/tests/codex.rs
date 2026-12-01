@@ -23,6 +23,7 @@ fn fresh() -> Open {
         max_budget_usd: None,
         mcp_servers: Vec::new(),
         instructions: None,
+        instructions_changed: false,
         mcp_config_file: None,
         remote_mcp_servers: Vec::new(),
         permission_profile: None,
@@ -420,6 +421,7 @@ fn instructions_are_developer_instructions_on_every_open_mode() {
                 instructions: Some(Instructions {
                     text: "Delegate with by.".into(),
                     plugin_dir: Some("/ignored".into()),
+                    plugin_append: None,
                 }),
                 mode: mode.clone(),
                 ..fresh()

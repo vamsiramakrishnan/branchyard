@@ -177,6 +177,7 @@ const CHECKS: &[CheckFn] = &[
     checks::server_problems,
     serve::config,
     serve::database,
+    checks::context_sidecar,
     checks::models_keys,
     checks::models_prices,
 ];

@@ -18,6 +18,7 @@ fn fresh() -> Open {
         max_budget_usd: None,
         mcp_servers: Vec::new(),
         instructions: None,
+        instructions_changed: false,
         mcp_config_file: None,
         remote_mcp_servers: Vec::new(),
         permission_profile: None,
@@ -318,6 +319,7 @@ fn drivers_without_a_verified_projection_refuse_servers_and_instructions() {
     let instructions = branchyard_harness::Instructions {
         text: "Delegate with by spawn.".into(),
         plugin_dir: None,
+        plugin_append: None,
     };
     let unprojected = [
         Protocol::AntigravityStreamJson,

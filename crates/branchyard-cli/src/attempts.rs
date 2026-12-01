@@ -606,10 +606,13 @@ pub fn pick_and_discard(
     if args.discard_others && !others.is_empty() {
         let question = format!("Remove the other attempts ({})?", others.join(", "));
         if !args.yes && !confirm(env, &question) {
-            return Err(Failure::Message(format!(
-                "merged {pick}; kept {} (pass --yes to remove them without asking)",
-                others.join(", ")
-            )));
+            return Err(crate::errors::Report::new(
+                "manual",
+                format!("merged {pick}; kept {}", others.join(", ")),
+            )
+            .next(format!("by rm {}", others.join(" ")))
+            .next("pass --yes to remove the other attempts without asking")
+            .into());
         }
         for other in &others {
             match target {

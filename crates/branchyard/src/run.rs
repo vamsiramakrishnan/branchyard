@@ -223,6 +223,8 @@ pub(crate) fn new_record(store: &crate::state::Store, new: NewBranch<'_>) -> Res
         user_skills: new.user_skills,
         manifest: None,
         credential: None,
+        instructions_digest: None,
+        capabilities_digest: None,
     })
 }
 

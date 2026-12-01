@@ -2101,7 +2101,12 @@ pub fn details(
         ("prompt", info.prompt.clone()),
     ]);
     if let Some(parent) = &info.parent {
-        pairs.push(("forked from", parent.clone()));
+        let label = if info.depth > 0 {
+            "parent"
+        } else {
+            "forked from"
+        };
+        pairs.push((label, parent.clone()));
     }
     if let Some(superseded_by) = &info.superseded_by {
         pairs.push(("reincarnated as", superseded_by.clone()));
@@ -2115,6 +2120,72 @@ pub fn details(
         pairs.extend(budget_lines(inspection, false));
         if inspection.check.is_some() {
             pairs.push(("check", show_check_text(inspection)));
+        }
+        if !inspection.owns.is_empty() {
+            let mut scope = inspection.owns.join(", ");
+            if !inspection.owns_within.is_empty() {
+                let ancestors: Vec<String> = inspection
+                    .owns_within
+                    .iter()
+                    .map(|s| s.join(", "))
+                    .collect();
+                scope.push_str(&format!(" (within {})", ancestors.join("; ")));
+            }
+            pairs.push(("owns", scope));
+        }
+        if !inspection.depends_on.is_empty() {
+            let deps: Vec<String> = inspection
+                .depends_on
+                .iter()
+                .map(|d| match d.after {
+                    branchyard::After::Settled => d.prerequisite.clone(),
+                    branchyard::After::Integrated => format!("{} (integrated)", d.prerequisite),
+                })
+                .collect();
+            pairs.push(("depends on", deps.join(", ")));
+        }
+        if inspection.land {
+            let land_text = match &inspection.landing {
+                Some(landing) => match &landing.note {
+                    Some(note) => format!("auto ({note})"),
+                    None => "auto".into(),
+                },
+                None => "auto".into(),
+            };
+            pairs.push(("land", land_text));
+        }
+        if let Some(review) = &inspection.review {
+            let mut text = review.harness.clone();
+            if let Some(model) = &review.model {
+                text.push_str(&format!(" ({model})"));
+            }
+            if let Some(usd) = review.budget_usd {
+                text.push_str(&format!(", max ${usd:.2}"));
+            }
+            pairs.push(("review", text));
+        }
+        if let Some(contract) = &inspection.result_contract {
+            let mut text = if contract.required {
+                "required".to_owned()
+            } else {
+                "optional".to_owned()
+            };
+            if let Some(desc) = contract.schema.get("description").and_then(|v| v.as_str()) {
+                text.push_str(&format!(" ({desc})"));
+            } else if !contract.schema.is_null() {
+                text.push_str(" (JSON schema)");
+            }
+            pairs.push(("contract", text));
+        }
+        if let Some(result) = &inspection.result {
+            let compact = serde_json::to_string(result).unwrap_or_default();
+            let shown = if compact.chars().count() > 200 {
+                let cut: String = compact.chars().take(200).collect();
+                format!("{cut}…")
+            } else {
+                compact
+            };
+            pairs.push(("result", shown));
         }
     }
     pairs.extend([

@@ -172,8 +172,8 @@ def groups(root: Path = ROOT) -> dict[str, tuple[Source, ...]]:
     """{group: the text one agent receives together}."""
     table = {
         "work-turn-no-helpers": (NOTE, Source(TOOLTREE, reserved_line)),
-        "spawning-branch": (Source(DELEGATE, skill_body), MCP_CORE, MCP_DELEGATION, NOTE),
-        "leaf-branch": (Source("plugins/branchyard/leaf.md", str.strip), MCP_CORE, NOTE),
+        "spawning-branch": (Source(DELEGATE, skill_body), MCP_CORE, MCP_DELEGATION),
+        "leaf-branch": (Source("plugins/branchyard/leaf.md", str.strip), MCP_CORE),
         "mcp-manager": (MANAGER,),
         "generic-agents": (Source("plugins/branchyard/harnesses/generic/AGENTS.md"),),
     }

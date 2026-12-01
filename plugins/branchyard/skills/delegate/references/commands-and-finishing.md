@@ -51,7 +51,7 @@ by inspect parser-flake
 by events parser-flake --cursor 0
 by trace parser-flake --subtree  # its turns, tool calls and children as a span tree
 by spawn "Add a regression test for issue 42" --name issue-42 --budget-usd 0.30 --wait
-# Ask for the answer as JSON, in a shape (see "Asking for a result" below)
+# Ask for the answer as JSON, in a shape (see references/result-contracts.md)
 by spawn "List the files that call parse_opts" --name callers \
   --result-schema '{"type":"object","required":["files"],"properties":{"files":{"type":"array","items":{"type":"string"}}}}' \
   --result-required
@@ -62,12 +62,18 @@ by send parser-flake --prompt-file "$TMPDIR/review.md"   # a long or quoted foll
 by integrate parser-flake retry-docs
 by cancel retry-docs
 by discard retry-docs --reason "superseded by parser-flake"
+by status --json                 # repository readiness, branch counts, gateway and ctx sidecar
+by ls --active --status ready    # filter branches by active state or status
+by diff parser-flake --stat --json
+by delegate --plan "$TMPDIR/plan.json" --land --review codex
 ```
 
 `by inspect` does not wait. Use `by wait` in a managed branch, or end a
-managed turn after your native work finishes.
+managed turn after your native work finishes. When a check output, diff, or
+wake cites a Straitjacket handle, read the full text with `ctx get <ref>`.
 
 Every command takes `--json` for a stable machine-readable result, and
-exits non-zero with `{"error": {"kind", "message"}}` on refusal. Run `by`
-by name or as `$BRANCHYARD_BY`; call it as a single command without pipes,
-`&&` or substitutions, so a permission policy can recognize it.
+exits non-zero with `{"error": {"kind", "message", "next", "detail", "exit"}}`
+on refusal. Run `by` by name or as `$BRANCHYARD_BY`; call it as a single
+command without pipes, `&&` or substitutions, so a permission policy can
+recognize it.

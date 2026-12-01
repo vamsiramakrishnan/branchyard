@@ -620,8 +620,13 @@ class Requests(ServerCase):
             ({"check": None, "outcome": "not_run"}, True),
             ({"outcome": "not_run", "conflicts": []}, True),
             ({"outcome": "not_run", "conflicts": ["a.txt"]}, False),
+            ({"check": ["cargo", "test"], "outcome": "passed", "outside_scope": ["other.rs"]}, False),
+            ({"check": None, "outcome": "not_run", "outside_scope": ["other.rs"]}, False),
+            ({"check": ["cargo", "test"], "outcome": "passed", "outside_scope": []}, True),
         ]:
-            self.assertIs(bc.CheckReport({"branch": "b", "work": "w", **fields}).passed, passed, fields)
+            checked = bc.CheckReport({"branch": "b", "work": "w", **fields})
+            self.assertIs(checked.passed, passed, fields)
+            self.assertEqual(checked.outside_scope, tuple(fields.get("outside_scope") or ()))
         # Without a key, one is generated.
         self.fake.answer("POST", f"{REPO}/branches/c/check", (202, self.op("op4", "queued", "c", kind="check")))
         self.app.check("c")
@@ -3550,11 +3555,24 @@ class OneApi(ServerCase):
             "steer",
             "integrate",
             "check",
+            "cancel",
+            "discard",
+            "children",
+            "graph",
+            "apply_graph",
+            "approve_plan",
+            "reject_plan",
+            "answer_approval",
             "wait",
             "wait_any",
             "wait_all",
             "inspect",
             "events",
+            "ask",
+            "escalate",
+            "answer",
+            "inbox",
+            "message",
             "report",
             "report_status",
             "handoff",
@@ -3578,6 +3596,102 @@ class OneApi(ServerCase):
         # A new call on one side must be on the other, or named here as not portable.
         shared = {n for n in vars(bc.Delegator) if not n.startswith("_") and hasattr(bm, n)}
         self.assertEqual(shared - set(calls), set(), "a Delegator call with a branchyard.py twin the test skips")
+
+    def test_expanded_delegator_methods_run_inside_and_outside(self):
+        graph_body = {"branch": "lead", "revision": 2, "children": [], "dependencies": []}
+        applied_body = {"branch": "lead", "revision": 3, "spawned": [], "dependencies": []}
+        cancel_body = {"cancelled": ["kid"], "already": False}
+        discard_body = {**KID_INSPECTION, "status": {"state": "discarded", "reason": "superseded"}}
+        children_body = {"branch": "lead", "descendants": [KID_INFO]}
+        ask_body = {"message": {**REPORTED_MESSAGE, "kind": "question"}, "answer": None}
+        msg_body = {**REPORTED_MESSAGE, "kind": "peer", "to": "sib"}
+        inbox_body = {
+            "branch": "lead",
+            "messages": [
+                {**REPORTED_MESSAGE, "id": 1, "delivered": True},
+                {**REPORTED_MESSAGE, "id": 2, "delivered": False},
+                {**REPORTED_MESSAGE, "id": 3, "delivered": True},
+            ],
+            "steered_this_turn": [3],
+        }
+        approval_body = {
+            "id": "01JAPPROVAL",
+            "branch": "kid",
+            "turn": 1,
+            "subject": "lead",
+            "about": {"kind": "tool", "name": "bash"},
+            "created_ms": 10,
+            "answer": {"allow": True, "reason": "ok"},
+        }
+        answers = {
+            "graph": {"body": graph_body},
+            "graph apply": {"body": applied_body},
+            "cancel": {"body": cancel_body},
+            "discard": {"body": discard_body},
+            "children": {"body": children_body},
+            "ask": {"body": ask_body},
+            "escalate": {"body": REPORTED_MESSAGE},
+            "answer": {"body": REPORTED_MESSAGE},
+            "inbox": {"body": {**inbox_body, "messages": [inbox_body["messages"][1], inbox_body["messages"][2]]}},
+            "message": {"body": msg_body},
+            "plan": {"body": KID_INFO},
+            "approvals": {"body": approval_body},
+        }
+        env = {
+            "BRANCHYARD_BY": str(self.by),
+            "BRANCHYARD_DELEGATION": "token",
+            "FAKE_BY_LOG": str(self.log),
+            "FAKE_BY_ANSWERS": json.dumps(answers),
+        }
+        self.fake.answer("GET", f"{REPO}/branches/lead/graph", (200, graph_body))
+        self.fake.answer("POST", f"{REPO}/branches/lead/graph", (200, applied_body))
+        self.fake.answer("POST", f"{REPO}/branches/kid/cancel", (200, cancel_body))
+        self.fake.answer("POST", f"{REPO}/branches/kid/discard", (200, discard_body))
+        self.fake.answer("GET", f"{REPO}/branches/lead/children", (200, children_body))
+        self.fake.answer("POST", f"{REPO}/branches/lead/ask", (200, ask_body))
+        self.fake.answer("POST", f"{REPO}/branches/lead/escalate", (200, REPORTED_MESSAGE))
+        self.fake.answer("POST", f"{REPO}/branches/lead/answer", (200, REPORTED_MESSAGE))
+        self.fake.answer("GET", f"{REPO}/branches/lead/inbox", (200, inbox_body))
+        self.fake.answer("POST", f"{REPO}/branches/lead/message", (200, msg_body))
+        plan_ok = self.op("op-plan-ok", "queued", "kid", kind="approve_plan")
+        self.fake.answer("POST", f"{REPO}/branches/kid/plan/approve", (202, plan_ok))
+        self.fake.answer(
+            "GET",
+            "/v1/operations/op-plan-ok",
+            (200, {**plan_ok, "state": "succeeded", "result": {"branches": [KID_INFO]}}),
+        )
+        plan_no = self.op("op-plan-no", "queued", "kid", kind="reject_plan")
+        self.fake.answer("POST", f"{REPO}/branches/kid/plan/reject", (202, plan_no))
+        self.fake.answer(
+            "GET",
+            "/v1/operations/op-plan-no",
+            (200, {**plan_no, "state": "succeeded", "result": {"branches": [KID_INFO]}}),
+        )
+        self.fake.answer("POST", f"{REPO}/approvals/01JAPPROVAL/allow", (200, approval_body))
+
+        def run_all(by: bc.Delegator):
+            return (
+                by.graph().revision,
+                by.apply_graph([{"kind": "remove_dependency", "dependent": "b", "prerequisite": "a"}], 2).revision,
+                by.cancel("kid").cancelled,
+                by.discard("kid", "superseded").state,
+                [d.name for d in by.children().descendants],
+                by.ask("proceed?", wait=5, key="k1").message.kind,
+                by.escalate("blocked").text,
+                by.answer(7, "yes").text,
+                [m.id for m in by.inbox(unread=True).messages],
+                by.message("sib", "heads up", kind="note", payload={"k": 1}, key="m1", deadline=30).to,
+                by.approve_plan("kid").name,
+                by.reject_plan("kid", "redo", replan=True).name,
+                by.answer_approval("01JAPPROVAL", allow=True, reason="ok").id,
+            )
+
+        with mock.patch.dict(os.environ, env):
+            os.environ.pop("BRANCHYARD_REMOTE", None)
+            inside = run_all(bc.connect())
+        outside = run_all(bc.connect(self.app, branch="lead"))
+        self.assertEqual(inside, outside)
+        self.assertEqual(inside[8], [2, 3], "unread keeps undelivered and steered_this_turn messages")
 
     # Every keyword `spawn` takes, with a value each side must carry.
     SPAWN_ALL: ClassVar[dict[str, Any]] = {
@@ -3769,16 +3883,127 @@ class OneErrorHierarchy(unittest.TestCase):
             ("unsupported", bc.UnsupportedError),
             ("not_running", bc.NotRunningError),
             ("check_not_started", bc.CheckNotStartedError),
+            ("revision_conflict", bc.StaleRevisionError),
+            ("stale_workspace_operation", bc.StaleRevisionError),
+            ("preset_required", bc.NotAllowedError),
+            ("preset_choice_unavailable", bc.InvalidRequestError),
+            ("policy_changed", bc.DeniedError),
+            ("tool_not_allowed", bc.DeniedError),
+            ("usage", bc.InvalidRequestError),
+            ("config", bc.InvalidRequestError),
+            ("unknown_preset", bc.NotFoundError),
+            ("unknown_skill", bc.NotFoundError),
+            ("issue_unavailable", bc.UnsupportedError),
             ("git", bc.ServerError),
             ("whatever", bc.BranchyardError),
         ):
             self.assertIs(type(bc.error_for_code(code, "m")), cls, code)
+        err = bc.error_for_code("usage", "bad flag", next=["by ls"])
+        self.assertEqual(err.next, ("by ls",))
+        err_http = bc.error_for(
+            409,
+            {"error": {"code": "revision_conflict", "message": "stale", "next": ["by graph show"]}},
+        )
+        self.assertIsInstance(err_http, bc.StaleRevisionError)
+        self.assertIsInstance(err_http, bc.ConflictError)
+        self.assertEqual(err_http.next, ("by graph show",))
 
-    def test_branchyard_py_argument_checks_raise_them_too(self):
-        with self.assertRaises(bc.DeniedError) as refused:
-            bm.send("kid")
-        self.assertEqual((refused.exception.kind, refused.exception.code), ("denied", "denied"))
-        self.assertEqual(refused.exception.detail, {})
+    def test_branchyard_py_argument_checks_raise_value_error(self):
+        for bad in (
+            lambda: bm.send("kid"),
+            lambda: bm.send("kid", "hello", retry=True),
+            lambda: bm.integrate(),
+            lambda: bc.Delegator().send("kid"),
+            lambda: bc.Delegator().send("kid", "hello", retry=True),
+            lambda: bc.Delegator().integrate(),
+        ):
+            with self.assertRaises(ValueError):
+                bad()
+
+    def test_public_exports_inspection_settled_and_helpers(self):
+        for sym in ("handoff", "Obligation", "ApprovalAsk", "obligations", "answer_approval"):
+            self.assertIn(sym, bm.__all__)
+        for sym in ("Decision", "Ground"):
+            self.assertIn(sym, bc.__all__)
+        for state, expected in (
+            ("ready", True),
+            ("merged", True),
+            ("failed", True),
+            ("discarded", True),
+            ("running", False),
+            ("waiting", False),
+            ("blocked", False),
+            ("waiting_on_children", False),
+            ("awaiting_plan_approval", False),
+        ):
+            cli_insp = bm._make(bm.Inspection, {**KID_INSPECTION, "status": {"state": state}})
+            http_insp = bc.Inspection({**KID_INSPECTION, "status": {"state": state}})
+            info = bc.BranchInfo({"status": {"state": state}})
+            self.assertIs(cli_insp.settled, expected, state)
+            self.assertIs(http_insp.settled, expected, state)
+            self.assertIs(info.settled, expected, state)
+        # Defaults preserved when older JSON omits provider/isolated/guard.
+        bare = bm._make(bm.Inspection, KID_INSPECTION)
+        self.assertEqual((bare.provider, bare.isolated, bare.guard), ("local", False, None))
+        rich = bm._make(
+            bm.Inspection,
+            {**KID_INSPECTION, "provider": "microsandbox", "isolated": True, "guard": {"mode": "landlock"}},
+        )
+        self.assertEqual((rich.provider, rich.isolated, rich.guard), ("microsandbox", True, {"mode": "landlock"}))
+        # send/steer pass prompt over stdin (--prompt-file -), obligations/answer_approval call CLI cleanly,
+        # and _run propagates `next` hints onto raised BranchyardError.
+        recorded: list[tuple[list[str], str | None]] = []
+
+        def fake_run(args, result_on_failure=False, stdin=None):
+            recorded.append((list(args), stdin))
+            if args[0] == "send" and "--steer" in args:
+                return {
+                    "id": 1,
+                    "branch": "kid",
+                    "by": "lead",
+                    "text": stdin,
+                    "requested_at_ms": 1,
+                    "state": {"state": "accepted"},
+                }
+            if args[0] == "send":
+                return {"name": "kid", "status": {"state": "running"}}
+            if args[0] == "obligations":
+                return [{"kind": "approval", "branch": "kid", "about": "bash", "next": ["by approvals allow 1"]}]
+            if args[0] == "approvals":
+                return {
+                    "id": "01J1",
+                    "branch": "kid",
+                    "turn": 1,
+                    "subject": "lead",
+                    "about": {"kind": "tool"},
+                    "created_ms": 1,
+                    "answer": {"allow": False, "reason": "nope"},
+                }
+            raise AssertionError(args)
+
+        big_prompt = "x" * 150_000
+        with mock.patch.object(bm, "_run", side_effect=fake_run):
+            bm.send("kid", big_prompt)
+            bm.steer("kid", "pivot")
+            owed = bm.obligations("kid")
+            ans = bm.answer_approval("01J1", allow=False, reason="nope")
+        self.assertEqual(recorded[0], (["send", "kid", "--prompt-file", "-"], big_prompt))
+        self.assertEqual(recorded[1], (["send", "kid", "--steer", "--prompt-file", "-"], "pivot"))
+        self.assertEqual((owed[0].kind, owed[0].next), ("approval", ["by approvals allow 1"]))
+        self.assertFalse(ans.pending)
+        self.assertEqual(recorded[3][0], ["approvals", "deny", "--reason", "nope", "--", "01J1"])
+        # _run propagates error.next from `by --json`.
+        fake_done = mock.Mock(
+            returncode=2,
+            stdout=json.dumps({"error": {"kind": "unknown_branch", "message": "no branch named x", "next": ["by ls"]}}),
+            stderr="",
+        )
+        with (
+            mock.patch.object(bm.subprocess, "run", return_value=fake_done),
+            self.assertRaises(bc.NotFoundError) as raised,
+        ):
+            bm.inspect("x")
+        self.assertEqual(raised.exception.next, ("by ls",))
 
 
 # Every route the server registers (`docs/facts.json`, generated from the

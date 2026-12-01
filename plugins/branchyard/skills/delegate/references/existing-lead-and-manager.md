@@ -32,8 +32,8 @@ a new key; never refresh and resubmit automatically.
 The operator manager's `start_session` accepts explicit `unapproved_tools: true`
 for a profile such as AGY that cannot route tool approvals. The server operator
 must also permit it. Omission means false; do not infer this acknowledgment.
-When the server answers `preset_required`, pass the operator's execution preset
-ID as `preset`; harness and model must then be ones that preset offers.
+When the server answers `preset_required`, call `list_execution_presets` and pass an
+operator execution preset ID as `preset`; harness and model must then be ones that preset offers.
 
 ## An existing lead starts coworkers
 

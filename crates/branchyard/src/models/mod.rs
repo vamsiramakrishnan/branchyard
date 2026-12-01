@@ -1874,6 +1874,9 @@ impl ModelCall {
         }
         detail.push(format!("{} ms", self.latency_ms));
         if let Some(plane) = &self.control_plane {
+            if let Some(code) = &plane.error_code {
+                detail.push(format!("code {code}"));
+            }
             if let Some(id) = &plane.request_id {
                 detail.push(format!("{} request {id}", plane.plane));
             }
@@ -2156,6 +2159,8 @@ pub(crate) fn prepare(
         .into_iter()
         .filter(|a| gateway.serves_for(*a, &access.allow))
         .collect();
+    let by_dag = dag_root_branch(&yard.store(), record).map(|root| gateway.by_branch(&root));
+    let window_file = (!sandboxed).then(|| yard.store().context_window(&record.info.name));
     let turn = gateway::TurnState {
         yard: yard.clone(),
         gateway: gateway.clone(),
@@ -2163,6 +2168,7 @@ pub(crate) fn prepare(
         token: token.clone(),
         branch: record.info.name.clone(),
         by_branch: gateway.by_branch(&record.info.name),
+        by_dag,
         turn: record.info.turns + 1,
         subject,
         harness: record.info.harness.clone(),
@@ -2179,6 +2185,7 @@ pub(crate) fn prepare(
         cost_before: record.info.cost_usd.unwrap_or(0.0),
         held: reserved,
         metered: Mutex::new(0.0),
+        window_file,
     };
     let running = TurnGateway::start(listener, Arc::new(turn))
         .map_err(|e| format!("could not start the model gateway: {e}"))?;
@@ -2223,6 +2230,35 @@ pub(crate) fn prepare(
         },
         url,
     }))
+}
+
+/// Root branch name for `by_dag` AIPlex correlation when `record` is part of a
+/// delegation tree (either has a parent ancestor, can spawn children, or
+/// already has children); `None` for a standalone non-delegating branch.
+fn dag_root_branch(store: &crate::state::Store, record: &Record) -> Option<String> {
+    if record.info.parent.is_some() {
+        let mut root = record.info.name.clone();
+        let mut visited = std::collections::BTreeSet::new();
+        visited.insert(root.clone());
+        let mut next = record.info.parent.clone();
+        while let Some(parent) = next {
+            if !visited.insert(parent.clone()) {
+                break;
+            }
+            root = parent.clone();
+            next = branchyard_support::best_effort(
+                "read ancestor record for AIPlex by_dag tag",
+                store.backend().read(&parent),
+            )
+            .flatten()
+            .and_then(|r| r.info.parent);
+        }
+        return Some(root);
+    }
+    if record.grant.as_ref().is_some_and(|g| g.can_spawn()) || !record.info.children.is_empty() {
+        return Some(record.info.name.clone());
+    }
+    None
 }
 
 /// The variable naming the turn's model gateway, for a harness or tool
@@ -3280,8 +3316,8 @@ mod tests {
         assert_eq!(
             call.describe(),
             "claude-sonnet-4-6 refused via aiplex-anthropic \
-             (429, refused by aiplex (QUOTA_BUDGET_EXHAUSTED), 4 ms, aiplex request req-17, \
-             call AAECAwQFBgcICQoLDA0ODw)"
+             (429, refused by aiplex (QUOTA_BUDGET_EXHAUSTED), 4 ms, code QUOTA_BUDGET_EXHAUSTED, \
+             aiplex request req-17, call AAECAwQFBgcICQoLDA0ODw)"
         );
         let value = serde_json::to_value(&call).unwrap();
         assert_eq!(

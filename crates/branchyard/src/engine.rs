@@ -198,6 +198,13 @@ pub(crate) struct Driven {
     /// The branch's newest event `seq` when the turn's prompt was about to
     /// be recorded: where the memory derivation starts reading.
     pub turn_from: Option<u64>,
+    /// Digest of the standing instructions submitted during this turn
+    /// (`Some(None)` if submitted with no instructions; `None` if unknown,
+    /// as during recovery).
+    pub instructions_digest: Option<Option<String>>,
+    /// Digest of the `Your tools:` capabilities line submitted during this
+    /// turn (`Some(None)` if empty; `None` if unknown, as during recovery).
+    pub capabilities_digest: Option<Option<String>>,
 }
 
 /// A running turn's spend: the branch's spend when the turn started, or
@@ -690,6 +697,8 @@ fn run(
         held_on: Vec::new(),
         secret_values: Vec::new(),
         turn_from: None,
+        instructions_digest: None,
+        capabilities_digest: None,
     };
     // A skill log an earlier turn left (it returned before the ingest
     // below) is never this turn's: removed before anything of this turn
@@ -1250,6 +1259,22 @@ fn run(
                 );
             }
         }
+        // Keep Straitjacket (`ctx`) session ledgers outside the branch's git
+        // worktree so candidate snapshots never capture `.ctx-session-reads/`,
+        // pin `CTX_STATE_HOME` so `--isolated` private homes read the engine's
+        // offloaded handles, and expose the private gateway window-pressure file.
+        placement.set_env(crate::context_sidecar::ENV_PRIVATE_LEDGERS, "1");
+        if let Some(state_home) = crate::context_sidecar::effective_ctx_state_home() {
+            placement.set_env(
+                crate::context_sidecar::ENV_STATE_HOME,
+                &state_home.display().to_string(),
+            );
+        }
+        let window_file = store.context_window(&record.info.name);
+        placement.set_env(
+            crate::context_sidecar::ENV_WINDOW_FILE,
+            &window_file.display().to_string(),
+        );
     }
     if let Some(projection) = &projection {
         for (name, value) in &projection.env {
@@ -1337,10 +1362,25 @@ fn run(
         }
         _ => None,
     };
+    let current_instructions_digest = provisioned
+        .session
+        .instructions
+        .as_ref()
+        .map(|i| text_digest(&i.text));
+    let current_capabilities_digest = (!provisioned.capabilities.trim().is_empty())
+        .then(|| text_digest(&provisioned.capabilities));
+    let is_resume = matches!(turn.mode, SessionMode::Resume(_));
+    let instructions_changed = !is_resume
+        || (current_instructions_digest.is_some()
+            && record.instructions_digest != current_instructions_digest);
+    let send_capabilities = !is_resume
+        || (current_capabilities_digest.is_some()
+            && record.capabilities_digest != current_capabilities_digest);
     let open = Open {
         max_budget_usd,
         mcp_servers: provisioned.session.mcp_servers,
         instructions: provisioned.session.instructions,
+        instructions_changed,
         model: provisioned.session.model,
         mcp_config_file: provisioned.mcp_config_file,
         remote_mcp_servers: provisioned.session.remote_mcp_servers,
@@ -1850,10 +1890,15 @@ fn run(
                     kill = true;
                     break End::cancelled(by);
                 }
-                let prompt = format!("{}\n\n{}", provisioned.capabilities, submission.prompt);
+                let prompt = match send_capabilities {
+                    true => format!("{}\n\n{}", provisioned.capabilities, submission.prompt),
+                    false => submission.prompt.clone(),
+                };
                 match session.submit(&prompt) {
                     Ok(n) => {
                         driven.submitted = true;
+                        driven.instructions_digest = Some(current_instructions_digest.clone());
+                        driven.capabilities_digest = Some(current_capabilities_digest.clone());
                         store.backend().finish_step(
                             fence,
                             fence.turn,
@@ -2587,6 +2632,13 @@ struct Snapshotted {
     error: Option<String>,
 }
 
+/// SHA-256 hex digest of standing prompt text (instructions or capabilities
+/// line) used to avoid re-sending unchanged preambles across resumed turns.
+fn text_digest(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(text.as_bytes()))
+}
+
 /// Snapshot the candidate and settle the branch's record after the turn.
 /// The snapshot is a journaled step: when an earlier attempt of this turn
 /// recorded it, its outcome is used and nothing is committed again.
@@ -2602,6 +2654,24 @@ pub(crate) fn conclude(
     let excluded = crate::workspace::excluded(record);
     let merged = record.merged.take();
     record.credential = None;
+    // Only treat standing instructions and tool capabilities as already in
+    // the resumed session when the turn actually completed (not cancelled,
+    // interrupted, or errored before the harness persisted the turn).
+    let digests_committed = driven.submitted
+        && matches!(
+            driven.end,
+            End::Outcome {
+                outcome: TurnOutcome::Completed | TurnOutcome::LimitReached { .. }
+            } | End::Budget { .. }
+        );
+    if digests_committed {
+        if let Some(digest) = driven.instructions_digest {
+            record.instructions_digest = digest;
+        }
+        if let Some(digest) = driven.capabilities_digest {
+            record.capabilities_digest = digest;
+        }
+    }
     let info = &mut record.info;
     if driven.submitted {
         info.turns += 1;

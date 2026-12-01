@@ -2087,6 +2087,20 @@ by ls [OPTIONS]
 
 | Option | What it does |
 |---|---|
+| `--active` | Show only active branches (running, waiting, waiting on children, awaiting plan approval) |
+| `--status <STATUS>` | Show only branches with this status (comma-separated or repeatable; e.g. ready,failed) |
+| `--json` | Print JSON |
+
+## `by status`
+
+Show repository readiness, branch counts, gateway, and next step
+
+```text
+by status [OPTIONS]
+```
+
+| Option | What it does |
+|---|---|
 | `--json` | Print JSON |
 
 ## `by show`
@@ -2114,10 +2128,14 @@ by diff [OPTIONS] <BRANCH>
 | Option | What it does |
 |---|---|
 | `<BRANCH>` | The branch whose changes to show |
+| `--stat` | Show only changed files and line counts |
+| `--json` | Print JSON ({"branch", "base", "commit", "files", "diff"}) |
 
 ## `by log`
 
 Show a branch's recorded events
+
+Prints every recorded event in order; `--json` prints a JSON array `[...]` (or one JSON object per line with `--follow`). For bounded, cursor-paginated output use `by events --json` (`{"events", "next_cursor", "total"}`).
 
 ```text
 by log [OPTIONS] <BRANCH>
@@ -2126,7 +2144,7 @@ by log [OPTIONS] <BRANCH>
 | Option | What it does |
 |---|---|
 | `<BRANCH>` | The branch whose events to show |
-| `--json` | Print JSON |
+| `--json` | Print JSON array `[...]` (or NDJSON with --follow) |
 | `-f, --follow` | Keep printing events as they are recorded, until interrupted; with --json, one object per line |
 
 ## `by watch`

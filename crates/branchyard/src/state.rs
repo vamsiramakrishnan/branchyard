@@ -242,6 +242,16 @@ pub(crate) struct Record {
     /// `crate::connectors::issue`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<crate::connectors::TurnCredential>,
+    /// SHA-256 hex digest of the standing instructions last submitted in the
+    /// branch's current session, so resumed ACP turns omit unchanged
+    /// `<branchyard-instructions>` preambles while still delivering updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions_digest: Option<String>,
+    /// SHA-256 hex digest of the `Your tools:` capabilities line last
+    /// submitted in the branch's current session, so resumed turns omit
+    /// redundant copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities_digest: Option<String>,
 }
 
 /// A delegated child that was removed, as its parent's record remembers it.
@@ -1170,6 +1180,13 @@ impl Store {
     /// address of its broker, while a turn runs.
     pub fn token_path(&self, name: &str) -> PathBuf {
         self.dir.join("delegation").join(format!("{name}.json"))
+    }
+
+    /// Private context-window telemetry file for `name`, written atomically
+    /// by the model gateway and exposed to Straitjacket (`CTX_WINDOW_FILE`)
+    /// outside the branch worktree.
+    pub(crate) fn context_window(&self, name: &str) -> PathBuf {
+        self.dir.join("context").join(format!("{name}-window.json"))
     }
 
     /// Whether a record or reservation exists for `name`. An unreadable

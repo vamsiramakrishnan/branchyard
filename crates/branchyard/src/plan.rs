@@ -627,6 +627,7 @@ pub(crate) fn reject(
         "record the fleet outcome",
         crate::fleet::observe(yard, name, None),
     );
+    crate::graph::settled(yard, name, Some(options));
     yard.branch(name)
 }
 

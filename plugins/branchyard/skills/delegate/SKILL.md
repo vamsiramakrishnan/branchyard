@@ -47,7 +47,8 @@ session, and work split along lines that cross the same files conflicts.
    paths is refused when it lands. Files every part needs (a lockfile) belong
    to no child: regenerate them yourself afterwards.
 2. **Settle the interfaces in a brief.** The goal, the conventions and the
-   contracts between the parts, which every child is given each turn:
+   contracts between the parts, which every descendant (children and
+   grandchildren) inherits each turn:
    `by brief "The lexer returns Spanned<Token>."` (children running now are
    sent it at once).
 3. **Write each prompt so a stranger could finish it.** The goal in one
@@ -59,14 +60,16 @@ session, and work split along lines that cross the same files conflicts.
    exact merge included:
 
    ```sh
-   by delegate --plan "$TMPDIR/plan.json" --land
+   by delegate --plan "$TMPDIR/plan.json" --land --review codex
    ```
 
    The plan is JSON: `{"brief": "...", "review": {"harness": "codex",
    "budget_usd": 0.50}, "tasks": [{"name": "lexer", "prompt": "...", "owns":
    ["src/lexer"]}, {"name": "parser", "prompt": "...", "owns": ["src/parser"],
-   "depends_on": ["lexer"], "after": "integrated"}]}`. A single child works
-   the same way: `by spawn "..." --owns src/x --land --review codex`.
+   "depends_on": ["lexer"], "after": "integrated"}]}`. Pre-land reviews run
+   concurrently across a batch and do not count against `max_children` or rig
+   seats (parent budgets still apply). A single child works the same way:
+   `by spawn "..." --owns src/x --land --review codex`.
 5. **End your turn.** Do not wait, poll or integrate. When everything has
    settled, Branchyard starts your next turn with a summary of what landed,
    what was left for you and why, and each child's status, cost and last message.
@@ -95,9 +98,10 @@ with data first (`by fleet advise "<subtask>" --json`).
   mechanical work with a check.
 - **Scratch files go under `$TMPDIR`**, private to your branch, never `/tmp`.
   Branchyard commits your edits at the end of each turn as `by/<branch>: turn <n>`.
+- **Read full offloaded output with `ctx get <ref>`** when a check failure,
+  diff, or wake cites a Straitjacket handle.
 - **A result is a claim.** A schema proves shape, not truth; review evidence.
-- **Never pass the operator token to a managed agent.** Reuse one
-  `idempotency_key` when retrying one intended mutation.
+- **Never pass the operator token to a managed agent.**
 - **Inside a harness**, `by spawn` refuses `--parent`, `--yes`, `--ask` and
   `--permissions`: children run under your policy. `by spawn --help` marks
   every flag you may not pass. Every command takes `--json`; call `by` as a
