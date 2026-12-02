@@ -4110,11 +4110,11 @@ fn alert(state: &TurnState) {
         ];
         for (period, unit, used, limit, start) in checks {
             let Some(limit) = limit else { continue };
-            if used >= default_at * limit
-                && state
-                    .gateway
-                    .first_alert(&format!("{period}:{unit}"), start)
-            {
+            if state.gateway.should_alert(
+                &format!("legacy:{period}:{unit}"),
+                Some(start),
+                used >= default_at * limit,
+            ) {
                 append(
                     state,
                     ModelActivity::Alert {
@@ -4134,6 +4134,19 @@ fn alert(state: &TurnState) {
                 totals.add(row);
             }
         }
+        let scope = match w.partition.as_str() {
+            "per_actor" => format!("actor:{}", state.subject.trim()),
+            "per_branch" => format!("branch:{}", state.by_branch),
+            "per_dag" => match &state.by_dag {
+                Some(dag) => format!("dag:{dag}"),
+                None => format!("branch:{}", state.by_branch),
+            },
+            _ => "shared".to_owned(),
+        };
+        let calendar_start = match w.kind {
+            super::BudgetWindowKind::Rolling { .. } => None,
+            super::BudgetWindowKind::Calendar { .. } => Some(start),
+        };
         let label = w.label(idx);
         let at = w.alert_at.unwrap_or(default_at);
         for (unit, used, limit) in [
@@ -4145,7 +4158,11 @@ fn alert(state: &TurnState) {
             ),
         ] {
             let Some(limit) = limit else { continue };
-            if used >= at * limit && state.gateway.first_alert(&format!("{label}:{unit}"), start) {
+            let key = format!("win:{idx}:{scope}:{unit}");
+            if state
+                .gateway
+                .should_alert(&key, calendar_start, used >= at * limit)
+            {
                 append(
                     state,
                     ModelActivity::Alert {

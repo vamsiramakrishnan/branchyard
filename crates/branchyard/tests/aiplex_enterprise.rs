@@ -2734,15 +2734,15 @@ fn carbon_provisioning_telemetry_off_honored_nonisolated_privacy_and_plain_bac_u
                 "url": bac_mock.url(),
                 "key": "bac.key"
             },
-            "plain-oai": {
-                "api": "openai",
+            "plain-genai": {
+                "api": "genai",
                 "url": bac_mock.url(),
                 "key": "bac.key"
             }
         },
         "routes": [
             {"model": "/appeco/*", "backends": ["plain-bac"]},
-            {"model": "gpt-*", "backends": ["plain-oai"]}
+            {"model": "gemini-*", "backends": ["plain-genai"]}
         ]
     }))
     .unwrap();
@@ -2762,13 +2762,13 @@ fn carbon_provisioning_telemetry_off_honored_nonisolated_privacy_and_plain_bac_u
         r#"import json, os, pathlib, sys
 home = pathlib.Path(os.environ["HOME"])
 agy_cfg = home / ".gemini" / "antigravity-cli" / "settings.json"
-codex_cfg = home / ".codex" / "config.toml"
+gem_cfg = home / ".gemini" / "settings.json"
 json.dump({
     "otel_ep": os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"),
     "otel_log_user_prompts": os.environ.get("OTEL_LOG_USER_PROMPTS"),
     "agy_env_url": os.environ.get("AGY_LLM_GATEWAY_URL"),
     "agy_settings_url": json.loads(agy_cfg.read_text()).get("gateway", {}).get("url") if agy_cfg.is_file() else None,
-    "codex_toml": codex_cfg.read_text() if codex_cfg.is_file() else None,
+    "gem_telemetry": json.loads(gem_cfg.read_text()).get("telemetry") if gem_cfg.is_file() else None,
 }, open(sys.argv[1], "w"))
 "#,
     )
@@ -2830,13 +2830,13 @@ json.dump({
         optin_out.display()
     ))
     .options(TaskOptions {
-        harness: Some("codex".into()),
+        harness: Some("gemini-cli".into()),
         command: Some(vec![fake_agent().display().to_string()]),
         isolated: true,
         policy: Policy::allow_all(),
         provision: Some(Provisioning {
             models: Some(ModelAccess {
-                allow: vec!["gpt-*".into()],
+                allow: vec!["gemini-*".into()],
             }),
             telemetry: Some(branchyard_provision::Telemetry {
                 enabled: true,
@@ -2862,19 +2862,8 @@ json.dump({
     assert_eq!(prov["agy_env_url"], prov["agy_settings_url"], "{prov}");
     assert_eq!(noniso["otel_log_user_prompts"], "0", "{noniso}");
     let optin_ep = optin["otel_ep"].as_str().unwrap();
-    let codex_toml = optin["codex_toml"].as_str().unwrap();
-    assert!(
-        codex_toml.contains(optin_ep),
-        "endpoint-less opt-in lost gateway /otlp endpoint in .codex/config.toml: {codex_toml}"
-    );
-    assert!(
-        codex_toml.contains("BRANCHYARD_OTLP_TOKEN"),
-        "endpoint-less opt-in lost gateway bearer_token_env in .codex/config.toml: {codex_toml}"
-    );
-    assert!(
-        !codex_toml.contains("127.0.0.1:4317"),
-        "endpoint-less opt-in fell back to 4317 instead of gateway receiver: {codex_toml}"
-    );
+    assert_eq!(optin["gem_telemetry"]["otlpEndpoint"], optin_ep, "{optin}");
+    assert_eq!(optin["gem_telemetry"]["otlpProtocol"], "http", "{optin}");
 }
 
 #[test]

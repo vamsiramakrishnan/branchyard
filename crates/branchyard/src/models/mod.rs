@@ -1348,13 +1348,18 @@ struct Shared {
     windows: HashMap<usize, VecDeque<u64>>,
     /// The weighted choice's generator.
     rng: branchyard_support::rng::SplitMix64,
-    /// Budget alerts already recorded, by period and its start.
-    alerted: Vec<(String, u64)>,
+    /// Budget alerts already recorded, keyed by stable alert identifier ->
+    /// `Some(period_start_ms)` for calendar periods or `None` for latched
+    /// rolling windows; `alerted_order` caps active keys on long-lived servers.
+    alerted: HashMap<String, Option<u64>>,
+    alerted_order: VecDeque<String>,
     /// Cached `key_command` tokens by backend name: `(token, expires_at_ms)`.
     cached_keys: HashMap<String, (String, u64)>,
     /// Managed `aiplex auth token-proxy` subprocesses by backend name.
     token_proxies: HashMap<String, Arc<ManagedTokenProxy>>,
 }
+
+const MAX_ALERT_KEYS: usize = 1024;
 
 impl Gateway {
     /// The gateway `config` describes, with each backend's key named by
@@ -1552,7 +1557,8 @@ impl Gateway {
             state: Mutex::new(Shared {
                 windows: HashMap::new(),
                 rng: branchyard_support::rng::SplitMix64::new(seed),
-                alerted: Vec::new(),
+                alerted: HashMap::new(),
+                alerted_order: VecDeque::new(),
                 cached_keys: HashMap::new(),
                 token_proxies: HashMap::new(),
             }),
@@ -2171,15 +2177,64 @@ impl Gateway {
         Ok(())
     }
 
-    /// Whether an alert for `period` starting at `start` is still to be
-    /// recorded in this process; marks it recorded.
-    fn first_alert(&self, period: &str, start: u64) -> bool {
+    /// Decide whether a budget alert identified by `key` should fire now:
+    /// - For calendar windows (`calendar_start = Some(start)`), fires once per
+    ///   `start` when `over` is true and overwrites any prior period's start.
+    /// - For rolling windows (`calendar_start = None`), latches once while
+    ///   `over` stays true and rearms once usage falls below the threshold.
+    pub(crate) fn should_alert(&self, key: &str, calendar_start: Option<u64>, over: bool) -> bool {
         let mut state = self.state.lock_recovering("state");
-        let key = (period.to_owned(), start);
-        match state.alerted.contains(&key) {
-            true => false,
-            false => {
-                state.alerted.push(key);
+        if !over {
+            match calendar_start {
+                None => {
+                    if state.alerted.remove(key).is_some() {
+                        state.alerted_order.retain(|k| k != key);
+                    }
+                }
+                Some(start) => {
+                    if state
+                        .alerted
+                        .get(key)
+                        .is_some_and(|prev| *prev != Some(start))
+                    {
+                        state.alerted.remove(key);
+                        state.alerted_order.retain(|k| k != key);
+                    }
+                }
+            }
+            return false;
+        }
+        match calendar_start {
+            Some(start) => {
+                if state.alerted.get(key) == Some(&Some(start)) {
+                    return false;
+                }
+                if !state.alerted.contains_key(key) {
+                    while state.alerted.len() >= MAX_ALERT_KEYS {
+                        if let Some(oldest) = state.alerted_order.pop_front() {
+                            state.alerted.remove(&oldest);
+                        } else {
+                            break;
+                        }
+                    }
+                    state.alerted_order.push_back(key.to_owned());
+                }
+                state.alerted.insert(key.to_owned(), Some(start));
+                true
+            }
+            None => {
+                if state.alerted.contains_key(key) {
+                    return false;
+                }
+                while state.alerted.len() >= MAX_ALERT_KEYS {
+                    if let Some(oldest) = state.alerted_order.pop_front() {
+                        state.alerted.remove(&oldest);
+                    } else {
+                        break;
+                    }
+                }
+                state.alerted_order.push_back(key.to_owned());
+                state.alerted.insert(key.to_owned(), None);
                 true
             }
         }
@@ -5236,5 +5291,33 @@ mod tests {
             let error = Gateway::new(&config, signer(), |n| KeySource::Env(n.into())).unwrap_err();
             assert!(error.contains(why), "{config:?}: {error}");
         }
+    }
+
+    #[test]
+    fn rolling_and_calendar_alerts_deduplicate_rearm_and_bound_state() {
+        let cfg: Config = serde_json::from_value(serde_json::json!({"backends": {}})).unwrap();
+        let gw = Gateway::new(&cfg, signer(), |n| KeySource::Env(n.into())).unwrap();
+
+        // Rolling window (`calendar_start = None`) fires once, stays latched across moving calls,
+        // and rearms once usage falls below threshold (`over = false`).
+        assert!(!gw.should_alert("win:0:shared:usd", None, false));
+        assert!(gw.should_alert("win:0:shared:usd", None, true));
+        assert!(!gw.should_alert("win:0:shared:usd", None, true));
+        assert!(!gw.should_alert("win:0:shared:usd", None, true));
+        assert!(!gw.should_alert("win:0:shared:usd", None, false));
+        assert!(gw.should_alert("win:0:shared:usd", None, true));
+        assert!(!gw.should_alert("win:0:shared:usd", None, true));
+
+        // Calendar window (`Some(start)`) fires once per period start and overwrites in place.
+        assert!(gw.should_alert("win:1:shared:usd", Some(1_000), true));
+        assert!(!gw.should_alert("win:1:shared:usd", Some(1_000), true));
+        assert!(gw.should_alert("win:1:shared:usd", Some(2_000), true));
+        assert!(!gw.should_alert("win:1:shared:usd", Some(2_000), true));
+
+        // Active keys remain bounded by `MAX_ALERT_KEYS` even under many dynamic scopes.
+        for i in 0..(MAX_ALERT_KEYS + 32) {
+            assert!(gw.should_alert(&format!("win:0:branch:b-{i}:usd"), None, true));
+        }
+        assert!(gw.state.lock_recovering("state").alerted.len() <= MAX_ALERT_KEYS);
     }
 }
