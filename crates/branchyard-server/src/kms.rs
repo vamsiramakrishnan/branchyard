@@ -395,6 +395,9 @@ mod tests {
             by_network: None,
             by_delegation: None,
             by_manifest: None,
+            by_dag: None,
+            by_actor: None,
+            act: None,
         }
     }
 

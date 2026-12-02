@@ -195,6 +195,7 @@ impl Work {
             }
             Work::Send { branch, request } => {
                 let options = TaskOptions {
+                    actor: actor.clone(),
                     trace_parent: trace_parent.clone(),
                     admitted_ms: Some(admitted_ms),
                     ..send_options(app, repo, &request).map_err(api)?
@@ -243,6 +244,7 @@ impl Work {
                 reason,
             } => {
                 let options = TaskOptions {
+                    actor: actor.clone(),
                     trace_parent: trace_parent.clone(),
                     ..send_options(app, repo, &request).map_err(api)?
                 };
@@ -276,6 +278,7 @@ impl Work {
                 let (mut options, spawn) = spawn_parts(app, repo, &request, name).map_err(api)?;
                 let source = yard.branch(&parent).map_err(sdk)?;
                 app.provider(source.provider().map_err(sdk)?).map_err(api)?;
+                options.actor = actor.clone();
                 options.trace_parent = trace_parent.clone();
                 let run = || {
                     let source = yard.branch(&parent)?;
@@ -294,6 +297,7 @@ impl Work {
             }
             Work::ApprovePlan { branch, request } => {
                 let options = TaskOptions {
+                    actor: actor.clone(),
                     trace_parent: trace_parent.clone(),
                     ..plan_send_options(app, repo, &request.send).map_err(api)?
                 };
@@ -304,6 +308,7 @@ impl Work {
             }
             Work::RejectPlan { branch, request } => {
                 let options = TaskOptions {
+                    actor: actor.clone(),
                     trace_parent: trace_parent.clone(),
                     ..plan_send_options(app, repo, &request.send).map_err(api)?
                 };

@@ -97,11 +97,14 @@ pub fn main(env: &Env, target: &Target, action: &ModelsAction, as_json: bool) ->
     }
     let cwd = std::env::current_dir()?;
     let root = setup_io::project_root(&cwd);
-    let project = models_cmd::config(&root)?;
-    let (engine, secrets) = match &project {
+    let effective = branchyard::configure::configuration(&root)?;
+    let commands_trusted = effective
+        .as_ref()
+        .is_none_or(|eff| crate::workspace_cmd::models_commands_trusted(&root, eff));
+    let (engine, secrets) = match effective.map(|eff| eff.config) {
         Some(project) => {
             let engine = branchyard::configure::models_config(&project.models)?;
-            (engine, project.secrets.clone())
+            (engine, project.secrets)
         }
         None => (Config::default(), Default::default()),
     };
@@ -112,7 +115,7 @@ pub fn main(env: &Env, target: &Target, action: &ModelsAction, as_json: bool) ->
         anthropic: anthropic_url.clone(),
         zai: discover::ZAI_URL.to_owned(),
     };
-    let mut sources = discover::sources(&engine, &bases, |name| {
+    let mut sources = discover::sources(&engine, &bases, commands_trusted, |name| {
         models_cmd::key_source(&root, &secrets, name)
     });
     if let Some(focus) = &focus {
@@ -129,7 +132,14 @@ pub fn main(env: &Env, target: &Target, action: &ModelsAction, as_json: bool) ->
         }
     };
     let now = branchyard_support::time::now_ms();
-    let resolved = discover::resolve(&sources, &cache, *refresh, &Transport::from_env(WAIT), now);
+    let resolved = discover::resolve(
+        &sources,
+        &cache,
+        *refresh,
+        commands_trusted,
+        &Transport::from_env(WAIT),
+        now,
+    );
     let fetched = resolved
         .iter()
         .any(|r| !r.from_cache && r.listing.status == Status::Listed);

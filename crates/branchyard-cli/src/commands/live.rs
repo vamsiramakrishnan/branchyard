@@ -181,9 +181,13 @@ impl Live {
             policy_version: None,
             allowed_skills: None,
             trigger: None,
-            // A local harness inherits this process's environment,
-            // `TRACEPARENT` included.
-            trace_parent: None,
+            // Propagate an active command span or inherited `TRACEPARENT`, or
+            // mint a fresh W3C `traceparent` for this turn.
+            trace_parent: Some(
+                branchyard_telemetry::propagation::current_traceparent()
+                    .or_else(branchyard_telemetry::propagation::from_env)
+                    .unwrap_or_else(branchyard::models::fresh_traceparent),
+            ),
             admitted_ms: None,
             plan: task.plan,
             goal: crate::plan_cmd::goal(task),

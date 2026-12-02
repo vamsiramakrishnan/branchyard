@@ -386,6 +386,8 @@ const STEPS: &[(&str, &str)] = &[
             latency_ms BIGINT NOT NULL,
             status BIGINT NOT NULL,
             streamed BOOLEAN NOT NULL,
+            dag TEXT,
+            requested_model TEXT,
             PRIMARY KEY (repo, id)
         )",
     ),
@@ -1004,6 +1006,17 @@ impl Postgres {
             }
         })?;
         store.make_missing(STEPS)?;
+        store.tx(true, |tx| {
+            tx.execute("SELECT pg_advisory_xact_lock(7390184325)", &[])
+                .map_err(db("schema"))?;
+            for sql in [
+                "ALTER TABLE by_model_usage ADD COLUMN IF NOT EXISTS dag TEXT",
+                "ALTER TABLE by_model_usage ADD COLUMN IF NOT EXISTS requested_model TEXT",
+            ] {
+                tx.execute(sql, &[]).map_err(db("schema"))?;
+            }
+            Ok(())
+        })?;
         Ok(store)
     }
 
@@ -3779,7 +3792,8 @@ impl crate::fleet::OutcomeBackend for Postgres {
 }
 
 const USAGE_COLUMNS: &str = "id, at_ms, branch, turn, subject, model, api, backend, input, \
-     output, cache_read, cache_write, cache_write_1h, cost_usd, latency_ms, status, streamed";
+     output, cache_read, cache_write, cache_write_1h, cost_usd, latency_ms, status, streamed, \
+     dag, requested_model";
 
 fn usage_row(r: &Row) -> Result<crate::models::UsageRecord, Error> {
     let api: String = r.get(6);
@@ -3803,6 +3817,8 @@ fn usage_row(r: &Row) -> Result<crate::models::UsageRecord, Error> {
         latency_ms: from_db("latency_ms", r.get(14))?,
         status: from_db_u16("status", r.get::<_, i64>(15))?,
         streamed: r.get(16),
+        dag: r.get(17),
+        requested_model: r.get(18),
     })
 }
 
@@ -3813,7 +3829,7 @@ impl crate::models::UsageBackend for Postgres {
             tx.execute(
                 &format!(
                     "INSERT INTO by_model_usage (repo, {USAGE_COLUMNS}) VALUES ($1, $2, $3, $4, \
-                     $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) \
+                     $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) \
                      ON CONFLICT (repo, id) DO NOTHING"
                 ),
                 &[
@@ -3835,6 +3851,8 @@ impl crate::models::UsageBackend for Postgres {
                     &to_db("latency_ms", row.latency_ms)?,
                     &i64::from(row.status),
                     &row.streamed,
+                    &row.dag,
+                    &row.requested_model,
                 ],
             )
             .map_err(db("model usage"))?;

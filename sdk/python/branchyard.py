@@ -34,88 +34,90 @@ import json
 import os
 import subprocess
 import threading
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Optional, Union
 
 __all__ = [
-    "BranchyardError",
-    "DeniedError",
-    "RunningError",
-    "NotRunningError",
-    "SteerRefusedError",
-    "CheckFailedError",
-    "CheckTimedOutError",
-    "CheckNotStartedError",
-    "NotFoundError",
-    "StaleRevisionError",
-    "ConflictError",
-    "InvalidRequestError",
-    "UnsupportedError",
-    "Status",
-    "Spawned",
-    "Inspection",
-    "EventPage",
-    "Sent",
-    "Steer",
-    "Merged",
-    "MergedAll",
-    "CheckReport",
-    "Waited",
-    "Cancelled",
-    "Children",
+    "Advice",
+    "ApprovalAsk",
     "ArtifactRef",
-    "ScratchArea",
-    "ScratchLock",
-    "Message",
-    "StatusReport",
-    "Reported",
     "Asked",
-    "Inbox",
+    "BranchyardError",
+    "Brief",
+    "Cancelled",
+    "CheckFailedError",
+    "CheckNotStartedError",
+    "CheckReport",
+    "CheckTimedOutError",
+    "Children",
+    "ConflictError",
+    "Delegated",
+    "DeniedError",
+    "EventPage",
     "Graph",
     "GraphApplied",
-    "Delegated",
-    "Brief",
-    "Advice",
+    "Inbox",
+    "Inspection",
+    "InvalidRequestError",
+    "Merged",
+    "MergedAll",
+    "Message",
+    "ModelCall",
+    "NotFoundError",
+    "NotRunningError",
     "Obligation",
-    "ApprovalAsk",
-    "spawn",
-    "delegate",
-    "brief",
-    "inspect",
-    "events",
-    "send",
-    "steer",
-    "integrate",
-    "check",
-    "cancel",
-    "discard",
-    "children",
-    "graph",
-    "apply_graph",
+    "QuotaExceededError",
+    "Reported",
+    "RunningError",
+    "ScratchArea",
+    "ScratchLock",
+    "Sent",
+    "Spawned",
+    "StaleRevisionError",
+    "Status",
+    "StatusReport",
+    "Steer",
+    "SteerRefusedError",
+    "UnsupportedError",
+    "Waited",
     "advise",
-    "wait",
-    "wait_any",
-    "wait_all",
-    "publish",
-    "list_artifacts",
-    "get_artifact",
-    "share_artifact",
-    "create_scratch",
-    "list_scratch",
-    "share_scratch",
-    "lock_scratch",
-    "unlock_scratch",
-    "ask",
-    "handoff",
-    "report",
-    "escalate",
-    "report_status",
     "answer",
-    "inbox",
-    "message",
-    "approve_plan",
-    "reject_plan",
-    "obligations",
     "answer_approval",
+    "apply_graph",
+    "approve_plan",
+    "ask",
+    "brief",
+    "cancel",
+    "check",
+    "children",
+    "create_scratch",
+    "delegate",
+    "discard",
+    "escalate",
+    "events",
+    "get_artifact",
+    "graph",
+    "handoff",
+    "inbox",
+    "inspect",
+    "integrate",
+    "list_artifacts",
+    "list_scratch",
+    "lock_scratch",
+    "message",
+    "obligations",
+    "publish",
+    "reject_plan",
+    "report",
+    "report_status",
+    "send",
+    "share_artifact",
+    "share_scratch",
+    "spawn",
+    "steer",
+    "unlock_scratch",
+    "wait",
+    "wait_all",
+    "wait_any",
 ]
 
 
@@ -123,7 +125,7 @@ __all__ = [
 # runs the same inside a harness and over HTTP; each carries `kind` and
 # `code` (the same value), `message` and `detail`. Branchyard installs both
 # modules for a delegating turn.
-from branchyard_client import (  # noqa: E402
+from branchyard_client import (
     BranchyardError,
     CheckFailedError,
     CheckNotStartedError,
@@ -131,12 +133,19 @@ from branchyard_client import (  # noqa: E402
     ConflictError,
     DeniedError,
     InvalidRequestError,
+    ModelCall,
     NotFoundError,
     NotRunningError,
+    QuotaExceededError,
     RunningError,
     StaleRevisionError,
     SteerRefusedError,
     UnsupportedError,
+    _extract_aiplex_error_code,
+    _extract_aiplex_request_id,
+    _extract_model_call,
+    _extract_retry_after,
+    _nonempty_str,
     error_for_code,
 )
 
@@ -151,6 +160,21 @@ class Status(dict):
     """
 
     _FIELDS = ("state", "reason", "limit", "target", "commit")
+
+    @property
+    def aiplex_error_code(self) -> Optional[str]:
+        """The AIPlex refusal code recorded on the status, else None."""
+        return _extract_aiplex_error_code(None, self)
+
+    @property
+    def aiplex_request_id(self) -> Optional[str]:
+        """The AIPlex request id recorded on the status, else None."""
+        return _extract_aiplex_request_id(self)
+
+    @property
+    def retry_after(self) -> Optional[float]:
+        """The `Retry-After` delay in seconds recorded on the status, else None."""
+        return _extract_retry_after(self)
 
     def __getattr__(self, name: str) -> Any:
         try:
@@ -183,25 +207,25 @@ class Spawned:
     base: str
     depth: int
     status: Status
-    budget: Dict[str, Any]
+    budget: dict[str, Any]
     # The rig seat the child fills; None when it was spawned without one.
     seat: Optional[str] = None
     # The siblings it waits for; it is {"state": "waiting"} until they settle.
-    depends_on: Optional[List[str]] = None
+    depends_on: Optional[list[str]] = None
     # The check its merge must pass when it is integrated, and whether it
     # is its parent's: siblings sharing a whole-suite check are integrated
     # together, integrate(a, b).
-    check: Optional[List[str]] = None
+    check: Optional[list[str]] = None
     check_inherited: Optional[bool] = None
     # The model its harness runs; None for the harness's default.
     model: Optional[str] = None
     # The paths it owns, as normalized; None when it was given none.
-    owns: Optional[List[str]] = None
+    owns: Optional[list[str]] = None
     # It was left to the engine to land; None when it was not.
     land: Optional[bool] = None
     # Its reviewer before it lands: {"harness", "model", "rubric",
     # "budget_usd"}; None when it has none.
-    review: Optional[Dict[str, Any]] = None
+    review: Optional[dict[str, Any]] = None
     # What it waits for when no prerequisite holds it: a free slot on its
     # harness ([usage] max_running).
     waiting_for: Optional[str] = None
@@ -214,35 +238,35 @@ class Inspection:
     harness: str
     profile: str
     parent: Optional[str]
-    children: List[str]
+    children: list[str]
     depth: int
     turns: int
-    candidate: Optional[Dict[str, Any]]
+    candidate: Optional[dict[str, Any]]
     cost_usd: Optional[float]
     subtree_cost_usd: float
     max_usd: Optional[float]
     remaining_usd: Optional[float]
-    envelope: Optional[Dict[str, Any]]
+    envelope: Optional[dict[str, Any]]
     last_message: str
     # In a rig: the seat the branch fills and the seats it may spawn.
     seat: Optional[str] = None
-    seats: Optional[List[str]] = None
+    seats: Optional[list[str]] = None
     # Its own graph's revision (None while 0), what it waits for, and the
     # scratch areas it is bound to; see docs/graph.md.
     graph_revision: Optional[int] = None
-    depends_on: Optional[List[Dict[str, Any]]] = None
-    bindings: Optional[List[Dict[str, Any]]] = None
+    depends_on: Optional[list[dict[str, Any]]] = None
+    bindings: Optional[list[dict[str, Any]]] = None
     # The paths its parent gave it to own, and the scopes of its ancestors
     # that bound it too, nearest first: a path is in its scope only when all
     # of them cover it. None when there are none.
-    owns: Optional[List[str]] = None
-    owns_within: Optional[List[List[str]]] = None
+    owns: Optional[list[str]] = None
+    owns_within: Optional[list[list[str]]] = None
     # Its parent left it to the engine to land, and what became of that:
     # {"fixes": turns sent to fix its work, "note": where it landed or why
     # not, "left": True once its parent decides}. None when not.
     land: Optional[bool] = None
-    landing: Optional[Dict[str, Any]] = None
-    review: Optional[Dict[str, Any]] = None
+    landing: Optional[dict[str, Any]] = None
+    review: Optional[dict[str, Any]] = None
     stalled: Optional[bool] = None
     # What its live children (running, waiting, blocked, awaiting plan
     # approval) hold of its budget, how many they are, and what its settled
@@ -261,26 +285,26 @@ class Inspection:
     # What its children may run, as harness= names it: the envelope's list,
     # or its own profile when that list is empty ("its own only"). The
     # envelope's "harnesses" here is the same list.
-    allowed_harnesses: Optional[List[str]] = None
+    allowed_harnesses: Optional[list[str]] = None
     # Its connector grant, as stored: the entries its turns' tokens carry
     # ({"connector", "operations", "mode", "confirm"?, "account"?}), and the
     # most a child of its can be given; see docs/connectors.md.
-    grants: Optional[List[Dict[str, Any]]] = None
+    grants: Optional[list[dict[str, Any]]] = None
     # The check its merge must pass, whether it is its parent's, and the
     # siblings sharing it, which are integrated together with it.
-    check: Optional[List[str]] = None
+    check: Optional[list[str]] = None
     check_inherited: Optional[bool] = None
-    check_shared_with: Optional[List[str]] = None
+    check_shared_with: Optional[list[str]] = None
     # The model its harness runs; None for the harness's default.
     model: Optional[str] = None
     # Its own latest account of what it is doing, from `report_status`:
     # {"state", "summary", "link"?, "at_ms"}. A claim beside `status`, which
     # comes from the protocol; None until the branch reports one. See
     # docs/delegation.md "Self-reported status".
-    reported: Optional[Dict[str, Any]] = None
+    reported: Optional[dict[str, Any]] = None
     # What its parent asked of the answer it reports, as the spawn gave it:
     # {"schema": {...}, "required": bool}; None when none was asked.
-    result_contract: Optional[Dict[str, Any]] = None
+    result_contract: Optional[dict[str, Any]] = None
     # The latest result it reported with `report(text, result=...)`: a JSON
     # value that matched `result_contract` when it has one; None until it
     # reports one. See docs/delegation.md "Result contract".
@@ -290,7 +314,8 @@ class Inspection:
     # what held its harness's writes on its last turn.
     provider: str = "local"
     isolated: bool = False
-    guard: Optional[Dict[str, Any]] = None
+    guard: Optional[dict[str, Any]] = None
+    models: Optional[dict[str, Any]] = None
 
     @property
     def state(self) -> Optional[str]:
@@ -318,13 +343,55 @@ class Inspection:
             "awaiting_plan_approval",
         )
 
+    @property
+    def aiplex_error_code(self) -> Optional[str]:
+        """The AIPlex refusal code recorded on the branch, its status, or its models summary, else None."""
+        raw = getattr(self, "_raw", None)
+        return _extract_aiplex_error_code(
+            None,
+            raw if isinstance(raw, dict) else None,
+            dict(self.status) if isinstance(self.status, dict) else None,
+            self.models,
+        )
+
+    @property
+    def aiplex_request_id(self) -> Optional[str]:
+        """The AIPlex request id recorded on the branch, its status, or its models summary, else None."""
+        raw = getattr(self, "_raw", None)
+        return _extract_aiplex_request_id(
+            raw if isinstance(raw, dict) else None,
+            dict(self.status) if isinstance(self.status, dict) else None,
+            self.models,
+        )
+
+    @property
+    def retry_after(self) -> Optional[float]:
+        """The `Retry-After` delay in seconds recorded on the branch, its status, or its models summary, else None."""
+        raw = getattr(self, "_raw", None)
+        return _extract_retry_after(
+            raw if isinstance(raw, dict) else None,
+            dict(self.status) if isinstance(self.status, dict) else None,
+            self.models,
+        )
+
 
 @dataclasses.dataclass
 class EventPage:
     branch: str
-    events: List[Dict[str, Any]]
+    events: list[dict[str, Any]]
     next_cursor: int
     total: int
+
+    @property
+    def model_calls(self) -> list[ModelCall]:
+        """The `ModelCall` entries recorded in this event page, in order."""
+        out: list[ModelCall] = []
+        for item in self.events:
+            if isinstance(item, dict):
+                call = _extract_model_call(item)
+                if call is not None:
+                    out.append(call)
+        return out
 
 
 @dataclasses.dataclass
@@ -365,11 +432,11 @@ class MergedAll:
     previous: str
     commit: str
     # Merges stack: each one's `previous` is the merge before it.
-    branches: List[Merged]
+    branches: list[Merged]
     # The distinct checks that ran once on the result, as argv lists.
-    checks: Optional[List[List[str]]] = None
+    checks: Optional[list[list[str]]] = None
     # The same, as dicts {check, branches, outcome}: whose check each is.
-    check_results: Optional[List[Dict[str, Any]]] = None
+    check_results: Optional[list[dict[str, Any]]] = None
 
 
 @dataclasses.dataclass
@@ -377,7 +444,7 @@ class CheckReport:
     branch: str
     # The check as an argv list (its own, or inherited from
     # `inherited_from`); None when it has none, and nothing ran.
-    check: Optional[List[str]]
+    check: Optional[list[str]]
     # Its current work as a commit, committed nowhere.
     work: str
     # "passed", "failed", "timed_out", "not_started", or "not_run" when
@@ -388,11 +455,11 @@ class CheckReport:
     target: Optional[str] = None
     # The commit the check ran on.
     checked: Optional[str] = None
-    conflicts: Optional[List[str]] = None
+    conflicts: Optional[list[str]] = None
     output_tail: str = ""
     # Paths the work changes outside the paths the branch owns: integrating
     # it would be refused for them, whatever its check says.
-    outside_scope: Optional[List[str]] = None
+    outside_scope: Optional[list[str]] = None
 
     @property
     def passed(self) -> bool:
@@ -406,14 +473,14 @@ class CheckReport:
 
 @dataclasses.dataclass
 class Waited:
-    settled: List[Inspection]
-    pending: List[str]
+    settled: list[Inspection]
+    pending: list[str]
     timed_out: Optional[bool] = None
 
 
 @dataclasses.dataclass
 class Cancelled:
-    cancelled: List[str]
+    cancelled: list[str]
     # The branch had already stopped, so nothing changed; `note` says what
     # it is and what to do instead. A cancel is never refused for that.
     already: Optional[bool] = None
@@ -423,7 +490,7 @@ class Cancelled:
 @dataclasses.dataclass
 class Children:
     branch: str
-    descendants: List[Dict[str, Any]]
+    descendants: list[dict[str, Any]]
 
 
 @dataclasses.dataclass
@@ -436,16 +503,16 @@ class Advice:
     # "inventory", or "envelope" for the harnesses you may run.
     entry: str
     # Each {candidate: {harness, model?, effort?}, available, reason?, stats?, expected}.
-    candidates: List[Dict[str, Any]]
+    candidates: list[dict[str, Any]]
     seed: int
-    matched: Optional[List[str]] = None
+    matched: Optional[list[str]] = None
     # The router's pick among the available candidates, {candidate, reason, ...}.
-    pick: Optional[Dict[str, Any]] = None
-    own: Optional[Dict[str, Any]] = None
+    pick: Optional[dict[str, Any]] = None
+    own: Optional[dict[str, Any]] = None
     remaining_usd: Optional[float] = None
     tree_remaining_usd: Optional[float] = None
-    risk_words: Optional[List[str]] = None
-    notes: Optional[List[str]] = None
+    risk_words: Optional[list[str]] = None
+    notes: Optional[list[str]] = None
 
 
 @dataclasses.dataclass
@@ -454,16 +521,16 @@ class Graph:
 
     branch: str
     revision: int
-    children: List[Dict[str, Any]]
-    dependencies: List[Dict[str, Any]]
+    children: list[dict[str, Any]]
+    dependencies: list[dict[str, Any]]
 
 
 @dataclasses.dataclass
 class GraphApplied:
     branch: str
     revision: int
-    spawned: List[Spawned]
-    dependencies: List[Dict[str, Any]]
+    spawned: list[Spawned]
+    dependencies: list[dict[str, Any]]
 
 
 @dataclasses.dataclass
@@ -472,14 +539,14 @@ class Delegated:
 
     branch: str
     revision: int
-    spawned: List[Spawned]
-    dependencies: List[Dict[str, Any]]
+    spawned: list[Spawned]
+    dependencies: list[dict[str, Any]]
     # How many entries your shared brief has now.
     brief_entries: int
     # What to do now: usually, end your turn; you are woken when they settle.
     next: str
     # Children already running that were sent the plan's brief.
-    steered: Optional[List[str]] = None
+    steered: Optional[list[str]] = None
 
 
 @dataclasses.dataclass
@@ -487,9 +554,9 @@ class Brief:
     """Your shared brief: what every child you delegate to is given each turn."""
 
     branch: str
-    entries: List[str]
+    entries: list[str]
     # Children whose running turn was sent the entry just added.
-    steered: Optional[List[str]] = None
+    steered: Optional[list[str]] = None
 
 
 @dataclasses.dataclass
@@ -504,7 +571,7 @@ class ArtifactRef:
     publisher_branch: str
     turn: int
     created_at: int
-    labels: Dict[str, str]
+    labels: dict[str, str]
 
 
 @dataclasses.dataclass
@@ -531,15 +598,15 @@ class Message:
     in_reply_to: Optional[int]
     at_ms: int
     delivered: bool
-    handoff: Optional[Dict[str, Any]] = None
+    handoff: Optional[dict[str, Any]] = None
     next_turn: bool = False
     # What the legacy fields do not carry (`docs/messaging.md`): the
     # registered `kind` and its `schema_version`, the `payload`, the
     # `trace` and the `deadline_ms`; None when there is nothing to carry.
-    meta: Optional[Dict[str, Any]] = None
+    meta: Optional[dict[str, Any]] = None
 
 
-def _message(value: Dict[str, Any]) -> Message:
+def _message(value: dict[str, Any]) -> Message:
     # "from" is a Python keyword; the wire field is renamed on the way in.
     return Message(
         id=value["id"],
@@ -596,10 +663,10 @@ class Asked:
 @dataclasses.dataclass
 class Inbox:
     branch: str
-    messages: List[Message]
+    messages: list[Message]
     # Ids of messages steered into your running turn: delivered, but not
     # read until your next step, so unread=True still lists them.
-    steered_this_turn: Optional[List[int]] = None
+    steered_this_turn: Optional[list[int]] = None
 
 
 @dataclasses.dataclass
@@ -609,7 +676,7 @@ class Obligation:
     kind: str
     branch: str
     about: str
-    next: List[str]
+    next: list[str]
     id: Optional[str] = None
     since_ms: Optional[int] = None
     due_ms: Optional[int] = None
@@ -623,13 +690,13 @@ class ApprovalAsk:
     branch: str
     turn: int
     subject: str
-    about: Dict[str, Any]
+    about: dict[str, Any]
     created_ms: int
     effect: Optional[str] = None
-    resolved: Optional[Dict[str, Any]] = None
+    resolved: Optional[dict[str, Any]] = None
     request: Optional[Any] = None
     deadline_ms: Optional[int] = None
-    answer: Optional[Dict[str, Any]] = None
+    answer: Optional[dict[str, Any]] = None
 
     @property
     def pending(self) -> bool:
@@ -647,7 +714,7 @@ def _by() -> str:
 _answer = threading.local()
 
 
-def _run(args: List[str], result_on_failure: bool = False, stdin: Optional[str] = None) -> Any:
+def _run(args: list[str], result_on_failure: bool = False, stdin: Optional[str] = None) -> Any:
     # `stdin`, when given, is what `by` reads on its standard input, such as
     # a prompt too long for a command line (`--prompt-file -`).
     try:
@@ -669,21 +736,31 @@ def _run(args: List[str], result_on_failure: bool = False, stdin: Optional[str] 
         _answer.value = value
         return value
     if done.returncode != 0 or value is None:
-        error = value.get("error") if isinstance(value, dict) else None
-        if isinstance(error, dict):
-            kind = str(error.get("kind", "error"))
-            detail = error.get("detail")
-            raw_next = error.get("next")
-            hints = tuple(str(h) for h in raw_next) if isinstance(raw_next, list) else ()
-            raise error_for_code(kind, str(error.get("message", "")), detail, next=hints)
+        err_obj = value.get("error") if isinstance(value, dict) else None
+        if isinstance(err_obj, dict):
+            kind = _nonempty_str(err_obj.get("kind")) or _nonempty_str(err_obj.get("code")) or "error"
+            message = _nonempty_str(err_obj.get("message")) or _nonempty_str(err_obj.get("reason")) or kind
+            detail = err_obj.get("detail")
+            detail_dict = detail if isinstance(detail, dict) else None
+            raw_next = err_obj.get("next")
+            hints = tuple(str(h) for h in raw_next if h is not None) if isinstance(raw_next, list) else ()
+            raise error_for_code(
+                kind,
+                message,
+                detail,
+                retry_after=_extract_retry_after(err_obj, detail_dict),
+                next=hints,
+                aiplex_error_code=_extract_aiplex_error_code(kind, err_obj, detail_dict),
+                aiplex_request_id=_extract_aiplex_request_id(err_obj, detail_dict),
+            )
         detail = done.stderr.strip() or f"exit status {done.returncode}"
         raise BranchyardError("error", f"by {args[0]}: {detail}")
     _answer.value = value
     return value
 
 
-def _make(cls, value: Dict[str, Any]):
-    made: Dict[str, Any] = {}
+def _make(cls, value: dict[str, Any]):
+    made: dict[str, Any] = {}
     for field in dataclasses.fields(cls):
         if field.name in value:
             made[field.name] = value[field.name]
@@ -694,7 +771,10 @@ def _make(cls, value: Dict[str, Any]):
         found = made.get(key)
         if isinstance(found, dict):
             made[key] = Status(found)
-    return cls(**made)
+    instance = cls(**made)
+    if isinstance(instance, Inspection):
+        object.__setattr__(instance, "_raw", dict(value))
+    return instance
 
 
 def spawn(
@@ -708,20 +788,20 @@ def spawn(
     check: Optional[str] = None,
     max_depth: Optional[int] = None,
     max_children: Optional[int] = None,
-    harnesses: Optional[List[str]] = None,
-    deny: Optional[List[str]] = None,
+    harnesses: Optional[list[str]] = None,
+    deny: Optional[list[str]] = None,
     seat: Optional[str] = None,
-    depends_on: Optional[List[str]] = None,
+    depends_on: Optional[list[str]] = None,
     after: Optional[str] = None,
-    bindings: Optional[Dict[str, str]] = None,
-    connectors: Optional[List[str]] = None,
+    bindings: Optional[dict[str, str]] = None,
+    connectors: Optional[list[str]] = None,
     plan: bool = False,
     model: Optional[str] = None,
-    result: Optional[Dict[str, Any]] = None,
+    result: Optional[dict[str, Any]] = None,
     why: Optional[str] = None,
-    owns: Optional[List[str]] = None,
+    owns: Optional[list[str]] = None,
     land: bool = False,
-    review: Union[str, Dict[str, Any], None] = None,
+    review: Union[str, dict[str, Any], None] = None,
 ) -> Spawned:
     """Create a child branch and start it; returns once it has started.
 
@@ -813,7 +893,7 @@ def spawn(
         "--model": model,
         "--why": why,
     }
-    flags: List[str] = []
+    flags: list[str] = []
     for flag, value in options.items():
         if value is not None:
             flags += [flag, str(value)]
@@ -879,10 +959,10 @@ def spawn(
 
 
 def delegate(
-    tasks: List[Dict[str, Any]],
+    tasks: list[dict[str, Any]],
     brief: Optional[str] = None,
     land: bool = False,
-    review: Union[str, Dict[str, Any], None] = None,
+    review: Union[str, dict[str, Any], None] = None,
 ) -> Delegated:
     """Hand your engine a plan: several children at once, with the brief they share.
 
@@ -900,7 +980,7 @@ def delegate(
     reviewer of its own first, in parallel without consuming `max_children`
     or rig seats. See docs/delegation.md "Plans and the shared brief".
     """
-    plan: Dict[str, Any] = {"tasks": tasks}
+    plan: dict[str, Any] = {"tasks": tasks}
     if brief is not None:
         plan["brief"] = brief
     if land:
@@ -914,7 +994,7 @@ def delegate(
     return made
 
 
-def _review(review: Union[str, Dict[str, Any], None]) -> Optional[Dict[str, Any]]:
+def _review(review: Union[str, dict[str, Any], None]) -> Optional[dict[str, Any]]:
     """A reviewer as `spawn` and `delegate` take it, as the tools take it."""
     if review is None:
         return None
@@ -923,9 +1003,7 @@ def _review(review: Union[str, Dict[str, Any], None]) -> Optional[Dict[str, Any]
     keys = {"harness", "model", "rubric", "budget_usd"}
     if isinstance(review, dict) and "harness" in review and set(review) <= keys:
         return dict(review)
-    raise ValueError(
-        'review must be a harness ID or {"harness": ..., "model": ..., "rubric": ..., "budget_usd": ...}'
-    )
+    raise ValueError('review must be a harness ID or {"harness": ..., "model": ..., "rubric": ..., "budget_usd": ...}')
 
 
 def brief(text: Optional[str] = None) -> Brief:
@@ -945,7 +1023,7 @@ def graph(branch: Optional[str] = None) -> Graph:
     return _make(Graph, _run(["graph", "show"] + ([branch] if branch else [])))
 
 
-def apply_graph(edits: List[Dict[str, Any]], expected_revision: int) -> GraphApplied:
+def apply_graph(edits: list[dict[str, Any]], expected_revision: int) -> GraphApplied:
     """Apply a graph proposal to your children, all or nothing.
 
     `edits` are dicts tagged by "kind": {"kind": "spawn", "prompt": ...,
@@ -954,8 +1032,7 @@ def apply_graph(edits: List[Dict[str, Any]], expected_revision: int) -> GraphApp
     ...}. `expected_revision` is `graph().revision`; if the graph moved on,
     nothing changes and StaleRevisionError is raised.
     """
-    value = _run(["graph", "apply", "--edits", json.dumps(edits),
-                  "--expected-revision", str(expected_revision)])
+    value = _run(["graph", "apply", "--edits", json.dumps(edits), "--expected-revision", str(expected_revision)])
     applied = _make(GraphApplied, value)
     applied.spawned = [_make(Spawned, s) for s in value.get("spawned", [])]
     return applied
@@ -984,8 +1061,7 @@ def advise(prompt: str, kind: Optional[str] = None) -> Advice:
     return _make(Advice, _run(args))
 
 
-def events(branch: Optional[str] = None, cursor: Optional[int] = None,
-           limit: Optional[int] = None) -> EventPage:
+def events(branch: Optional[str] = None, cursor: Optional[int] = None, limit: Optional[int] = None) -> EventPage:
     """Recorded events; pass `next_cursor` back as `cursor` to continue."""
     args = ["events"] + ([branch] if branch else [])
     if cursor is not None:
@@ -1116,9 +1192,9 @@ def ask(text: str, wait: Optional[float] = None, key: Optional[str] = None) -> A
 def handoff(
     source: str,
     to: str,
-    artifacts: Optional[List[str]] = None,
+    artifacts: Optional[list[str]] = None,
     note: str = "",
-    expected: Optional[Dict[str, Any]] = None,
+    expected: Optional[dict[str, Any]] = None,
 ) -> Message:
     """Relay a settled result and selected artifacts without starting or steering the recipient."""
     args = ["handoff", "--to", to]
@@ -1154,9 +1230,7 @@ def escalate(text: str) -> Message:
     return _message(_run(["escalate", "--", text]))
 
 
-def report_status(
-    state: str, summary: str, link: Optional[str] = None, ttl_seconds: Optional[int] = None
-) -> Reported:
+def report_status(state: str, summary: str, link: Optional[str] = None, ttl_seconds: Optional[int] = None) -> Reported:
     """State your own status in one line, beside the one Branchyard derives.
 
     `state` is "working", "idle", "blocked", "complete" or "failure";
@@ -1211,7 +1285,7 @@ def reject_plan(branch: str, reason: Optional[str] = None, replan: bool = False)
         args += ["--reason", reason]
     if replan:
         args.append("--replan")
-    return _make(Sent, _run(args + ["--", branch]))
+    return _make(Sent, _run([*args, "--", branch]))
 
 
 def inbox(unread: bool = False) -> Inbox:
@@ -1260,7 +1334,7 @@ def message(
     return _message(_run([*args, "--", to, text]))
 
 
-def obligations(branch: Optional[str] = None) -> List[Obligation]:
+def obligations(branch: Optional[str] = None) -> list[Obligation]:
     """What is still owed in this repository, or for `branch` and its
     descendants: pending approvals, unknown or staged effects, lost turns
     or engines, blocked or waiting children, parked parents, and undo
@@ -1280,7 +1354,7 @@ def answer_approval(id: str, allow: bool = True, reason: Optional[str] = None) -
     return _make(ApprovalAsk, _run(args))
 
 
-def _wait(branches: List[str], any_: bool, timeout: Optional[float]) -> Waited:
+def _wait(branches: list[str], any_: bool, timeout: Optional[float]) -> Waited:
     args = ["wait", *branches]
     if any_:
         args.append("--any")
@@ -1293,9 +1367,7 @@ def _wait(branches: List[str], any_: bool, timeout: Optional[float]) -> Waited:
         timed_out=value.get("timed_out"),
     )
     if waited.timed_out:
-        raise RunningError(
-            "running", f"still running after {timeout}s: {', '.join(waited.pending)}"
-        )
+        raise RunningError("running", f"still running after {timeout}s: {', '.join(waited.pending)}")
     return waited
 
 
@@ -1320,9 +1392,9 @@ def wait(branch: str, timeout: Optional[float] = None) -> Inspection:
     return _wait([branch], False, timeout).settled[0]
 
 
-def publish(path: str, name: Optional[str] = None,
-            labels: Optional[Dict[str, str]] = None,
-            media_type: Optional[str] = None) -> ArtifactRef:
+def publish(
+    path: str, name: Optional[str] = None, labels: Optional[dict[str, str]] = None, media_type: Optional[str] = None
+) -> ArtifactRef:
     """Publish the file at `path` as a new immutable artifact of your
     branch, content-addressed by its digest (the blake3 hash of its bytes,
     in hex), with `media_type` (default application/octet-stream).
@@ -1339,7 +1411,7 @@ def publish(path: str, name: Optional[str] = None,
     return _make(ArtifactRef, _run(args))
 
 
-def list_artifacts() -> List[ArtifactRef]:
+def list_artifacts() -> list[ArtifactRef]:
     """Every artifact you may read."""
     return [_make(ArtifactRef, item) for item in _run(["artifact", "list"])]
 
@@ -1361,7 +1433,7 @@ def create_scratch(name: str) -> ScratchArea:
     return _make(ScratchArea, _run(["scratch", "create", name]))
 
 
-def list_scratch() -> List[ScratchArea]:
+def list_scratch() -> list[ScratchArea]:
     """Every scratch area you may reach."""
     return [_make(ScratchArea, item) for item in _run(["scratch", "list"])]
 

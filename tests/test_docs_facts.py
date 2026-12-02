@@ -135,11 +135,11 @@ class DocsFacts(Tree):
         self.assertEqual(self.facts("--check").returncode, 0)
 
     def test_a_changed_runtime_prefix_list_reaches_the_docs(self):
-        self.edit("crates/branchyard-runtime/src/lib.rs", '"CODEX"]', '"CODEX", "GEMINI"]')
-        self.edit("crates/branchyard-runtime/src/lib.rs", "[&str; 4]", "[&str; 5]")
+        self.edit("crates/branchyard-runtime/src/lib.rs", '    "AIPLEX",\n];', '    "AIPLEX",\n    "MISTRAL",\n];')
+        self.edit("crates/branchyard-runtime/src/lib.rs", "[&str; 8]", "[&str; 9]")
         self.assertNotEqual(self.facts("--check").returncode, 0)
         self.assertEqual(self.facts("--write").returncode, 0)
-        self.assertIn("`GEMINI*`", (self.root / "docs" / "provisioning.md").read_text())
+        self.assertIn("`MISTRAL*`", (self.root / "docs" / "provisioning.md").read_text())
 
     def test_a_changed_stage_row_reaches_the_concepts_page(self):
         stage = "crates/branchyard/src/stage.rs"
@@ -170,10 +170,10 @@ class DocsFacts(Tree):
         self.assertIn(f"<!-- fact:derivatives.ports -->{count - 1}<!-- /fact -->", validation)
 
     def test_the_qualification_page_takes_the_prefix_list_from_the_runtime(self):
-        self.edit("crates/branchyard-runtime/src/lib.rs", '"CODEX"]', '"CODEX", "GEMINI"]')
-        self.edit("crates/branchyard-runtime/src/lib.rs", "[&str; 4]", "[&str; 5]")
+        self.edit("crates/branchyard-runtime/src/lib.rs", '    "AIPLEX",\n];', '    "AIPLEX",\n    "MISTRAL",\n];')
+        self.edit("crates/branchyard-runtime/src/lib.rs", "[&str; 8]", "[&str; 9]")
         self.assertEqual(self.facts("--write").returncode, 0)
-        self.assertIn("`GEMINI*`", (self.root / "docs" / "qualification" / "README.md").read_text())
+        self.assertIn("`MISTRAL*`", (self.root / "docs" / "qualification" / "README.md").read_text())
 
     def test_the_harness_table_follows_the_compatibility_page(self):
         status = self.root / "docs" / "status.md"

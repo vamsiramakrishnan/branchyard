@@ -39,14 +39,17 @@ use crate::auth::{Method, Spec};
 use crate::edit::{path, Edit, JsonEdit};
 use crate::permissions::{Permissions, PermissionsWritten};
 use crate::{
-    needs_private_home, pass_session, unsupported, unused, Context, McpServer, Plan, Protocol,
-    Provisioner, Refused, RemoteMcpServer, RemoteTransport,
+    needs_private_home, pass_session, unsupported, unused, Context, EnvVar, McpServer, Plan,
+    Protocol, Provisioner, Refused, RemoteMcpServer, RemoteTransport,
 };
 
 const MCP_CONFIG: &str = ".gemini/config/mcp_config.json";
 const INSTRUCTIONS: &str = ".gemini/GEMINI.md";
 /// The CLI's settings, which hold its permission rules.
 pub const SETTINGS: &str = ".gemini/antigravity-cli/settings.json";
+/// The ACP server's settings, written alongside [`SETTINGS`] when Antigravity
+/// routes through the GenAI model gateway.
+pub const ACP_SETTINGS: &str = ".gemini/antigravity-acp/settings.json";
 
 /// The project file `agy acp` reads its permission rules from: over ACP the
 /// `permissions` lists in [`SETTINGS`] are not read (Antigravity CLI
@@ -274,9 +277,6 @@ impl Provisioner for Antigravity {
         if context.effort.is_some() {
             return Err(unsupported(context, "reasoning effort", why));
         }
-        if context.telemetry.is_some() {
-            return Err(unsupported(context, "telemetry", why));
-        }
         if let Some(server) = context
             .remote_mcp_servers
             .iter()
@@ -296,7 +296,43 @@ impl Provisioner for Antigravity {
         // rules below would only let the CLI skip asking.
         let acp = context.protocol == Protocol::Acp;
         let given: Vec<&str> = context.secrets.iter().map(|s| s.name.as_str()).collect();
-        if let Some(resolved) = AUTH.select(&given, context.auth.as_deref())? {
+        let on_agy_gateway = context
+            .model_gateway
+            .as_ref()
+            .filter(|gw| gw.genai || gw.business_ai_code);
+        if let Some(gw) = on_agy_gateway {
+            plan.session.skip_acp_auth = true;
+            if context.private_home {
+                let (prefix, wire_proto) = if gw.genai {
+                    ("genai", "genai")
+                } else {
+                    ("google-businessaicode", "google-businessaicode")
+                };
+                let gw_url = format!("{}/{prefix}", gw.url.trim_end_matches('/'));
+                let gateway_edits = vec![
+                    JsonEdit::Remove(path(&["modelProvider"])),
+                    JsonEdit::Set(path(&["auth", "type"]), json!("gateway")),
+                    JsonEdit::Set(
+                        path(&["gateway"]),
+                        json!({
+                            "enabled": true,
+                            "url": gw_url,
+                            "wireProtocol": wire_proto,
+                        }),
+                    ),
+                ];
+                for target in [SETTINGS, ACP_SETTINGS] {
+                    plan.edit(
+                        target,
+                        false,
+                        Edit::Json {
+                            edits: gateway_edits.clone(),
+                            comment_lines: false,
+                        },
+                    );
+                }
+            }
+        } else if let Some(resolved) = AUTH.select(&given, context.auth.as_deref())? {
             plan.auth = Some(resolved.method.to_owned());
             let key = resolved.env()?;
             // agy 1.3.3 reads the key from GEMINI_API_KEY alone (a
@@ -320,6 +356,48 @@ impl Provisioner for Antigravity {
             );
         }
         plan.unused_secrets = unused(context, &AUTH.names());
+        if let Some(telemetry) = &context.telemetry {
+            let on = telemetry.enabled;
+            let exporter = if on { "otlp" } else { "none" };
+            for (name, value) in [
+                ("OTEL_SDK_DISABLED", if on { "false" } else { "true" }),
+                ("OTEL_LOG_USER_PROMPTS", "0"),
+                ("OTEL_METRICS_EXPORTER", exporter),
+                ("OTEL_LOGS_EXPORTER", exporter),
+                ("OTEL_TRACES_EXPORTER", exporter),
+            ] {
+                plan.set_env(EnvVar::plain(name, value));
+            }
+            if on {
+                let endpoint = telemetry.endpoint();
+                let proto = telemetry.resolved_protocol();
+                plan.set_env(EnvVar::plain("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint));
+                plan.set_env(EnvVar::plain("OTEL_EXPORTER_OTLP_PROTOCOL", proto));
+                if proto != "grpc" {
+                    plan.set_env(EnvVar::plain(
+                        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+                        telemetry.signal_endpoint("metrics"),
+                    ));
+                    plan.set_env(EnvVar::plain(
+                        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+                        telemetry.signal_endpoint("logs"),
+                    ));
+                    plan.set_env(EnvVar::plain(
+                        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+                        telemetry.signal_endpoint("traces"),
+                    ));
+                }
+            } else {
+                for name in [
+                    "OTEL_EXPORTER_OTLP_ENDPOINT",
+                    "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+                    "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+                    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+                ] {
+                    plan.set_env(EnvVar::plain(name, ""));
+                }
+            }
+        }
 
         if acp {
             pass_session(context, &mut plan);

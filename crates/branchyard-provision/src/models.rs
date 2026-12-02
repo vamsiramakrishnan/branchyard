@@ -21,7 +21,7 @@ use crate::connectors::{glob_covers, glob_match};
 /// `ANTHROPIC_BASE_URL`, each API it serves, with the turn's token as
 /// `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`; this is for a harness that
 /// reads neither and takes its endpoint from a file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ModelGateway {
     /// The gateway's URL as the harness reaches it, without a trailing
     /// slash.
@@ -30,6 +30,11 @@ pub struct ModelGateway {
     pub anthropic: bool,
     /// Whether it serves OpenAI's APIs, at `{url}/openai/v1`.
     pub openai: bool,
+    /// Whether it serves Google's Generative Language API, at `{url}/genai`.
+    pub genai: bool,
+    /// Whether it serves Google's Business AI Code API, at
+    /// `{url}/google-businessaicode`.
+    pub business_ai_code: bool,
 }
 
 /// What a branch may call through the model gateway.

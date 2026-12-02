@@ -227,3 +227,279 @@ pub fn human_duration(d: Duration) -> String {
         s => format!("{s}s"),
     }
 }
+
+/// A calendar-aligned reset window (`hour`, `day`, `week` or `month`) in an
+/// IANA time zone (`UTC` when `timezone` is `None`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CalendarWindow<'a> {
+    /// `"hour"`, `"day"`, `"week"` or `"month"`.
+    pub unit: &'a str,
+    /// Hour of the day (`0..=23`) at which a `day`, `week` or `month` window
+    /// resets (`0` by default).
+    pub reset_hour: u8,
+    /// Weekday name (`"monday"`..`"sunday"` or `"mon"`..`"sun"`) for `"week"`
+    /// (`"monday"` when `None`).
+    pub weekday: Option<&'a str>,
+    /// Day of the month (`1..=28`) for `"month"` (`1` when `None`).
+    pub day_of_month: Option<u8>,
+    /// IANA time zone name such as `"UTC"` or `"America/Los_Angeles"`.
+    pub timezone: Option<&'a str>,
+}
+
+/// Whether `name` is `"UTC"` or a recognized IANA time zone identifier.
+pub fn valid_timezone(name: &str) -> bool {
+    resolve_timezone(name).is_ok()
+}
+
+/// Whether `name` is a recognized weekday name (`monday`..`sunday` or
+/// `mon`..`sun`, ASCII case-insensitive).
+pub fn valid_weekday(name: &str) -> bool {
+    parse_weekday(name).is_ok()
+}
+
+fn resolve_timezone(name: &str) -> Result<jiff::tz::TimeZone, TimeError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(TimeError::new("time zone must not be empty"));
+    }
+    if trimmed.eq_ignore_ascii_case("UTC") {
+        return Ok(jiff::tz::TimeZone::UTC);
+    }
+    jiff::tz::TimeZone::get(trimmed)
+        .map_err(|_| TimeError::new(format!("{trimmed:?} is not a known IANA time zone")))
+}
+
+fn parse_weekday(name: &str) -> Result<jiff::civil::Weekday, TimeError> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "monday" | "mon" => Ok(jiff::civil::Weekday::Monday),
+        "tuesday" | "tue" => Ok(jiff::civil::Weekday::Tuesday),
+        "wednesday" | "wed" => Ok(jiff::civil::Weekday::Wednesday),
+        "thursday" | "thu" => Ok(jiff::civil::Weekday::Thursday),
+        "friday" | "fri" => Ok(jiff::civil::Weekday::Friday),
+        "saturday" | "sat" => Ok(jiff::civil::Weekday::Saturday),
+        "sunday" | "sun" => Ok(jiff::civil::Weekday::Sunday),
+        _ => Err(TimeError::new(format!(
+            "{name:?} is not a weekday (expected monday..sunday or mon..sun)"
+        ))),
+    }
+}
+
+/// Milliseconds since the Unix epoch at the start of the most recent calendar
+/// reset boundary at or before `now_ms` for `window`.
+pub fn calendar_window_start_ms(
+    now_ms: u64,
+    window: &CalendarWindow<'_>,
+) -> Result<u64, TimeError> {
+    if window.reset_hour > 23 {
+        return Err(TimeError::new(format!(
+            "reset_hour {} is out of range (expected 0..=23)",
+            window.reset_hour
+        )));
+    }
+    let tz = resolve_timezone(window.timezone.unwrap_or("UTC"))?;
+    let max_ts_ms = jiff::Timestamp::MAX.as_millisecond();
+    let clamped_ms = i64::try_from(now_ms).unwrap_or(i64::MAX).min(max_ts_ms);
+    let ts =
+        jiff::Timestamp::from_millisecond(clamped_ms).map_err(|e| TimeError::new(e.to_string()))?;
+    let zoned = ts.to_zoned(tz.clone());
+    let local_dt = zoned.datetime();
+    let reset_hour = i8::try_from(window.reset_hour).unwrap_or(0);
+
+    let start_ms = match window.unit.trim() {
+        "hour" => {
+            let hour_dt = local_dt.date().at(local_dt.hour(), 0, 0, 0);
+            let amb = tz.to_ambiguous_zoned(hour_dt);
+            let later_ms = amb
+                .clone()
+                .later()
+                .map_err(|e| TimeError::new(e.to_string()))?
+                .timestamp()
+                .as_millisecond();
+            let earlier_ms = amb
+                .earlier()
+                .map_err(|e| TimeError::new(e.to_string()))?
+                .timestamp()
+                .as_millisecond();
+            if later_ms <= clamped_ms {
+                later_ms
+            } else if earlier_ms <= clamped_ms {
+                earlier_ms
+            } else {
+                let elapsed_ms = i64::from(zoned.minute()) * 60_000
+                    + i64::from(zoned.second()) * 1_000
+                    + i64::from(zoned.millisecond());
+                clamped_ms.saturating_sub(elapsed_ms)
+            }
+        }
+        "day" => {
+            let mut best: Option<i64> = None;
+            for delta_days in [-2i64, -1, 0, 1] {
+                let Ok(d) = local_dt.date().checked_add(jiff::ToSpan::days(delta_days)) else {
+                    continue;
+                };
+                let candidate_ms = tz
+                    .to_zoned(d.at(reset_hour, 0, 0, 0))
+                    .map_err(|e| TimeError::new(e.to_string()))?
+                    .timestamp()
+                    .as_millisecond();
+                if candidate_ms <= clamped_ms {
+                    best = Some(best.map_or(candidate_ms, |b| b.max(candidate_ms)));
+                }
+            }
+            best.unwrap_or(0)
+        }
+        "week" => {
+            let target = parse_weekday(window.weekday.unwrap_or("monday"))?;
+            let days_back = (i32::from(local_dt.weekday().to_monday_zero_offset())
+                - i32::from(target.to_monday_zero_offset()))
+            .rem_euclid(7);
+            let Ok(anchor_date) = local_dt.date().checked_sub(jiff::ToSpan::days(days_back)) else {
+                return Ok(0);
+            };
+            let mut best: Option<i64> = None;
+            for delta_weeks in [-2i64, -1, 0, 1] {
+                let Ok(d) = anchor_date.checked_add(jiff::ToSpan::days(delta_weeks * 7)) else {
+                    continue;
+                };
+                let candidate_ms = tz
+                    .to_zoned(d.at(reset_hour, 0, 0, 0))
+                    .map_err(|e| TimeError::new(e.to_string()))?
+                    .timestamp()
+                    .as_millisecond();
+                if candidate_ms <= clamped_ms {
+                    best = Some(best.map_or(candidate_ms, |b| b.max(candidate_ms)));
+                }
+            }
+            best.unwrap_or(0)
+        }
+        "month" => {
+            let dom = window.day_of_month.unwrap_or(1);
+            if !(1..=28).contains(&dom) {
+                return Err(TimeError::new(format!(
+                    "day_of_month {dom} is out of range (expected 1..=28)"
+                )));
+            }
+            let dom_i8 = i8::try_from(dom).unwrap_or(1);
+            let base_months = i32::from(local_dt.year()) * 12 + i32::from(local_dt.month() - 1);
+            let mut best: Option<i64> = None;
+            for delta_months in [-2i32, -1, 0, 1] {
+                let total = base_months + delta_months;
+                let y = total.div_euclid(12);
+                let m = total.rem_euclid(12) + 1;
+                let (Ok(year), Ok(month)) = (i16::try_from(y), i8::try_from(m)) else {
+                    continue;
+                };
+                if year < jiff::civil::Date::MIN.year() || year > jiff::civil::Date::MAX.year() {
+                    continue;
+                }
+                let dt = jiff::civil::date(year, month, dom_i8).at(reset_hour, 0, 0, 0);
+                let candidate_ms = tz
+                    .to_zoned(dt)
+                    .map_err(|e| TimeError::new(e.to_string()))?
+                    .timestamp()
+                    .as_millisecond();
+                if candidate_ms <= clamped_ms {
+                    best = Some(best.map_or(candidate_ms, |b| b.max(candidate_ms)));
+                }
+            }
+            best.unwrap_or(0)
+        }
+        other => {
+            return Err(TimeError::new(format!(
+                "{other:?} is not a calendar window unit (expected hour, day, week or month)"
+            )))
+        }
+    };
+
+    if start_ms <= 0 {
+        Ok(0)
+    } else {
+        Ok(u64::try_from(start_ms).unwrap_or(0))
+    }
+}
+
+#[cfg(test)]
+mod calendar_tests {
+    use super::*;
+
+    #[test]
+    fn calendar_windows_align_across_utc_and_iana_timezones() -> Result<(), TimeError> {
+        // Wednesday 2026-10-07T03:30:00Z = Tuesday 2026-10-06T20:30:00 PDT (-07:00).
+        let now = parse_rfc3339("2026-10-07T03:30:00Z")?;
+
+        let hour_start = calendar_window_start_ms(
+            now,
+            &CalendarWindow {
+                unit: "hour",
+                reset_hour: 0,
+                weekday: None,
+                day_of_month: None,
+                timezone: Some("UTC"),
+            },
+        )?;
+        assert_eq!(
+            rfc3339_secs(hour_start),
+            "2026-09-30T00:00:00Z".replace("09-30T00", "10-07T03")
+        );
+
+        // Daily at 06:00 UTC: at 03:30 UTC, the active window started yesterday at 06:00 UTC.
+        let day_utc = calendar_window_start_ms(
+            now,
+            &CalendarWindow {
+                unit: "day",
+                reset_hour: 6,
+                weekday: None,
+                day_of_month: None,
+                timezone: None,
+            },
+        )?;
+        assert_eq!(rfc3339_secs(day_utc), "2026-10-06T06:00:00Z");
+
+        // Daily at 09:00 America/Los_Angeles (16:00Z in PDT): at Tuesday 20:30 PDT,
+        // the active window started Tuesday 09:00 PDT = 2026-10-06T16:00:00Z.
+        let day_la = calendar_window_start_ms(
+            now,
+            &CalendarWindow {
+                unit: "day",
+                reset_hour: 9,
+                weekday: None,
+                day_of_month: None,
+                timezone: Some("America/Los_Angeles"),
+            },
+        )?;
+        assert_eq!(rfc3339_secs(day_la), "2026-10-06T16:00:00Z");
+
+        // Weekly on Wednesday at 04:00 UTC: at Wednesday 03:30 UTC, steps back 7 days.
+        let week_before_reset = calendar_window_start_ms(
+            now,
+            &CalendarWindow {
+                unit: "week",
+                reset_hour: 4,
+                weekday: Some("wednesday"),
+                day_of_month: None,
+                timezone: Some("UTC"),
+            },
+        )?;
+        assert_eq!(rfc3339_secs(week_before_reset), "2026-09-30T04:00:00Z");
+
+        // Monthly on the 10th at 00:00 UTC: on Oct 7, steps back to Sep 10.
+        let month_before = calendar_window_start_ms(
+            now,
+            &CalendarWindow {
+                unit: "month",
+                reset_hour: 0,
+                weekday: None,
+                day_of_month: Some(10),
+                timezone: Some("UTC"),
+            },
+        )?;
+        assert_eq!(rfc3339_secs(month_before), "2026-09-10T00:00:00Z");
+
+        assert!(valid_timezone("UTC"));
+        assert!(valid_timezone("America/Los_Angeles"));
+        assert!(!valid_timezone("Mars/Olympus"));
+        assert!(valid_weekday("mon"));
+        assert!(!valid_weekday("funday"));
+        Ok(())
+    }
+}

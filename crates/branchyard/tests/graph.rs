@@ -991,11 +991,19 @@ fn a_child_whose_engine_died_after_it_wrote_its_work_recovers_ready() {
     );
     wait::until("the prerequisite to write its work", || {
         let yard = Yard::open(&f.root).unwrap();
-        yard.branch("lexer")
-            .is_ok_and(|b| b.info().worktree.join("orphan.log").is_file())
-            && yard
-                .branch("parser")
-                .is_ok_and(|b| b.info().status == BranchStatus::Waiting)
+        yard.branch("lexer").is_ok_and(|b| {
+            b.info().worktree.join("orphan.log").is_file()
+                && b.events().is_ok_and(|evs| {
+                    evs.iter().any(|e| {
+                        matches!(
+                            e.activity,
+                            branchyard::Activity::Harness(branchyard::Event::SessionStarted { .. })
+                        )
+                    })
+                })
+        }) && yard
+            .branch("parser")
+            .is_ok_and(|b| b.info().status == BranchStatus::Waiting)
     });
     child.0.kill().unwrap();
     child.0.wait().unwrap();

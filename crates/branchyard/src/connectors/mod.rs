@@ -232,6 +232,9 @@ impl Gateway {
             by_network: None,
             by_delegation: None,
             by_manifest: None,
+            by_dag: None,
+            by_actor: None,
+            act: None,
         })
     }
 
@@ -260,6 +263,9 @@ impl Gateway {
             by_network: None,
             by_delegation: None,
             by_manifest: None,
+            by_dag: None,
+            by_actor: None,
+            act: None,
         };
         self.token_signer()?.sign(&claims)
     }
@@ -836,6 +842,9 @@ pub(crate) fn turn_claims(token: TurnToken<'_>) -> Result<Claims, String> {
         by_network: scopes.network.clone(),
         by_delegation: scopes.delegation.clone(),
         by_manifest: manifest.map(str::to_owned),
+        by_dag: None,
+        by_actor: None,
+        act: None,
     })
 }
 

@@ -642,6 +642,9 @@ pub fn remote_harness_readiness(
             match configure::key_source(root, &config.secrets, secret) {
                 KeySource::Env(var) => machine.var_set(&var),
                 KeySource::File(path) => machine.file_present(&path),
+                KeySource::Command(argv) => argv
+                    .first()
+                    .is_some_and(|prog| crate::harness::find_on_path(prog).is_some() || Path::new(prog).is_file()),
             }
         }).map(|secret| branchyard_provision::Secret::new(secret, READINESS_PLACEHOLDER)).collect();
         match branchyard_provision::plan(&context) {
@@ -776,6 +779,21 @@ fn secret_steps(root: &Path, config: &ProjectConfig, machine: &dyn Machine) -> V
                         None,
                     ),
                 },
+                KeySource::Command(argv) => {
+                    let prog = argv.first().map_or("", String::as_str);
+                    let present = !prog.is_empty()
+                        && (crate::harness::find_on_path(prog).is_some()
+                            || Path::new(prog).is_file());
+                    match present {
+                        true => Step::ready(name, format!("key_command `{prog}` is available")),
+                        false => Step::needs_person(
+                            name,
+                            format!("key_command `{prog}` is not installed"),
+                            format!("install `{prog}` on PATH or specify its absolute path"),
+                            None,
+                        ),
+                    }
+                }
             }
         })
         .collect()

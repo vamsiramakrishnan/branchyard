@@ -37,6 +37,7 @@ pub mod target;
 
 use std::fmt;
 
+pub use branchyard_controls::catalog;
 pub use target::{TargetKind, ToolTarget};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

@@ -3676,7 +3676,7 @@ impl Local {
                 // Resolved when it starts, from its parent as it is then
                 // (`crate::graph`).
                 seed: None,
-                actor: caller.actor.clone(),
+                actor: self.options.actor.clone().or_else(|| caller.actor.clone()),
                 task: None,
             },
         )?;

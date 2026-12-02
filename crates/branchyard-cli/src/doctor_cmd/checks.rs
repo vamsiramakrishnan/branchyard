@@ -957,6 +957,21 @@ pub(super) fn harnesses_google_cloud(ctx: &Context) -> Vec<Check> {
     .collect()
 }
 
+fn command_executable_exists(argv: &[String], vars: &dyn Fn(&str) -> Option<String>) -> bool {
+    let Some(program) = argv.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let path = Path::new(program);
+    if path.components().count() > 1 {
+        return path.is_file();
+    }
+    vars("PATH").is_some_and(|path_var| {
+        std::env::split_paths(&path_var)
+            .map(|dir| dir.join(program))
+            .any(|candidate| candidate.is_file())
+    })
+}
+
 /// The `[secrets]` whose variable is unset or whose file is missing, as
 /// `NAME (from $VAR)` or `NAME (from @path)`.
 fn missing_secrets(
@@ -972,6 +987,9 @@ fn missing_secrets(
             let present = match &source {
                 KeySource::Env(var) => var_set(var),
                 KeySource::File(path) => path.is_file(),
+                KeySource::Command(argv) => {
+                    command_executable_exists(argv, &|v| std::env::var(v).ok())
+                }
             };
             (!present).then(|| format!("{name} (from {source})"))
         })
@@ -1523,27 +1541,54 @@ pub(super) fn models_keys(ctx: &Context) -> Vec<Check> {
         )];
     }
     let root = ctx.root().unwrap_or(&ctx.base);
+    let commands_trusted = branchyard::configure::configuration(root)
+        .ok()
+        .flatten()
+        .is_none_or(|eff| crate::workspace_cmd::models_commands_trusted(root, &eff));
     let rows: Vec<KeyRow> = config
         .models
         .backends
         .iter()
         .map(|(name, backend)| {
-            let source = backend
-                .key
-                .as_deref()
-                .map(|key| crate::models_cmd::key_source(root, &config.secrets, key));
+            let source = match (&backend.key, &backend.key_command) {
+                (_, Some(argv)) => Some(branchyard::models::KeySource::Command(argv.clone())),
+                (Some(key), None) => {
+                    Some(crate::models_cmd::key_source(root, &config.secrets, key))
+                }
+                (None, None) => None,
+            };
+            let is_command = matches!(source, Some(branchyard::models::KeySource::Command(_)));
+            let token_proxy = (backend.auth.as_deref() == Some("token-proxy")).then(|| {
+                backend.token_proxy.as_ref().map(|tp| {
+                    let bin = tp
+                        .binary
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("aiplex");
+                    let exists = command_executable_exists(&[bin.to_owned()], &|v| (ctx.vars)(v));
+                    (bin.to_owned(), exists)
+                })
+            });
             KeyRow {
                 backend: name.clone(),
                 api: backend.api.clone(),
                 source: source.as_ref().map(ToString::to_string),
-                present: source.as_ref().map(|s| key_present(s, &|v| ctx.var_set(v))),
+                present: source
+                    .as_ref()
+                    .map(|s| key_present(s, &|v| ctx.var_set(v), &|v| (ctx.vars)(v))),
+                is_command,
+                commands_trusted,
                 signed: backend.auth.as_deref() == Some("turn-token"),
+                token_proxy,
                 plane: backend.control_plane.is_some(),
                 // What `by run`, `by models` and `by ls` say of it, when a
                 // variable children need holds the token too.
                 refused: source
                     .as_ref()
-                    .filter(|_| backend.control_plane.is_some())
+                    .filter(|_| {
+                        backend.control_plane.is_some() && (!is_command || commands_trusted)
+                    })
                     .and_then(|source| branchyard::models::unhidable_copy(name, source)),
             }
         })
@@ -1667,13 +1712,20 @@ fn audience_row(models: &branchyard_setup::config::ModelsConfig) -> Option<Check
 struct KeyRow {
     backend: String,
     api: String,
-    /// `$VAR` or `@path`; `None` when the backend names no key.
+    /// `$VAR`, `@path` or `!command`; `None` when the backend names no key.
     source: Option<String>,
-    /// Whether that source holds a key here; `None` without a source.
+    /// Whether that source holds a key (or executable) here; `None` without a source.
     present: Option<bool>,
+    /// Whether `source` is a `KeySource::Command` (`key_command` or `!...`).
+    is_command: bool,
+    /// Whether project `[models]` commands are trusted in `trusted-workspaces.json`.
+    commands_trusted: bool,
     /// Whether it is called with a token the server signs for each turn
     /// (`auth = "turn-token"`), which needs no key.
     signed: bool,
+    /// `Some(None)` for loopback `auth = "token-proxy"`; `Some(Some((bin, exists)))`
+    /// for managed `token_proxy`.
+    token_proxy: Option<Option<(String, bool)>>,
     /// Whether it is a control plane's access point (`control_plane`).
     plane: bool,
     /// Why the configuration is refused wherever the gateway is built: a
@@ -1699,10 +1751,15 @@ fn provider_variable(source: &str) -> bool {
     })
 }
 
-fn key_present(source: &branchyard::models::KeySource, var_set: &dyn Fn(&str) -> bool) -> bool {
+fn key_present(
+    source: &branchyard::models::KeySource,
+    var_set: &dyn Fn(&str) -> bool,
+    vars: &dyn Fn(&str) -> Option<String>,
+) -> bool {
     match source {
         branchyard::models::KeySource::Env(var) => var_set(var),
         branchyard::models::KeySource::File(path) => path.is_file(),
+        branchyard::models::KeySource::Command(argv) => command_executable_exists(argv, vars),
     }
 }
 
@@ -1723,6 +1780,54 @@ fn keys_row(rows: &[KeyRow]) -> Check {
                     "{} is called with a token a server signs for each turn (auth = turn-token), \
                      which a local yard cannot be: AIPlex cannot fetch a local yard's keys, so \
                      every turn on the gateway here is refused",
+                    row.backend
+                ),
+                Status::Fail,
+            ),
+            _ if matches!(row.token_proxy, Some(None)) => (
+                format!(
+                    "{} uses loopback token-proxy (auth = token-proxy)",
+                    row.backend
+                ),
+                Status::Ok,
+            ),
+            _ if matches!(row.token_proxy, Some(Some(_))) => {
+                let (bin, exists) = row
+                    .token_proxy
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .map_or(("aiplex", false), |(b, e)| (b.as_str(), *e));
+                match (exists, row.commands_trusted) {
+                    (_, false) => (
+                        format!(
+                            "{} token_proxy ({bin}) in branchyard.toml is not trusted yet",
+                            row.backend
+                        ),
+                        Status::Warn,
+                    ),
+                    (false, true) => (
+                        format!(
+                            "{} token_proxy binary {bin:?} was not found on PATH",
+                            row.backend
+                        ),
+                        Status::Fail,
+                    ),
+                    (true, true) => (
+                        format!("{} uses managed token-proxy ({bin})", row.backend),
+                        Status::Ok,
+                    ),
+                }
+            }
+            (Some(source), _) if row.is_command && !row.commands_trusted => (
+                format!(
+                    "{} key_command {source} in branchyard.toml is not trusted yet",
+                    row.backend
+                ),
+                Status::Warn,
+            ),
+            (Some(source), Some(false)) if row.is_command => (
+                format!(
+                    "{} key_command {source} executable was not found on PATH",
                     row.backend
                 ),
                 Status::Fail,
@@ -1775,6 +1880,13 @@ fn keys_row(rows: &[KeyRow]) -> Check {
     let detail = parts.join("; ");
     match status {
         Status::Ok | Status::Todo => Check::ok(NAME, detail),
+        Status::Warn if rows.iter().any(|r| !r.commands_trusted && (r.is_command || matches!(r.token_proxy, Some(Some(_))))) => {
+            Check::warn(
+                NAME,
+                detail,
+                "review branchyard.toml, then run `by workspace trust` in the repository",
+            )
+        }
         Status::Warn => Check::warn(
             NAME,
             detail,
@@ -1792,6 +1904,17 @@ fn keys_row(rows: &[KeyRow]) -> Check {
             "give the backend a key here (key = \"...\", an AIPlex token); auth = \"turn-token\" \
              belongs in a server's configuration (docs/model-gateway.md#a-token-branchyard-signs)",
         ),
+        Status::Fail
+            if rows
+                .iter()
+                .any(|r| matches!(r.token_proxy, Some(Some((_, false)))) || (r.is_command && r.present == Some(false))) =>
+        {
+            Check::fail(
+                NAME,
+                detail,
+                "install the credential helper / aiplex CLI on PATH or set a full path in [models.backends.NAME]",
+            )
+        }
         Status::Fail => Check::fail(
             NAME,
             detail,
@@ -2411,10 +2534,37 @@ mod tests {
             api: api.into(),
             source: source.map(str::to_owned),
             present,
+            is_command: false,
+            commands_trusted: true,
             signed: false,
+            token_proxy: None,
             plane: false,
             refused: None,
         };
+        let tp_loopback = keys_row(&[KeyRow {
+            token_proxy: Some(None),
+            plane: true,
+            ..row("ap-tp", "genai", None, None)
+        }]);
+        assert_eq!(tp_loopback.status, Status::Ok);
+        let tp_missing_bin = keys_row(&[KeyRow {
+            token_proxy: Some(Some(("missing-aiplex".into(), false))),
+            plane: true,
+            ..row("ap-tp", "genai", None, None)
+        }]);
+        assert_eq!(tp_missing_bin.status, Status::Fail);
+        let untrusted_cmd = keys_row(&[KeyRow {
+            is_command: true,
+            commands_trusted: false,
+            plane: true,
+            ..row(
+                "ap-cmd",
+                "google-businessaicode",
+                Some("!gcloud auth"),
+                Some(true),
+            )
+        }]);
+        assert_eq!(untrusted_cmd.status, Status::Warn);
         let all_set = keys_row(&[
             row("a", "anthropic", Some("$A_KEY"), Some(true)),
             row("local", "generic", None, None),

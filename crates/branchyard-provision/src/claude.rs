@@ -169,6 +169,24 @@ pub fn resolve_model_alias(raw: &str, aliases: &[(&str, &str)]) -> String {
         .map_or(normalized.clone(), |(_, model)| (*model).to_owned())
 }
 
+/// Resolve a size or shorthand alias for `harness` from
+/// `catalog/harnesses.toml`, falling back to [`MODEL_ALIASES`].
+pub fn resolve_catalog_model_alias(harness: &str, raw: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    let normalized = normalize_model_alias(raw);
+    if let Some(entry) = branchyard_harness::catalog::harness(harness) {
+        if let Some(mapped) = entry.model_aliases.get(&normalized) {
+            return mapped.clone();
+        }
+        if !entry.model_aliases.is_empty() {
+            return normalized;
+        }
+    }
+    resolve_model_alias(raw, MODEL_ALIASES)
+}
+
 /// Claude Code's switch that hides its own credentials from the commands
 /// its tools run, and sandboxes Bash.
 pub const ENV_SCRUB: &str = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB";
@@ -366,21 +384,32 @@ impl Provisioner for Claude {
             let on = telemetry.enabled;
             let exporter = if on { "otlp" } else { "none" };
             let endpoint = telemetry.endpoint();
+            let proto = telemetry.resolved_protocol();
+            let metrics_ep = if proto == "grpc" {
+                endpoint.to_owned()
+            } else {
+                telemetry.signal_endpoint("metrics")
+            };
+            let logs_ep = if proto == "grpc" {
+                endpoint.to_owned()
+            } else {
+                telemetry.signal_endpoint("logs")
+            };
             for (name, value) in [
                 ("CLAUDE_CODE_ENABLE_TELEMETRY", if on { "1" } else { "0" }),
                 ("OTEL_METRICS_EXPORTER", exporter),
                 ("OTEL_LOGS_EXPORTER", exporter),
                 ("OTEL_TRACES_EXPORTER", "none"),
                 ("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint),
-                ("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", endpoint),
-                ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", endpoint),
-                ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
+                ("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", metrics_ep.as_str()),
+                ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", logs_ep.as_str()),
+                ("OTEL_EXPORTER_OTLP_PROTOCOL", proto),
             ] {
                 plan.set_env(EnvVar::plain(name, value));
             }
         }
         if let Some(model) = &context.model {
-            let model = resolve_model_alias(model, MODEL_ALIASES);
+            let model = resolve_catalog_model_alias("claude-code", model);
             // The stream-json driver passes it as `--model` too, which
             // its own settings cannot override.
             if context.protocol == Protocol::ClaudeStreamJson {
@@ -563,6 +592,8 @@ mod tests {
         context.telemetry = Some(crate::Telemetry {
             enabled: false,
             endpoint: None,
+            protocol: None,
+            bearer_token_env: None,
         });
         let plan = crate::plan(&context).unwrap();
         for (name, value) in TELEMETRY_OFF {
@@ -577,10 +608,50 @@ mod tests {
     fn a_pinned_model_version_is_passed_as_given() {
         for pinned in ["claude-sonnet-4-5@20250929", "claude-haiku-4-5@20251001"] {
             assert_eq!(resolve_model_alias(pinned, MODEL_ALIASES), pinned);
+            assert_eq!(resolve_catalog_model_alias("claude-code", pinned), pinned);
         }
         assert_eq!(
             resolve_model_alias("large", MODEL_ALIASES),
             "claude-opus-5-5"
+        );
+        let entry = branchyard_harness::catalog::harness("claude-code").unwrap();
+        for (alias, model) in MODEL_ALIASES {
+            assert_eq!(
+                entry.model_aliases.get(*alias).map(String::as_str),
+                Some(*model)
+            );
+        }
+    }
+
+    #[test]
+    fn http_protobuf_telemetry_appends_signal_endpoints() {
+        let mut context = crate::Context::new(
+            "claude-code",
+            crate::Protocol::ClaudeStreamJson,
+            "/home/branch",
+            "/work",
+        );
+        context.telemetry = Some(crate::Telemetry {
+            enabled: true,
+            endpoint: Some("http://127.0.0.1:41100/otlp".into()),
+            protocol: Some("http/protobuf".into()),
+            bearer_token_env: None,
+        });
+        let plan = crate::plan(&context).unwrap();
+        let env = |k: &str| {
+            plan.env
+                .iter()
+                .find(|e| e.name == k)
+                .map(|e| e.value.as_str())
+        };
+        assert_eq!(env("OTEL_EXPORTER_OTLP_PROTOCOL"), Some("http/protobuf"));
+        assert_eq!(
+            env("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"),
+            Some("http://127.0.0.1:41100/otlp/v1/metrics")
+        );
+        assert_eq!(
+            env("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"),
+            Some("http://127.0.0.1:41100/otlp/v1/logs")
         );
     }
 }

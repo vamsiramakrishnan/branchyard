@@ -1,0 +1,999 @@
+{
+  "date": "2026-12-02",
+  "scope": "real `by` and real `aiplex dev` on one machine over loopback, AIPlex's built-in mock providers, a stand-in direct provider served by the script, Branchyard's fake agent running a Python harness; no model, no real coding agent, no cloud call",
+  "scenario": "1: a stored AIPlex token (contract sections 1 to 6 and 8)",
+  "outcome": "passed",
+  "command": [
+    "qualify_aiplex.py",
+    "--by",
+    "target/debug/by",
+    "--fake-agent",
+    "fake-acp-agent",
+    "--aiplex",
+    "aiplex",
+    "--branchyard-commit",
+    "fd9d344",
+    "--out",
+    "docs/evidence/aiplex-control-plane-2026-12-02.json"
+  ],
+  "versions": {
+    "by": "by 0.5.0",
+    "aiplex": "aiplex version 824d174",
+    "aiplex_version_output": [
+      "aiplex version 824d174",
+      "  commit:   824d174",
+      "  console:  embedded",
+      "  api:      <aiplex-bin>/aiplex-api",
+      "  go:       go1.25.0",
+      "  os/arch:  linux/amd64"
+    ],
+    "aiplex_commit": {
+      "value": "824d174",
+      "verified": true,
+      "from": "`aiplex version`"
+    },
+    "branchyard_commit": {
+      "value": "fd9d344",
+      "verified": false,
+      "note": "stated on the command line; `by --version` prints no commit"
+    },
+    "binary_sha256": {
+      "by": "e1d3e8251b20d312e863ed71aa88cbb3ecc2fdb8b9bef865840cdadfe09e2520",
+      "fake-acp-agent": "73e8e7cd5f70fe0ec59a6e249e595240a8d2d38480751750bb9885c67858f073",
+      "aiplex": "ab641c68d5e3b1362f13815f7bcf04d429565d6c77f11a0b8786a6ba2d4c0698",
+      "aiplex-api": "057aa33c805f70c98a890d95ff48ced4d03603d5bdd9c0ba24750bd9d6a32bf5"
+    },
+    "python": "3.12.16",
+    "platform": "Linux-6.18.57-x86_64-with-glibc2.39"
+  },
+  "checks": [
+    {
+      "id": "connect-genai-and-telemetry",
+      "claim": "`aiplex connect local --client branchyard --write` writes the `genai` wire backend and `mock-gemini` route alongside `anthropic` and `openai`, and `--with-telemetry aiplex` writes `[models.telemetry]` accepted by `by config validate`",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "connect_telemetry_exit": 0,
+        "validate_telemetry": [
+          0,
+          "ok       <scratch>/repo-telemetry/branchyard.toml",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "config-connect-validate",
+      "claim": "`aiplex connect local --client branchyard --write` writes a file that `by config validate` accepts (its `ok <path>/branchyard.toml` line and exit 0), keeping the comment already in it; the file still validates with a second AIPlex backend and a plain backend added",
+      "result": "pass",
+      "observed": {
+        "connect_exit": 0,
+        "validate_as_written": [
+          0,
+          "ok       <scratch>/repo/branchyard.toml",
+          ""
+        ],
+        "validate_as_extended": [
+          0,
+          "ok       <scratch>/repo/branchyard.toml",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "harness-ran",
+      "claim": "the harness made 7 calls through the turn's gateway and each got an answer; the streamed answer ran to its end",
+      "result": "pass",
+      "observed": {
+        "statuses": [
+          200,
+          200,
+          200,
+          404,
+          200,
+          200,
+          404
+        ],
+        "streamed_complete": [
+          true
+        ]
+      }
+    },
+    {
+      "id": "branch-record",
+      "claim": "`by show` names the branch `qualify` and the harness `gemini-cli` that `by run` was given",
+      "result": "pass",
+      "observed": {
+        "name": "qualify",
+        "harness": "gemini-cli"
+      }
+    },
+    {
+      "id": "harness-sees-gateway-only",
+      "claim": "the harness's base URLs are the turn's gateway on loopback, and no variable of its environment names AIPlex's loopback address and port (127.0.0.1, localhost, [::1], 0.0.0.0)",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "base_urls": [
+          "http://127.0.0.1:34957/anthropic",
+          "http://127.0.0.1:34957/openai/v1"
+        ]
+      }
+    },
+    {
+      "id": "harness-holds-no-token",
+      "claim": "no variable of the harness's environment holds the AIPlex token (the whole token or its signature segment, as a substring of any value), and `AIPLEX_TOKEN` is not set, although `by` was started with the token in `AIPLEX_TOKEN` and again in `SAME_TOKEN_OTHER_NAME`; the harness was given the digests it needs to look",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "token_also_given_to_by_as": "SAME_TOKEN_OTHER_NAME",
+        "aiplex_token_variable_set": false,
+        "variables_holding_the_token": [],
+        "helpers_received": {
+          "token_digests": 2,
+          "aiplex_port": true
+        },
+        "cannot_see": [
+          "an encoded or otherwise transformed copy of the token (base64, percent-encoding, reversed, split)",
+          "a copy held somewhere other than a variable of the harness's environment (a file, a socket, a child's memory)"
+        ]
+      }
+    },
+    {
+      "id": "harness-response-headers",
+      "claim": "every response header the harness received on an answer that came from AIPlex is on the gateway's allow-list (content-type, content-encoding, cache-control, retry-after, retry-after-ms, x-should-retry, request-id, x-request-id; prefixes anthropic-ratelimit-, x-ratelimit-, x-codex-) or is the server's own framing (date, content-length, transfer-encoding, connection, keep-alive); in particular none of www-authenticate, set-cookie, location, link, content-location, via, server and no X-Aiplex-* header reached it",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "header_names_by_call": {
+          "a": [
+            "cache-control",
+            "connection",
+            "content-type",
+            "transfer-encoding",
+            "x-request-id"
+          ],
+          "b": [
+            "cache-control",
+            "connection",
+            "content-type",
+            "transfer-encoding",
+            "x-request-id"
+          ],
+          "c": [
+            "cache-control",
+            "connection",
+            "content-type",
+            "transfer-encoding",
+            "x-request-id"
+          ],
+          "d": [
+            "cache-control",
+            "connection",
+            "content-type",
+            "transfer-encoding",
+            "x-request-id"
+          ],
+          "e": [
+            "cache-control",
+            "connection",
+            "content-type",
+            "transfer-encoding",
+            "x-request-id"
+          ],
+          "f": [
+            "connection",
+            "content-type",
+            "date",
+            "server",
+            "transfer-encoding"
+          ],
+          "g": [
+            "cache-control",
+            "connection",
+            "content-type",
+            "transfer-encoding",
+            "x-request-id"
+          ]
+        },
+        "framing_headers_exempt": "added by Branchyard's own HTTP server to every answer, not relayed from AIPlex"
+      }
+    },
+    {
+      "id": "branchyard-events",
+      "claim": "`by log --json` has one `model` event per call: for the calls to AIPlex, AIPlex's request id and Branchyard's call id; exactly calls d (a model a route names that AIPlex does not serve) and g (`unrouted-claude`, which no route names) refused, as refused by aiplex with MODEL_NOT_FOUND, by one of the AIPlex backends; for the call to the stand-in provider (f), no AIPlex control plane",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "events": [
+          {
+            "label": "a",
+            "model": "mock-claude",
+            "decision": "allowed",
+            "status": 200,
+            "backend": "aiplex-local-anthropic",
+            "control_plane": {
+              "plane": "aiplex",
+              "call_id": "7qlC8W8nKSPFt_L7Feem3w",
+              "request_id": "req-4db1db3dd975574f-20"
+            },
+            "reason": null,
+            "failed_over": null
+          },
+          {
+            "label": "b",
+            "model": "mock-gpt",
+            "decision": "allowed",
+            "status": 200,
+            "backend": "aiplex-local-openai",
+            "control_plane": {
+              "plane": "aiplex",
+              "call_id": "_52EvsTMbQ88SflHwIZEoA",
+              "request_id": "req-4db1db3dd975574f-21"
+            },
+            "reason": null,
+            "failed_over": null
+          },
+          {
+            "label": "c",
+            "model": "mock-claude",
+            "decision": "allowed",
+            "status": 200,
+            "backend": "aiplex-local-anthropic",
+            "control_plane": {
+              "plane": "aiplex",
+              "call_id": "0KgHZZbBCq0s03ce3wvXxQ",
+              "request_id": "req-4db1db3dd975574f-22"
+            },
+            "reason": null,
+            "failed_over": null
+          },
+          {
+            "label": "d",
+            "model": "mock-absent",
+            "decision": "refused",
+            "status": 404,
+            "backend": "aiplex-local-anthropic",
+            "control_plane": {
+              "plane": "aiplex",
+              "call_id": "llyjd3S-zujq0aYjogL2hw",
+              "request_id": "req-4db1db3dd975574f-23",
+              "error_code": "MODEL_NOT_FOUND"
+            },
+            "reason": "refused by aiplex (MODEL_NOT_FOUND)",
+            "failed_over": null
+          },
+          {
+            "label": "e",
+            "model": "mock-gpt",
+            "decision": "allowed",
+            "status": 200,
+            "backend": "aiplex-local-openai",
+            "control_plane": {
+              "plane": "aiplex",
+              "call_id": "ijp68Sub3GY0rc6DElLU0Q",
+              "request_id": "req-4db1db3dd975574f-24"
+            },
+            "reason": null,
+            "failed_over": null
+          },
+          {
+            "label": "f",
+            "model": "direct-claude",
+            "decision": "allowed",
+            "status": 200,
+            "backend": "direct-anthropic",
+            "control_plane": null,
+            "reason": null,
+            "failed_over": null
+          },
+          {
+            "label": "g",
+            "model": "unrouted-claude",
+            "decision": "refused",
+            "status": 404,
+            "backend": "aiplex-local-anthropic",
+            "control_plane": {
+              "plane": "aiplex",
+              "call_id": "cMk9AX9pmgpIRIjqWywf_w",
+              "request_id": "req-4db1db3dd975574f-25",
+              "error_code": "MODEL_NOT_FOUND"
+            },
+            "reason": "refused by aiplex (MODEL_NOT_FOUND)",
+            "failed_over": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "record-join-a",
+      "claim": "call a (anthropic mock-claude): AIPlex has one record, found by the request id and by the client request id, whose client_request_id is Branchyard's call id",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "request_id": "req-4db1db3dd975574f-20",
+        "call_id": "7qlC8W8nKSPFt_L7Feem3w",
+        "client_request_id": "7qlC8W8nKSPFt_L7Feem3w",
+        "operation": "anthropic.messages",
+        "http_status": 200,
+        "status": "ok",
+        "error_class": null
+      }
+    },
+    {
+      "id": "record-tags-a",
+      "claim": "call a: the record's tags are by_branch, by_turn and by_harness with the values Branchyard's own records give",
+      "result": "pass",
+      "observed": {
+        "expected": {
+          "by_branch": "qualify",
+          "by_harness": "gemini-cli",
+          "by_turn": "1"
+        },
+        "observed_tags": {
+          "by_branch": "qualify",
+          "by_harness": "gemini-cli",
+          "by_turn": "1"
+        }
+      }
+    },
+    {
+      "id": "record-join-b",
+      "claim": "call b (openai mock-gpt): AIPlex has one record, found by the request id and by the client request id, whose client_request_id is Branchyard's call id",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "request_id": "req-4db1db3dd975574f-21",
+        "call_id": "_52EvsTMbQ88SflHwIZEoA",
+        "client_request_id": "_52EvsTMbQ88SflHwIZEoA",
+        "operation": "compat.chat-completions",
+        "http_status": 200,
+        "status": "ok",
+        "error_class": null
+      }
+    },
+    {
+      "id": "record-tags-b",
+      "claim": "call b: the record's tags are by_branch, by_turn and by_harness with the values Branchyard's own records give",
+      "result": "pass",
+      "observed": {
+        "expected": {
+          "by_branch": "qualify",
+          "by_harness": "gemini-cli",
+          "by_turn": "1"
+        },
+        "observed_tags": {
+          "by_branch": "qualify",
+          "by_harness": "gemini-cli",
+          "by_turn": "1"
+        }
+      }
+    },
+    {
+      "id": "record-join-c",
+      "claim": "call c (anthropic mock-claude): AIPlex has one record, found by the request id and by the client request id, whose client_request_id is Branchyard's call id",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "request_id": "req-4db1db3dd975574f-22",
+        "call_id": "0KgHZZbBCq0s03ce3wvXxQ",
+        "client_request_id": "0KgHZZbBCq0s03ce3wvXxQ",
+        "operation": "anthropic.messages",
+        "http_status": 200,
+        "status": "ok",
+        "error_class": null
+      }
+    },
+    {
+      "id": "record-tags-c",
+      "claim": "call c: the record's tags are by_branch, by_turn and by_harness with the values Branchyard's own records give",
+      "result": "pass",
+      "observed": {
+        "expected": {
+          "by_branch": "qualify",
+          "by_harness": "gemini-cli",
+          "by_turn": "1"
+        },
+        "observed_tags": {
+          "by_branch": "qualify",
+          "by_harness": "gemini-cli",
+          "by_turn": "1"
+        }
+      }
+    },
+    {
+      "id": "record-join-d",
+      "claim": "call d (anthropic mock-absent): AIPlex has one record, found by the request id and by the client request id, whose client_request_id is Branchyard's call id",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "request_id": "req-4db1db3dd975574f-23",
+        "call_id": "llyjd3S-zujq0aYjogL2hw",
+        "client_request_id": "llyjd3S-zujq0aYjogL2hw",
+        "operation": "unknown-model",
+        "http_status": 404,
+        "status": "error",
+        "error_class": "model_not_found"
+      }
+    },
+    {
+      "id": "record-tags-d",
+      "claim": "call d: the record's tags are by_branch, by_turn and by_harness with the values Branchyard's own records give",
+      "result": "pass",
+      "observed": {
+        "expected": {
+          "by_branch": "qualify",
+          "by_harness": "gemini-cli",
+          "by_turn": "1"
+        },
+        "observed_tags": {
+          "by_branch": "qualify",
+          "by_harness": "gemini-cli",
+          "by_turn": "1"
+        }
+      }
+    },
+    {
+      "id": "refusal-final",
+      "claim": "AIPlex's refusal is final: the refused model's route names two AIPlex backends, the event names one and lists none tried before it, and AIPlex holds exactly one record for the call's id",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "backend": "aiplex-local-anthropic",
+        "records_for_the_call_id": 1
+      }
+    },
+    {
+      "id": "record-join-e",
+      "claim": "call e (openai mock-gpt): AIPlex has one record, found by the request id and by the client request id, whose client_request_id is Branchyard's call id",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "request_id": "req-4db1db3dd975574f-24",
+        "call_id": "ijp68Sub3GY0rc6DElLU0Q",
+        "client_request_id": "ijp68Sub3GY0rc6DElLU0Q",
+        "operation": "compat.chat-completions",
+        "http_status": 200,
+        "status": "ok",
+        "error_class": null
+      }
+    },
+    {
+      "id": "record-tags-e",
+      "claim": "call e: the record's tags are by_branch, by_turn and by_harness with the values Branchyard's own records give",
+      "result": "pass",
+      "observed": {
+        "expected": {
+          "by_branch": "qualify",
+          "by_harness": "gemini-cli",
+          "by_turn": "1"
+        },
+        "observed_tags": {
+          "by_branch": "qualify",
+          "by_harness": "gemini-cli",
+          "by_turn": "1"
+        }
+      }
+    },
+    {
+      "id": "forged-headers-dropped",
+      "claim": "the harness sent a forged X-Client-Request-Id and X-AIPlex-Tags (shown in the headers it sent) and they reached AIPlex as neither an id nor a tag",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "forged_headers_sent": {
+          "x-aiplex-tags": "by_branch=forged",
+          "x-client-request-id": "forged-id"
+        },
+        "records_for_the_forged_id": 0
+      }
+    },
+    {
+      "id": "record-join-g",
+      "claim": "call g (anthropic unrouted-claude): AIPlex has one record, found by the request id and by the client request id, whose client_request_id is Branchyard's call id",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "request_id": "req-4db1db3dd975574f-25",
+        "call_id": "cMk9AX9pmgpIRIjqWywf_w",
+        "client_request_id": "cMk9AX9pmgpIRIjqWywf_w",
+        "operation": "unknown-model",
+        "http_status": 404,
+        "status": "error",
+        "error_class": "model_not_found"
+      }
+    },
+    {
+      "id": "record-tags-g",
+      "claim": "call g: the record's tags are by_branch, by_turn and by_harness with the values Branchyard's own records give",
+      "result": "pass",
+      "observed": {
+        "expected": {
+          "by_branch": "qualify",
+          "by_harness": "gemini-cli",
+          "by_turn": "1"
+        },
+        "observed_tags": {
+          "by_branch": "qualify",
+          "by_harness": "gemini-cli",
+          "by_turn": "1"
+        }
+      }
+    },
+    {
+      "id": "unrouted-call-refused-by-aiplex",
+      "claim": "the call for `unrouted-claude`, which no route names, went to the AIPlex backends of its API and not to the plain stand-in backend: AIPlex refused it (the harness got 404 with a body that is not the stand-in's; the event's control_plane.error_code is MODEL_NOT_FOUND, since the gateway strips AIPlex's headers before the harness), the refusal is final (the event names one AIPlex backend and lists none tried before it, and AIPlex holds exactly one record for the call's id), and the stand-in received no request for it",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "backend": "aiplex-local-anthropic",
+        "failed_over": null,
+        "records_for_the_call_id": 1,
+        "stand_in_requests_for_the_model": 0,
+        "harness_status": 404,
+        "harness_body_head": "{\"error\":{\"message\":\"model \\\"unrouted-claude\\\" is not available through this access point\",\"type\":\"not_found_error\"},\"type\":\"error\"}"
+      }
+    },
+    {
+      "id": "direct-provider-beside-aiplex",
+      "claim": "a call for `direct-claude` (a route names the plain stand-in backend for it) is answered by the stand-in, and the stand-in answers no other call of the turn (not the one for `unrouted-claude`, which no route names); it never receives the AIPlex token, while AIPlex holds records only for the calls that went to it (none for the stand-in's model)",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "stand_in_requests": [
+          {
+            "path": "/v1/messages",
+            "model": "direct-claude",
+            "header_names": [
+              "accept-encoding",
+              "anthropic-version",
+              "connection",
+              "content-length",
+              "content-type",
+              "host",
+              "user-agent",
+              "x-api-key"
+            ]
+          }
+        ],
+        "aiplex_records": 6,
+        "aiplex_bound_calls": 6
+      }
+    },
+    {
+      "id": "hidden-model-other-spelling",
+      "claim": "a listed path in another spelling (a trailing slash) with a readable body for the plain-routed model: the gateway refuses it itself (status 403, not the stand-in's answer, no AIPlex header), the stand-in receives no request, AIPlex's ledger gains no record, and no event names the stand-in's backend or carries an AIPlex request id",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "method": "POST",
+        "path": "/v1/messages/",
+        "url_form": "{ANTHROPIC_BASE_URL}/v1/messages/",
+        "content_type": "application/json",
+        "body_bytes": 93,
+        "harness_status": 403,
+        "harness_body_head": "{\"type\":\"error\",\"error\":{\"type\":\"permission_error\",\"message\":\"Branchyard's model gateway: POST /v1/messages/ is not a ro",
+        "stand_in_requests_before_and_after": [
+          1,
+          1
+        ],
+        "aiplex_records_before_and_after": [
+          6,
+          6
+        ],
+        "events": [
+          {
+            "model": "direct-claude",
+            "decision": "denied",
+            "status": 403,
+            "backend": null,
+            "reason": "POST /v1/messages/ is not a route the gateway serves while a control plane is configured (POST /v1/messages, POST /v1/messages/count_tokens, GET /v1/models)",
+            "control_plane": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "hidden-model-other-endpoint",
+      "claim": "a path outside the list (the batches endpoint) with a readable body whose top-level model is the plain-routed one: the gateway refuses it itself (status 403, not the stand-in's answer, no AIPlex header), the stand-in receives no request, AIPlex's ledger gains no record, and no event names the stand-in's backend or carries an AIPlex request id",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "method": "POST",
+        "path": "/v1/messages/batches",
+        "url_form": "{ANTHROPIC_BASE_URL}/v1/messages/batches",
+        "content_type": "application/json",
+        "body_bytes": 93,
+        "harness_status": 403,
+        "harness_body_head": "{\"type\":\"error\",\"error\":{\"type\":\"permission_error\",\"message\":\"Branchyard's model gateway: POST /v1/messages/batches is n",
+        "stand_in_requests_before_and_after": [
+          1,
+          1
+        ],
+        "aiplex_records_before_and_after": [
+          6,
+          6
+        ],
+        "events": [
+          {
+            "model": "direct-claude",
+            "decision": "denied",
+            "status": 403,
+            "backend": null,
+            "reason": "POST /v1/messages/batches is not a route the gateway serves while a control plane is configured (POST /v1/messages, POST /v1/messages/count_tokens, GET /v1/models)",
+            "control_plane": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "hidden-model-pass-through",
+      "claim": "the pass-through path to the stand-in's backend name, at the gateway's root ($BRANCHYARD_MODEL_GATEWAY/backends/NAME/..., not under the Anthropic API prefix): the gateway refuses it itself (status 404, not the stand-in's answer, no AIPlex header), the stand-in receives no request, AIPlex's ledger gains no record, and no event names the stand-in's backend or carries an AIPlex request id",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "method": "POST",
+        "path": "/backends/direct-anthropic/v1/messages",
+        "url_form": "{BRANCHYARD_MODEL_GATEWAY}/backends/direct-anthropic/v1/messages",
+        "content_type": "application/json",
+        "body_bytes": 93,
+        "harness_status": 404,
+        "harness_body_head": "{\"error\":{\"message\":\"Branchyard's model gateway: no backend direct-anthropic\",\"type\":\"not_found_error\",\"code\":\"not_found",
+        "stand_in_requests_before_and_after": [
+          1,
+          1
+        ],
+        "aiplex_records_before_and_after": [
+          6,
+          6
+        ],
+        "events": [
+          {
+            "model": "direct-claude",
+            "decision": "failed",
+            "status": 404,
+            "backend": null,
+            "reason": "the pass-through path is closed while a control plane is configured: direct-anthropic is not reached by it",
+            "control_plane": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "hidden-model-unreadable-body",
+      "claim": "a body the gateway cannot read on a listed path (one byte that is not UTF-8, text/plain): the gateway refuses it itself (status 400, not the stand-in's answer, no AIPlex header), the stand-in receives no request, AIPlex's ledger gains no record, and no event names the stand-in's backend or carries an AIPlex request id",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "method": "POST",
+        "path": "/v1/messages",
+        "url_form": "{ANTHROPIC_BASE_URL}/v1/messages",
+        "content_type": "text/plain",
+        "body_bytes": 1,
+        "harness_status": 400,
+        "harness_body_head": "{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Branchyard's model gateway: the body of POST /v1/messages is not ",
+        "stand_in_requests_before_and_after": [
+          1,
+          1
+        ],
+        "aiplex_records_before_and_after": [
+          6,
+          6
+        ],
+        "events": [
+          {
+            "model": "",
+            "decision": "failed",
+            "status": 400,
+            "backend": null,
+            "reason": "the body of POST /v1/messages is not JSON the gateway can read (valid UTF-8, one JSON value, nested no deeper than its parser reads); with a control plane configured the gateway routes such a request only when it read the model as the backend will",
+            "control_plane": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "letter-case-other-letter-case",
+      "claim": "the AIPlex-routed model `mock-claude` written `MOCK-CLAUDE` goes to AIPlex and not to the stand-in: the event names an AIPlex backend with AIPlex's control plane and the stand-in receives no request; what AIPlex answered is recorded, not asserted (here: the answer carried no AIPlex request id (status 404))",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "path": "/v1/messages",
+        "harness_status": 404,
+        "harness_aiplex_error_code": null,
+        "harness_aiplex_request_id": null,
+        "harness_body_head": "{\"error\":{\"message\":\"model \\\"MOCK-CLAUDE\\\" is not available through this access point\",\"type\":\"not_found_error\"},\"type\":",
+        "stand_in_requests_before_and_after": [
+          1,
+          1
+        ],
+        "aiplex_records_before_and_after": [
+          6,
+          7
+        ],
+        "events": [
+          {
+            "model": "MOCK-CLAUDE",
+            "decision": "refused",
+            "status": 404,
+            "backend": "aiplex-local-anthropic",
+            "reason": "refused by aiplex (MODEL_NOT_FOUND)",
+            "control_plane": {
+              "plane": "aiplex",
+              "call_id": "MEKG1KrBUDAOYcD3e6Ph9Q",
+              "request_id": "req-4db1db3dd975574f-100",
+              "error_code": "MODEL_NOT_FOUND"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "genai-gateway",
+      "claim": "`genai` calls (`generateContent` and SSE `streamGenerateContent`) authenticate locally with `x-goog-api-key` on TurnGateway, have `x-goog-api-key` stripped upstream while `Authorization: Bearer` is attached, record `usageMetadata` token counts, and reconcile `X-Aiplex-Request-Id` and `X-Client-Request-Id` in `aiplex usage records`",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "statuses": [
+          200,
+          200
+        ],
+        "upstream_headers": [
+          [
+            "accept-encoding",
+            "authorization",
+            "connection",
+            "content-length",
+            "content-type",
+            "host",
+            "traceparent",
+            "user-agent",
+            "x-aiplex-tags",
+            "x-client-request-id"
+          ],
+          [
+            "accept-encoding",
+            "authorization",
+            "connection",
+            "content-length",
+            "content-type",
+            "host",
+            "traceparent",
+            "user-agent",
+            "x-aiplex-tags",
+            "x-client-request-id"
+          ]
+        ],
+        "tokens": [
+          {
+            "input": 1,
+            "output": 9,
+            "cache_read": 0,
+            "cache_write": 0,
+            "cache_write_1h": 0
+          },
+          {
+            "input": 1,
+            "output": 9,
+            "cache_read": 0,
+            "cache_write": 0,
+            "cache_write_1h": 0
+          }
+        ],
+        "reconciled_records": 2
+      }
+    },
+    {
+      "id": "token-proxy-zero-static-secret",
+      "claim": "`auth = \"token-proxy\"` (both `aiplex auth token-proxy local --listen 127.0.0.1:0` and managed `token_proxy = { access_point = \"local\" }` validation) runs with zero static `AIPLEX_TOKEN` in `by` or the child harness, hides both AIPlex's and the proxy's loopback ports from the child harness, and reconciles `anthropic` and `genai` calls in `aiplex usage records`",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "managed_validate_ok": true,
+        "statuses": [
+          200,
+          200
+        ],
+        "reconciled_records": 2
+      }
+    },
+    {
+      "id": "quotaplex-429-authoritative",
+      "claim": "QuotaPlex `429` (`X-Aiplex-Error-Code: QUOTA_BUDGET_EXHAUSTED` + `Retry-After`) is authoritative: after one `0.001` USD call spends the budget, the next call is refused `429` with `Retry-After` relayed to the harness, `QUOTA_BUDGET_EXHAUSTED` recorded on the event, and neither the route's second AIPlex backend nor the plain stand-in is tried",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "statuses": [
+          200,
+          429
+        ],
+        "relayed_retry_after": "83334",
+        "event_control_plane": {
+          "plane": "aiplex",
+          "call_id": "Hu_EdWI6ABuQF7RoGQaBtA",
+          "request_id": "req-4db1db3dd975574f-118",
+          "error_code": "QUOTA_BUDGET_EXHAUSTED"
+        },
+        "event_retry_after": 83334.0,
+        "records_for_refused_call": 1
+      }
+    },
+    {
+      "id": "outage-fails-closed",
+      "claim": "with AIPlex stopped a call for an AIPlex-routed model fails with Branchyard's own 502 and no AIPlex header, the event names only the AIPlex backend, and the stand-in direct provider receives no request",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "harness_status": 502,
+        "harness_body_head": "{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Branchyard's model gateway: no backend answered: aiplex-local-anthropic: could not connect (Connection refused (os error 111))\"}}",
+        "event_decision": "failed",
+        "event_status": 502,
+        "stand_in_requests_before_and_after": [
+          1,
+          1
+        ],
+        "event_text": [
+          "2026-12-02T00:51:07.626Z  model: mock-claude failed (502, aiplex-local-anthropic: could not connect (Connection refused (os error 111)), 2 ms, call aPUVU00LFn-gfMhLktidzw)"
+        ]
+      }
+    },
+    {
+      "id": "secret-hygiene-files",
+      "claim": "the token's value (whole, or its signature segment) is in no file under the run's scratch directory (repository, .branchyard, private HOME, logs), as plain text",
+      "result": "pass",
+      "observed": {
+        "files_with_the_token": []
+      }
+    },
+    {
+      "id": "secret-hygiene-output",
+      "claim": "the token's value is in no output the script captured from `aiplex`, `by`, git or the harness",
+      "result": "pass",
+      "observed": {
+        "captured_outputs_holding_it": 0
+      }
+    },
+    {
+      "id": "cleanup",
+      "claim": "`aiplex dev stop` ran and exited 0, and no process of the run (found by its HOME, by descent from the script and by process group) was left for the sweep to kill",
+      "result": "pass",
+      "observed": {
+        "problems": [],
+        "aiplex_dev_stop_exits": [
+          0
+        ],
+        "killed_by_the_sweep": [],
+        "processes_left": 0
+      }
+    }
+  ],
+  "observations": {
+    "connect_output": [
+      "Note: every model the access point lists gets a route here. A call for any other model goes to the AIPlex backends of its API, or Branchyard refuses it; a plain backend in your file is sent only the models its own routes name (Branchyard's rule for calls no route matches)",
+      "Note: branchyard.toml is edited as text: tables AIPlex does not write keep their comments and order; entries are added or replaced in place and never removed, so remove a stale route by hand",
+      "",
+      "Still to do by hand:",
+      "  - export AIPLEX_TOKEN=\"$(aiplex auth print-token)\"   # in the shell that runs `by`; Branchyard reads the variable named in [secrets]. The token expires: run it again to refresh (Branchyard reads the key when each turn's gateway starts)",
+      "  - put branches on the model gateway: `by run --model-gateway ...`, or set `[models] allow = [\"*\"]` in branchyard.toml (not written: it decides which branches use it)"
+    ],
+    "configuration_written": [
+      "version = 1",
+      "",
+      "# qualification project: keep this comment",
+      "[models]",
+      "allow = [\"*\"]",
+      "",
+      "[secrets]",
+      "aiplex = \"AIPLEX_TOKEN\"",
+      "",
+      "[models.backends.aiplex-local-anthropic]",
+      "api = \"anthropic\"",
+      "url = \"http://127.0.0.1:33135/ap/local\"",
+      "key = \"aiplex\"",
+      "control_plane = \"aiplex\"",
+      "",
+      "[models.backends.aiplex-local-openai]",
+      "api = \"openai\"",
+      "url = \"http://127.0.0.1:33135/ap/local\"",
+      "key = \"aiplex\"",
+      "control_plane = \"aiplex\"",
+      "",
+      "[models.backends.aiplex-local-genai]",
+      "api = \"genai\"",
+      "url = \"http://127.0.0.1:33135/ap/local\"",
+      "key = \"aiplex\"",
+      "control_plane = \"aiplex\"",
+      "",
+      "[[models.routes]]",
+      "model = \"mock-gpt\"",
+      "backends = [\"aiplex-local-openai\"]",
+      "",
+      "[[models.routes]]",
+      "model = \"mock-claude\"",
+      "backends = [\"aiplex-local-anthropic\"]",
+      "",
+      "[[models.routes]]",
+      "model = \"mock-responses\"",
+      "backends = [\"aiplex-local-openai\"]",
+      "",
+      "[[models.routes]]",
+      "model = \"mock-gemini\"",
+      "backends = [\"aiplex-local-genai\"]"
+    ],
+    "validate_output": [
+      "ok       <scratch>/repo/branchyard.toml",
+      "ok       <scratch>/repo/branchyard.toml"
+    ],
+    "turn_exit": 0,
+    "turn_output_tail": [
+      "checkpoint 1 at 5ac2051880 (0 file(s), +0 -0)",
+      "",
+      "branch     qualify (by/qualify)",
+      "status     no changes",
+      "candidate  none",
+      "cost       $0.00 over 1 turn",
+      "next       by send qualify \"<prompt>\"",
+      "           by rm qualify"
+    ],
+    "by_log_text": [
+      "2026-12-02T00:50:43.402Z  model: mock-claude allowed via aiplex-local-anthropic (200, 1 in / 9 out, stop: end_turn, 14 ms, aiplex request req-4db1db3dd975574f-20, call 7qlC8W8nKSPFt_L7Feem3w)",
+      "2026-12-02T00:50:43.412Z  model: mock-gpt allowed via aiplex-local-openai (200, 1 in / 9 out, stop: stop, 13 ms, aiplex request req-4db1db3dd975574f-21, call _52EvsTMbQ88SflHwIZEoA)",
+      "2026-12-02T00:50:43.424Z  model: mock-claude allowed via aiplex-local-anthropic (200, 1 in / 9 out, stop: end_turn, 5 ms, aiplex request req-4db1db3dd975574f-22, call 0KgHZZbBCq0s03ce3wvXxQ)",
+      "2026-12-02T00:50:43.436Z  model: mock-absent refused via aiplex-local-anthropic (404, refused by aiplex (MODEL_NOT_FOUND), 4 ms, code MODEL_NOT_FOUND, aiplex request req-4db1db3dd975574f-23, call llyjd3S-zujq0aYjogL2hw)",
+      "2026-12-02T00:50:43.454Z  model: mock-gpt allowed via aiplex-local-openai (200, 1 in / 9 out, stop: stop, 17 ms, aiplex request req-4db1db3dd975574f-24, call ijp68Sub3GY0rc6DElLU0Q)",
+      "2026-12-02T00:50:43.475Z  model: direct-claude allowed via direct-anthropic (200, 1 in / 1 out, stop: end_turn, 4 ms)",
+      "2026-12-02T00:50:43.480Z  model: unrouted-claude refused via aiplex-local-anthropic (404, refused by aiplex (MODEL_NOT_FOUND), 8 ms, code MODEL_NOT_FOUND, aiplex request req-4db1db3dd975574f-25, call cMk9AX9pmgpIRIjqWywf_w)"
+    ],
+    "expected_tags": {
+      "by_branch": "qualify",
+      "by_harness": "gemini-cli",
+      "by_turn": "1"
+    },
+    "harness_env": {
+      "helpers_received": {
+        "token_digests": 2,
+        "aiplex_port": true
+      },
+      "aiplex_token_variable_set": false,
+      "variables_holding_the_token": [],
+      "jwt_variables": [
+        {
+          "name": "ANTHROPIC_API_KEY",
+          "by_purpose": false
+        },
+        {
+          "name": "GEMINI_API_KEY",
+          "by_purpose": false
+        },
+        {
+          "name": "OPENAI_API_KEY",
+          "by_purpose": false
+        }
+      ],
+      "variables_naming_aiplex": [],
+      "variables_naming_token_proxy": [],
+      "anthropic_base_url": "http://127.0.0.1:34957/anthropic",
+      "openai_base_url": "http://127.0.0.1:34957/openai/v1",
+      "google_gemini_base_url": "http://127.0.0.1:34957/genai",
+      "otel_exporter_otlp_endpoint": null
+    },
+    "trace_ids_distinct": false,
+    "caller_kind_and_access_point": [
+      [
+        "user",
+        "local"
+      ]
+    ],
+    "stop_output": "Stopped aiplex dev (pid 2097823)."
+  },
+  "not_done": [
+    "a Branchyard-signed token (`auth = \"turn-token\"`): that is scenario 2, a separate run of this script with `--federated` and a record of its own",
+    "a real model or a real coding agent: the providers are AIPlex's mock providers and the harness is a script",
+    "`traceparent`: a local turn without telemetry has no trace context, so AIPlex made its own trace ids",
+    "an AIPlex that is not `aiplex dev` (cloud deployment, real Google Cloud `businessaicode.googleapis.com` subscription, a person's token, an agent's token)",
+    "a Branchyard server (`by serve`): only a local yard ran here; scenario 2 runs one",
+    "a request that hides its model any other way than the four probed (another spelling of a listed path, a path outside the list, the pass-through path, a body the gateway cannot read) and the one letter-case variant: white space around a name, an alias or a vendor prefix, another endpoint or method, a `model` that is not at the top level, a body with a content coding, and the OpenAI wire were not probed",
+    "a plain backend that a route names with `model = \"*\"` beside the AIPlex ones, and a second plain backend",
+    "a run on another operating system",
+    "the Branchyard commit: `by --version` prints none, so the one given on the command line is stated, not verified"
+  ]
+}

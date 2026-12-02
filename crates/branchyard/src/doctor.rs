@@ -238,7 +238,7 @@ pub fn price_source(config: &Config, api: Api, model: &str) -> Option<PriceSourc
     let configured = config
         .prices
         .keys()
-        .filter(|pattern| branchyard_provision::connectors::glob_match(pattern, model))
+        .filter(|pattern| crate::models::any_spelling(pattern, model))
         .max_by_key(|pattern| pattern.len());
     if let Some(pattern) = configured {
         return Some(PriceSource::Configured(pattern.clone()));
@@ -289,7 +289,7 @@ pub fn served_by(config: &Config, route: &RouteConfig) -> Vec<Served> {
     backends
         .iter()
         .filter_map(|(name, backend)| {
-            let model = if backend.api == request {
+            let model = if request.accepts_from(backend.api, backend.control_plane.is_some()) {
                 route.model.clone()
             } else if request.translates_to(backend.api) {
                 route.backend_model.clone()?

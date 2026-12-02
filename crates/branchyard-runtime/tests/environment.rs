@@ -35,6 +35,10 @@ fn the_harness_sees_a_scrubbed_environment_and_a_private_home_unless_inheriting(
     // `admits` answers as the scrub does, for a variable from elsewhere.
     assert!(!env.admits("ANTHROPIC_API_KEY"));
     assert!(!env.admits("openai_api_key"));
+    assert!(!env.admits("GEMINI_API_KEY"));
+    assert!(!env.admits("GOOGLE_GEMINI_BASE_URL"));
+    assert!(!env.admits("AGY_LLM_GATEWAY_API_KEY"));
+    assert!(!env.admits("AIPLEX_TOKEN"));
     assert!(env.admits("ANTHROPIC_BRANCHYARD_TEST_KEPT"));
     assert!(!env.admits("BRANCHYARD_TEST_CUSTOM"));
     assert!(env.admits("NODE_VERSION"));

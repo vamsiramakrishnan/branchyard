@@ -219,12 +219,9 @@ fn every_source_with_a_key_is_listed_with_its_unpriced_models_marked() {
     let out = repo.list(&urls, &[]);
     let table = text(&out);
     // Gemini: the model that generates, on both pages; the embedder is not
-    // a chat model. The catalog prices no Gemini model.
-    assert_eq!(
-        row(&table, "gemini-2.5-pro"),
-        ["gemini-2.5-pro", "unpriced"]
-    );
-    assert_eq!(row(&table, "gemini-2.5-flash")[1], "unpriced");
+    // a chat model. The catalog prices Gemini 2.5 Pro and Flash.
+    assert_eq!(row(&table, "gemini-2.5-pro"), ["gemini-2.5-pro", "catalog"]);
+    assert_eq!(row(&table, "gemini-2.5-flash")[1], "catalog");
     assert!(!table.contains("text-embedding-004"), "{table}");
     assert!(
         table.contains("/v1beta/openai") && table.contains("\"store\""),
@@ -261,7 +258,7 @@ fn every_source_with_a_key_is_listed_with_its_unpriced_models_marked() {
     assert_eq!(g["kind"], "gemini");
     assert_eq!(g["key"], "$GEMINI_API_KEY");
     assert_eq!(names(g), ["gemini-2.5-flash", "gemini-2.5-pro"]);
-    assert_eq!(g["unpriced"], 2);
+    assert_eq!(g["unpriced"], 0);
     assert_eq!(
         g["openai_compatible"],
         json!({
@@ -297,7 +294,7 @@ fn every_source_with_a_key_is_listed_with_its_unpriced_models_marked() {
     assert_eq!(b["backend"], "local");
     assert_eq!(b["models"][0]["price"], "[models.prices] llama-*");
     assert_eq!(listing["models"], 2 + 4 + 2);
-    assert_eq!(listing["unpriced"], 2 + 2 + 1);
+    assert_eq!(listing["unpriced"], 2 + 1);
     // The keys went in the headers each API reads, never the query.
     for request in gemini.requests() {
         assert_eq!(request.header("x-goog-api-key"), Some(GEMINI_KEY));

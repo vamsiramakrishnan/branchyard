@@ -334,6 +334,8 @@ mod tests {
             url: "http://127.0.0.1:41100/".into(),
             anthropic: true,
             openai: true,
+            genai: false,
+            business_ai_code: false,
         });
         context.mcp_servers = vec![crate::McpServer {
             name: "docs".into(),
@@ -370,6 +372,8 @@ mod tests {
             url: "http://127.0.0.1:41100".into(),
             anthropic: true,
             openai: false,
+            genai: false,
+            business_ai_code: false,
         });
         let text = patch_text(&DeepSeekHarness.plan(&context).unwrap());
         assert!(text.contains("apiKeyEnv: ANTHROPIC_API_KEY\n        api: anthropic-messages\n"));
@@ -415,6 +419,8 @@ mod tests {
             url: "http://127.0.0.1:1".into(),
             anthropic: false,
             openai: true,
+            genai: false,
+            business_ai_code: false,
         });
         let refused = DeepSeekHarness.plan(&context).unwrap_err();
         assert!(refused.0.contains("without a model"), "{}", refused.0);

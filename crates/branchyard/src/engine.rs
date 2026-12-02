@@ -921,6 +921,7 @@ fn run(
             budget: bounds.budget.clone(),
             reserved: delegation::reserved(&store, record),
             trace_parent: turn.options.trace_parent.as_deref(),
+            actor: turn.options.actor.as_ref(),
         },
     ) {
         Ok(models) => models,
@@ -939,6 +940,7 @@ fn run(
     // The gateway as a provisioner sees it, for a harness whose provider
     // endpoint is a file in its home.
     let mut provisioned_gateway = None;
+    let mut provisioned_telemetry = None;
     match models {
         None => {}
         Some(crate::models::Prepared::Direct { hosts, activity }) => {
@@ -951,13 +953,24 @@ fn run(
             scrub,
             url,
             activity,
+            telemetry,
         }) => {
             if let crate::models::ModelActivity::Gateway { apis, .. } = &activity {
                 provisioned_gateway = Some(branchyard_provision::models::ModelGateway {
                     url: url.trim_end_matches('/').to_owned(),
                     anthropic: apis.contains(&crate::models::Api::Anthropic),
                     openai: apis.contains(&crate::models::Api::Openai),
+                    genai: apis.contains(&crate::models::Api::Genai),
+                    business_ai_code: apis.contains(&crate::models::Api::BusinessAiCode),
                 });
+            }
+            if record.home.is_some()
+                && matches!(
+                    turn.profile.harness,
+                    "claude-code" | "codex" | "gemini-cli" | "antigravity"
+                )
+            {
+                provisioned_telemetry = telemetry;
             }
             recorder.record(Activity::Model(Box::new(activity)))?;
             // What the configuration said when it was read (a plain
@@ -1032,6 +1045,7 @@ fn run(
         crate::provisioning::Access {
             policy: &bounds.policy,
             model_gateway: provisioned_gateway,
+            telemetry: provisioned_telemetry,
             guarded: &guarded,
         },
         store.dir(),
@@ -1348,7 +1362,9 @@ fn run(
     // (Gemini CLI's and Qwen Code's approval mode), after an override too.
     let mut command = turn.command.clone();
     command.extend(provisioned.session.args.iter().cloned());
-    let driver = turn.profile.driver_with(command);
+    let driver = turn
+        .profile
+        .driver_for_auth(command, provisioned.session.skip_acp_auth);
     // A harness that can hold a spending limit itself is given what is
     // left of the branch's, so it stops before it goes over rather than
     // after it reports; the engine's own check below still holds. Not on

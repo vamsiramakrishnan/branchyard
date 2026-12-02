@@ -921,5 +921,241 @@ class Probes(unittest.TestCase):
         self.assertTrue(q.case_probe_problems(spec, seen, [event | {"control_plane": {}}], 3, 3))
 
 
+class EnterprisePurityAndQuotaChecks(unittest.TestCase):
+    def test_connect_genai_and_telemetry_checks_wire_and_telemetry(self):
+        written = '[models.backends.aiplex-local-genai]\napi = "genai"\n[[models.routes]]\nmodel = "mock-gemini"\n'
+        written_tel = written + '\n[models.telemetry]\nbackend = "aiplex-local-genai"\nprotocol = "http/protobuf"\n'
+        self.assertEqual(
+            q.connect_genai_and_telemetry_problems(written, written_tel, 0, 0, "ok  branchyard.toml\n"),
+            [],
+        )
+        self.assertTrue(q.connect_genai_and_telemetry_problems("", written_tel, 0, 0, "ok  branchyard.toml\n"))
+        self.assertTrue(q.connect_genai_and_telemetry_problems(written, written, 0, 0, "ok  branchyard.toml\n"))
+        self.assertTrue(q.connect_genai_and_telemetry_problems(written, written_tel, 1, 0, "ok  branchyard.toml\n"))
+        self.assertTrue(q.connect_genai_and_telemetry_problems(written, written_tel, 0, 2, "invalid telemetry"))
+
+    def test_genai_gateway_checks_header_stripping_usage_metadata_and_ledger_join(self):
+        expected = {"by_branch": "qualify-genai", "by_turn": "1", "by_harness": "gemini-cli"}
+        calls = [
+            seen(
+                label="g1",
+                api="genai",
+                model="mock-gemini",
+                stream=False,
+                aiplex_request_id=None,
+                sent_headers={"x-goog-api-key": "<omitted>"},
+            ),
+            seen(
+                label="g2",
+                api="genai",
+                model="mock-gemini",
+                stream=True,
+                stream_complete=True,
+                aiplex_request_id=None,
+                sent_headers={"x-goog-api-key": "<omitted>"},
+            ),
+        ]
+        events = [
+            event(
+                api="genai",
+                model="mock-gemini",
+                backend="aiplex-local-genai",
+                tokens={"input": 12, "output": 8},
+                control_plane={"plane": "aiplex", "call_id": "g1" + "a" * 20, "request_id": "req-g-1"},
+            ),
+            event(
+                api="genai",
+                model="mock-gemini",
+                backend="aiplex-local-genai",
+                streamed=True,
+                tokens={"input": 14, "output": 9},
+                control_plane={"plane": "aiplex", "call_id": "g2" + "b" * 20, "request_id": "req-g-2"},
+            ),
+        ]
+        relay = [
+            {"path": "/ap/local/v1beta/models/mock-gemini:generateContent", "header_names": ["authorization"]},
+            {"path": "/ap/local/v1beta/models/mock-gemini:streamGenerateContent", "header_names": ["authorization"]},
+        ]
+        records = [
+            {
+                "request_id": "req-g-1",
+                "client_request_id": "g1" + "a" * 20,
+                "model_id": "mock-gemini",
+                "operation": "models.generateContent",
+                "streaming": False,
+                "http_status": 200,
+                "tags": expected,
+            },
+            {
+                "request_id": "req-g-2",
+                "client_request_id": "g2" + "b" * 20,
+                "model_id": "mock-gemini",
+                "operation": "models.streamGenerateContent",
+                "streaming": True,
+                "http_status": 200,
+                "tags": expected,
+            },
+        ]
+        self.assertEqual(q.genai_gateway_problems(calls, events, relay, records, expected), [])
+        leaked_relay = [{"header_names": ["authorization", "x-goog-api-key"]}, relay[1]]
+        self.assertTrue(q.genai_gateway_problems(calls, events, leaked_relay, records, expected))
+        no_auth_relay = [{"header_names": ["content-type"]}, relay[1]]
+        self.assertTrue(q.genai_gateway_problems(calls, events, no_auth_relay, records, expected))
+        zero_tokens = [events[0] | {"tokens": {"input": 0, "output": 8}}, events[1]]
+        self.assertTrue(q.genai_gateway_problems(calls, zero_tokens, relay, records, expected))
+        incomplete_stream = [calls[0], calls[1] | {"stream_complete": False}]
+        self.assertTrue(q.genai_gateway_problems(incomplete_stream, events, relay, records, expected))
+
+    def test_token_proxy_checks_zero_static_token_and_port_isolation(self):
+        self.assertEqual(
+            q.parse_token_proxy_url("Listening on http://127.0.0.1:43123/ap/local\n"),
+            "http://127.0.0.1:43123/ap/local",
+        )
+        self.assertIsNone(q.parse_token_proxy_url("Listening on http://0.0.0.0:43123/ap/local\n"))
+        harness_env = {
+            "helpers_received": {"token_digests": 2, "aiplex_port": True},
+            "aiplex_token_variable_set": False,
+            "variables_holding_the_token": [],
+            "variables_naming_aiplex": [],
+            "variables_naming_token_proxy": [],
+            "anthropic_base_url": "http://127.0.0.1:51111/anthropic",
+            "google_gemini_base_url": "http://127.0.0.1:51111/genai",
+        }
+        calls = [
+            seen(label="tp1", api="anthropic", model="mock-claude", aiplex_request_id=None),
+            seen(label="tp2", api="genai", model="mock-gemini", aiplex_request_id=None),
+        ]
+        events = [
+            event(control_plane={"plane": "aiplex", "call_id": "tp1" + "a" * 19, "request_id": "req-tp-1"}),
+            event(
+                api="genai",
+                model="mock-gemini",
+                backend="aiplex-local-genai",
+                control_plane={"plane": "aiplex", "call_id": "tp2" + "b" * 19, "request_id": "req-tp-2"},
+            ),
+        ]
+        records = [
+            {
+                "request_id": "req-tp-1",
+                "client_request_id": "tp1" + "a" * 19,
+                "model_id": "mock-claude",
+                "operation": "anthropic.messages",
+                "streaming": False,
+                "http_status": 200,
+            },
+            {
+                "request_id": "req-tp-2",
+                "client_request_id": "tp2" + "b" * 19,
+                "model_id": "mock-gemini",
+                "operation": "models.generateContent",
+                "streaming": False,
+                "http_status": 200,
+            },
+        ]
+        proxy_url = "http://127.0.0.1:43123/ap/local"
+        self.assertEqual(
+            q.token_proxy_problems(proxy_url, {"PATH": "/usr/bin"}, harness_env, calls, events, records, True),
+            [],
+        )
+        self.assertTrue(
+            q.token_proxy_problems(proxy_url, {"AIPLEX_TOKEN": "tok"}, harness_env, calls, events, records, True)
+        )
+        self.assertTrue(
+            q.token_proxy_problems(
+                proxy_url,
+                {"PATH": "/usr/bin"},
+                harness_env | {"variables_naming_token_proxy": ["LEAKED_URL"]},
+                calls,
+                events,
+                records,
+                True,
+            )
+        )
+        self.assertTrue(
+            q.token_proxy_problems(proxy_url, {"PATH": "/usr/bin"}, harness_env, calls, events, records, False)
+        )
+
+    def test_quotaplex_refusal_checks_authoritative_429_and_retry_after(self):
+        calls = [
+            seen(label="q1", api="openai", model="mock-gpt", status=200, aiplex_request_id=None),
+            seen(
+                label="q2",
+                api="openai",
+                model="mock-gpt",
+                status=429,
+                retry_after="3600",
+                aiplex_request_id=None,
+                aiplex_error_code=None,
+            ),
+        ]
+        events = [
+            event(api="openai", model="mock-gpt", backend="aiplex-local-openai", status=200),
+            event(
+                api="openai",
+                model="mock-gpt",
+                backend="aiplex-local-openai",
+                decision="refused",
+                status=429,
+                retry_after=3600.0,
+                control_plane={
+                    "plane": "aiplex",
+                    "call_id": "q2" + "c" * 20,
+                    "request_id": "req-q-2",
+                    "error_code": "QUOTA_BUDGET_EXHAUSTED",
+                },
+            ),
+        ]
+        rec = [{"request_id": "req-q-2", "client_request_id": "q2" + "c" * 20}]
+        self.assertEqual(q.quotaplex_refusal_problems(calls, events, rec, 2, 2), [])
+        # Retrying on the second AIPlex backend, leaking X-Aiplex-Error-Code, dropping Retry-After,
+        # or omitting event retry_after all fail
+        self.assertTrue(q.quotaplex_refusal_problems(calls, [events[0], events[1] | {"failed_over": ["x"]}], rec, 2, 2))
+        self.assertTrue(q.quotaplex_refusal_problems(calls, events, rec * 2, 2, 2))
+        self.assertTrue(q.quotaplex_refusal_problems(calls, events, rec, 2, 3))
+        self.assertTrue(
+            q.quotaplex_refusal_problems(
+                [calls[0], calls[1] | {"aiplex_error_code": "QUOTA_BUDGET_EXHAUSTED"}], events, rec, 2, 2
+            )
+        )
+        self.assertTrue(q.quotaplex_refusal_problems([calls[0], calls[1] | {"retry_after": None}], events, rec, 2, 2))
+        self.assertTrue(
+            q.quotaplex_refusal_problems(
+                calls, [events[0], {k: v for k, v in events[1].items() if k != "retry_after"}], rec, 2, 2
+            )
+        )
+
+    def test_repro_qualify_aiplex_false_green_telemetry_comment(self):
+        written = f'api = "genai"\nmodel = "{q.MODEL_GEMINI}"\n'
+        written_telemetry = '# telemetry disabled\n[models.backends.local]\napi = "anthropic"\n'
+        problems = q.connect_genai_and_telemetry_problems(
+            written=written,
+            written_telemetry=written_telemetry,
+            connect_tel_code=0,
+            validate_tel_code=0,
+            validate_tel_out="ok /tmp/repo/branchyard.toml\n",
+        )
+        self.assertTrue(
+            len(problems) > 0,
+            f"Expected problem when `[models.telemetry]` table is absent, got {problems!r}",
+        )
+        # Empty [models.telemetry] table without backend/endpoint and invalid TOML are also rejected.
+        self.assertTrue(
+            q.connect_genai_and_telemetry_problems(
+                written, written + "\n[models.telemetry]\nprotocol = 'http/protobuf'\n", 0, 0, "ok  branchyard.toml\n"
+            )
+        )
+        self.assertTrue(
+            q.connect_genai_and_telemetry_problems(
+                written, "[models.telemetry\nbroken =", 0, 0, "ok  branchyard.toml\n"
+            )
+        )
+        # Shell commands quote paths containing spaces.
+        dummy = object.__new__(q.Run)
+        dummy.scratch = Path("/tmp/space dir/q")
+        quoted_probe = dummy.probe_command(Path("/tmp/space dir/results.json"), "p1")
+        self.assertIn("'/tmp/space dir/q/harness.py'", quoted_probe)
+        self.assertIn("'/tmp/space dir/results.json'", quoted_probe)
+
+
 if __name__ == "__main__":
     unittest.main()

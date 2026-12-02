@@ -26,6 +26,62 @@
 # Antigravity are corrected where their CLIs were run (`curated` in
 # crates/branchyard-controls/src/catalog.rs).
 
+default_strip_prefixes = ["ANTHROPIC", "CLAUDE", "OPENAI", "CODEX", "GEMINI", "GOOGLE_GEMINI", "AGY", "AIPLEX"]
+
+[[provider]]
+id = "anthropic"
+api = "anthropic"
+host = "api.anthropic.com"
+default_url = "https://api.anthropic.com"
+version_header = ["anthropic-version", "2023-06-01"]
+env_keys = ["ANTHROPIC_API_KEY"]
+direct_hosts = ["api.anthropic.com:443", "console.anthropic.com:443"]
+control_plane_routes = ["POST /v1/messages", "POST /v1/messages/count_tokens", "GET /v1/models"]
+
+[[provider]]
+id = "openai"
+api = "openai"
+host = "api.openai.com"
+default_url = "https://api.openai.com"
+env_keys = ["OPENAI_API_KEY", "CODEX_API_KEY"]
+direct_hosts = ["api.openai.com:443"]
+control_plane_routes = ["POST /v1/chat/completions", "POST /v1/responses", "GET /v1/models"]
+
+[[provider]]
+id = "genai"
+api = "genai"
+host = "generativelanguage.googleapis.com"
+default_url = "https://generativelanguage.googleapis.com"
+env_keys = ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+direct_hosts = ["generativelanguage.googleapis.com:443", "cloudcode-pa.googleapis.com:443", "oauth2.googleapis.com:443"]
+control_plane_routes = ["GET /v1beta/models", "POST /v1beta/models/*:*", "POST /v1beta1/projects/*/locations/*/publishers/*/models/*:*", "POST /v1/projects/*/locations/*/publishers/*/models/*:*", "POST /v*/projects/*/locations/*:*", "GET /v*/projects/*/locations/*:*", "GET /v*:fetchLicenses", "POST /v*:*"]
+
+[[provider]]
+id = "google-businessaicode"
+api = "google-businessaicode"
+host = "cloudcode-pa.googleapis.com"
+default_url = "https://cloudcode-pa.googleapis.com"
+env_keys = ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+direct_hosts = ["cloudcode-pa.googleapis.com:443", "generativelanguage.googleapis.com:443", "oauth2.googleapis.com:443"]
+control_plane_routes = ["GET /v1beta/models", "POST /v1beta/models/*:*", "POST /v1beta1/projects/*/locations/*/publishers/*/models/*:*", "POST /v1/projects/*/locations/*/publishers/*/models/*:*", "POST /v*/projects/*/locations/*:*", "GET /v*/projects/*/locations/*:*", "GET /v*:fetchLicenses", "POST /v*:*"]
+
+[[provider]]
+id = "gemini-openai"
+api = "openai"
+host = "generativelanguage.googleapis.com"
+default_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+default_compat = "gemini"
+env_keys = ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+direct_hosts = ["generativelanguage.googleapis.com:443"]
+
+[[provider]]
+id = "zai"
+api = "openai"
+host = "api.z.ai"
+default_url = "https://api.z.ai/api/coding/paas/v4"
+env_keys = ["ZAI_API_KEY"]
+direct_hosts = ["api.z.ai:443"]
+
 [[harness]]
 id = "claude-code"
 name = "Claude Code"
@@ -38,6 +94,8 @@ models = ["claude-fable-5-1[1m]", "haiku", "opus[1m]", "sonnet"]
 model_flag = "--model"
 resume_flag = "--resume"
 sources = ["emdash:claude", "orca:claude", "orca:claude-agent-teams", "agentapi:claude", "coder:claude-code"]
+model_aliases = { "extra-large" = "claude-fable-5-1", "large" = "claude-opus-5-5", "medium" = "claude-sonnet-5", "small" = "haiku" }
+gateway = { api = "anthropic", base_url_env = "ANTHROPIC_BASE_URL", base_url_suffix = "/anthropic", token_env = "ANTHROPIC_API_KEY", scrub_env = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"], subscription_secrets = ["CLAUDE_CODE_OAUTH_TOKEN"], direct_hosts = ["api.anthropic.com:443", "console.anthropic.com:443"] }
 
 [[harness]]
 id = "codex"
@@ -51,6 +109,7 @@ models = ["gpt-5.5", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astr
 model_flag = "-m"
 resume_flag = "resume"
 sources = ["emdash:codex", "orca:codex", "agentapi:codex"]
+gateway = { api = "openai", base_url_env = "OPENAI_BASE_URL", base_url_suffix = "/openai/v1", token_env = "OPENAI_API_KEY", scrub_env = ["OPENAI_API_KEY", "CODEX_API_KEY"], subscription_secrets = ["CODEX_AUTH"], direct_hosts = ["api.openai.com:443", "chatgpt.com:443", "auth.openai.com:443"] }
 
 [[harness]]
 id = "antigravity"
@@ -64,6 +123,7 @@ models = ["Claude Opus 4.6 (Thinking)", "Claude Sonnet 4.6 (Thinking)", "GPT-OSS
 model_flag = "--model"
 resume_flag = "--conversation="
 sources = ["emdash:antigravity", "orca:antigravity"]
+gateway = { api = "genai", base_url_env = "AGY_LLM_GATEWAY_URL", base_url_suffix = "/genai", token_env = "AGY_LLM_GATEWAY_API_KEY", scrub_env = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_LLM_GATEWAY_URL", "AGY_LLM_GATEWAY_API_KEY"], direct_hosts = ["cloudcode-pa.googleapis.com:443", "generativelanguage.googleapis.com:443", "oauth2.googleapis.com:443"] }
 
 [[harness]]
 id = "oh-my-pi"
@@ -98,6 +158,7 @@ login = "gemini"
 auth_env = ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
 models = []
 sources = ["orca:gemini", "agentapi:gemini"]
+gateway = { api = "genai", base_url_env = "GOOGLE_GEMINI_BASE_URL", base_url_suffix = "/genai", token_env = "GEMINI_API_KEY", scrub_env = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_GCA"], direct_hosts = ["generativelanguage.googleapis.com:443", "cloudcode-pa.googleapis.com:443", "oauth2.googleapis.com:443"] }
 
 [[harness]]
 id = "opencode"

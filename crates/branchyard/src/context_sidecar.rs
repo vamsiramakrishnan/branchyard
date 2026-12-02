@@ -19,7 +19,7 @@ use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -104,6 +104,38 @@ pub(crate) fn enabled() -> bool {
     crate::harness::find_on_path("ctx").is_some()
 }
 
+/// Active Straitjacket run/session identifier for `X-AIPlex-Tags` (`sj_run`),
+/// read from `SJ_RUN`, `STRAITJACKET_RUN`, or a non-`"default"`
+/// `CTX_SESSION_ID` when `BRANCHYARD_CONTEXT_SIDECAR` is not `"off"`.
+pub(crate) fn active_run_id() -> Option<String> {
+    active_run_id_from(
+        std::env::var(ENV_SIDECAR).ok().as_deref(),
+        std::env::var("SJ_RUN").ok().as_deref(),
+        std::env::var("STRAITJACKET_RUN").ok().as_deref(),
+        std::env::var("CTX_SESSION_ID").ok().as_deref(),
+    )
+}
+
+fn active_run_id_from(
+    sidecar: Option<&str>,
+    sj_run: Option<&str>,
+    straitjacket_run: Option<&str>,
+    ctx_session: Option<&str>,
+) -> Option<String> {
+    if sidecar.is_some_and(|v| v.trim().eq_ignore_ascii_case("off")) {
+        return None;
+    }
+    for explicit in [sj_run, straitjacket_run] {
+        if let Some(id) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(id.to_owned());
+        }
+    }
+    ctx_session
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        .map(str::to_owned)
+}
+
 /// Offload oversized `content` to Straitjacket (`ctx intake - --name <label> --json`)
 /// in `worktree` with private ledgers enabled and `CTX_STATE_HOME` pinned to
 /// the engine's resolved store. Returns `None` if disabled, if `ctx` is
@@ -131,7 +163,7 @@ fn offload_with_bin(
     content: &str,
     timeout: Duration,
 ) -> Option<OffloadedHandle> {
-    let mut cmd = Command::new(bin);
+    let mut cmd = branchyard_support::child::command(bin);
     cmd.args(args)
         .current_dir(worktree)
         .env(ENV_PRIVATE_LEDGERS, "1")
@@ -417,6 +449,24 @@ mod tests {
             started.elapsed() < Duration::from_secs(2),
             "grandchild holding stdout exceeded deadline: {:?}",
             started.elapsed()
+        );
+    }
+
+    #[test]
+    fn active_run_id_prefers_sj_run_skips_default_session_and_honors_off() {
+        assert_eq!(active_run_id_from(None, None, None, None), None);
+        assert_eq!(active_run_id_from(None, None, None, Some("default")), None);
+        assert_eq!(
+            active_run_id_from(None, None, None, Some("sess-99")),
+            Some("sess-99".to_owned())
+        );
+        assert_eq!(
+            active_run_id_from(None, Some("sj-1"), Some("sj-2"), Some("sess-99")),
+            Some("sj-1".to_owned())
+        );
+        assert_eq!(
+            active_run_id_from(Some("off"), Some("sj-1"), None, Some("sess-99")),
+            None
         );
     }
 }

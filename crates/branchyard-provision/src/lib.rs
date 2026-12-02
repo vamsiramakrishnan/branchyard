@@ -78,6 +78,7 @@ use std::path::PathBuf;
 
 pub use branchyard_harness::profiles::Protocol;
 pub use branchyard_harness::{Instructions, McpServer, RemoteMcpServer, RemoteTransport};
+pub use branchyard_support::time::{valid_timezone, valid_weekday};
 use serde::{Deserialize, Serialize};
 
 /// Claude Code's switch that hides its credentials from the commands its
@@ -561,10 +562,20 @@ impl Effort {
 pub struct Telemetry {
     /// `false` turns the harness's export off where it can be told to.
     pub enabled: bool,
-    /// OTLP/gRPC collector, as the harness reaches it. Unset:
+    /// OTLP collector endpoint, as the harness reaches it. Unset:
     /// [`Telemetry::DEFAULT_ENDPOINT`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
+    /// OTLP transport protocol: `"grpc"`, `"http/protobuf"` or `"http/json"`.
+    /// When `None`, inferred from the endpoint port (`"grpc"` on `*4317`,
+    /// `"http/protobuf"` otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    /// Optional environment variable name carrying a bearer token for Codex's
+    /// `[otel]` exporter headers (`Authorization = "Bearer ${VAR}"`), never a
+    /// literal secret value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer_token_env: Option<String>,
 }
 
 impl Telemetry {
@@ -577,11 +588,15 @@ impl Telemetry {
             return Ok(Telemetry {
                 enabled: false,
                 endpoint: None,
+                protocol: None,
+                bearer_token_env: None,
             });
         }
         let telemetry = Telemetry {
             enabled: true,
             endpoint: Some(text.to_owned()),
+            protocol: None,
+            bearer_token_env: None,
         };
         telemetry.check()?;
         Ok(telemetry)
@@ -598,11 +613,53 @@ impl Telemetry {
                 ));
             }
         }
+        if let Some(proto) = &self.protocol {
+            if !matches!(proto.as_str(), "grpc" | "http/protobuf" | "http/json") {
+                return Err(format!(
+                    "telemetry protocol is `grpc`, `http/protobuf` or `http/json`, not {proto:?}"
+                ));
+            }
+        }
+        if let Some(var) = &self.bearer_token_env {
+            check_variable_name(var)
+                .map_err(|why| format!("telemetry bearer_token_env {var:?} {why}"))?;
+        }
         Ok(())
     }
 
     pub fn endpoint(&self) -> &str {
         self.endpoint.as_deref().unwrap_or(Self::DEFAULT_ENDPOINT)
+    }
+
+    /// Resolved OTLP transport protocol (`"grpc"`, `"http/protobuf"` or
+    /// `"http/json"`).
+    pub fn resolved_protocol(&self) -> &str {
+        if let Some(proto) = &self.protocol {
+            return proto.as_str();
+        }
+        let endpoint = self.endpoint();
+        let authority = endpoint
+            .strip_prefix("http://")
+            .or_else(|| endpoint.strip_prefix("https://"))
+            .and_then(|rest| rest.split('/').next())
+            .unwrap_or("");
+        let port = authority.rsplit_once(':').map_or("", |(_, p)| p);
+        if port.ends_with("4317") {
+            "grpc"
+        } else {
+            "http/protobuf"
+        }
+    }
+
+    /// Signal-specific HTTP endpoint (`{base}/v1/{signal}`) when `endpoint`
+    /// has no `/v1/` suffix already.
+    pub fn signal_endpoint(&self, signal: &str) -> String {
+        let base = self.endpoint().trim_end_matches('/');
+        if base.ends_with(&format!("/v1/{signal}")) {
+            base.to_owned()
+        } else {
+            format!("{base}/v1/{signal}")
+        }
     }
 }
 
@@ -931,6 +988,9 @@ pub struct Session {
     /// own or the task's override: the ones that keep the harness asking
     /// Branchyard (Gemini CLI's `--approval-mode default --policy FILE`).
     pub args: Vec<String>,
+    /// Skip any profile-pinned ACP API-key `authenticate` handshake when the
+    /// harness is configured with LLM gateway authentication.
+    pub skip_acp_auth: bool,
 }
 
 /// The MCP configuration as a file the harness reads, mode 0600: in the
@@ -1572,6 +1632,8 @@ mod tests {
             telemetry: Some(Telemetry {
                 enabled: false,
                 endpoint: None,
+                protocol: None,
+                bearer_token_env: None,
             }),
             ..Provisioning::default()
         };

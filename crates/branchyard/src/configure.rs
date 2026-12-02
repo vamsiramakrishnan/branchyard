@@ -73,19 +73,28 @@ pub(crate) struct Configured {
     pub options: TaskOptions,
 }
 
+/// Options controlling host-command trust during [`Yard::configure_with`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConfigureOptions {
+    /// Whether host subprocesses in `[models]` (`key_command` and managed
+    /// `token_proxy`) have been verified as trusted to run.
+    pub commands_trusted: bool,
+}
+
 impl Yard {
     /// [`Yard::open`], then [`Yard::configure`] with the files that apply
     /// to the repository ([`Yard::configuration`]), or with an empty
     /// configuration when there are none, which still finds a connector
-    /// gateway registered for the yard. What `by` does for every command
-    /// run outside a harness.
+    /// gateway registered for the yard. Host subprocesses in `[models]`
+    /// default to untrusted (`commands_trusted = false`) unless explicitly
+    /// verified against the trust store via [`Yard::configure_with`].
     pub fn open_configured(path: impl AsRef<Path>) -> Result<Yard, Error> {
         let yard = Yard::open(path)?;
         let config = yard
             .configuration()?
             .map(|effective| effective.config)
             .unwrap_or_default();
-        yard.configure(&config)?;
+        yard.configure_with(&config, ConfigureOptions::default())?;
         Ok(yard)
     }
 
@@ -106,7 +115,17 @@ impl Yard {
     /// [`fill_provisioning`] when it runs). A section that describes
     /// nothing usable is an error naming it, and nothing is changed.
     pub fn configure(&self, config: &ProjectConfig) -> Result<(), Error> {
-        apply(self, config)
+        self.configure_with(config, ConfigureOptions::default())
+    }
+
+    /// Like [`Yard::configure`], with explicit [`ConfigureOptions`] (such as
+    /// verified `commands_trusted` from `trusted-workspaces.json`).
+    pub fn configure_with(
+        &self,
+        config: &ProjectConfig,
+        options: ConfigureOptions,
+    ) -> Result<(), Error> {
+        apply(self, config, options)
     }
 
     /// The configuration [`Yard::configure`] gave this yard, if any.
@@ -125,7 +144,7 @@ impl Yard {
 }
 
 /// [`Yard::configure`]: everything checked first, then given to the yard.
-fn apply(yard: &Yard, config: &ProjectConfig) -> Result<(), Error> {
+fn apply(yard: &Yard, config: &ProjectConfig, opts: ConfigureOptions) -> Result<(), Error> {
     let host = sandbox_host(&config.connectors)?;
     let gateway = locate_gateway(yard, &config.connectors)?
         .map(|at| connector_gateway(yard, &config.connectors, &at))
@@ -142,7 +161,13 @@ fn apply(yard: &Yard, config: &ProjectConfig) -> Result<(), Error> {
     // found here, else the one the yard already has.
     let existing = yard.connectors();
     let signer = signer(yard, gateway.as_ref().or(existing.as_deref()))?;
-    let models = model_gateway_signed(yard, &config.models, &config.secrets, signer)?;
+    let models = model_gateway_signed(
+        yard,
+        &config.models,
+        &config.secrets,
+        signer,
+        opts.commands_trusted,
+    )?;
     let knowledge = match config.knowledge.is_empty() {
         true => None,
         false => Some(knowledge_settings(&config.knowledge)?),
@@ -448,7 +473,7 @@ pub fn model_gateway(
 ) -> Result<Option<models::Gateway>, Error> {
     let connectors = yard.connectors();
     let signer = signer(yard, connectors.as_deref())?;
-    model_gateway_signed(yard, config, secrets, signer)
+    model_gateway_signed(yard, config, secrets, signer, false)
 }
 
 fn model_gateway_signed(
@@ -456,6 +481,7 @@ fn model_gateway_signed(
     config: &ModelsConfig,
     secrets: &BTreeMap<String, String>,
     signer: Signer,
+    commands_trusted: bool,
 ) -> Result<Option<models::Gateway>, Error> {
     if config.backends.is_empty() {
         return Ok(None);
@@ -464,6 +490,7 @@ fn model_gateway_signed(
     let root = yard.root();
     let gateway = models::Gateway::new(&engine, signer, |name| key_source(root, secrets, name))
         .map_err(|e| section("[models]", e))?
+        .with_commands_trusted(commands_trusted && !yard.hub.scripts_denied())
         // What the routes leave unreached beside a control plane, said on
         // each turn's branch: `by doctor` is not the only place to hear it.
         .noting(config.route_notes());

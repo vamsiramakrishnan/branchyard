@@ -622,7 +622,7 @@ pub fn calls(events: &[RecordedEvent]) -> BTreeMap<String, ModelCall> {
         .iter()
         .filter_map(|e| match &e.activity {
             Activity::Model(m) => match m.as_ref() {
-                ModelActivity::Call(call) => Some((call.model.clone(), call.clone())),
+                ModelActivity::Call(call) => Some((call.model.clone(), (**call).clone())),
                 _ => None,
             },
             _ => None,
@@ -636,7 +636,7 @@ pub fn all_calls(events: &[RecordedEvent]) -> Vec<ModelCall> {
         .iter()
         .filter_map(|e| match &e.activity {
             Activity::Model(m) => match m.as_ref() {
-                ModelActivity::Call(call) => Some(call.clone()),
+                ModelActivity::Call(call) => Some((**call).clone()),
                 _ => None,
             },
             _ => None,

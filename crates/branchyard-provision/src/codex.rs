@@ -127,18 +127,58 @@ pub fn otel_section(telemetry: &Telemetry) -> String {
         return "[otel]\nexporter = \"none\"\nmetrics_exporter = \"none\"\ntrace_exporter = \"none\"\n"
             .into();
     }
-    let endpoint = toml::escape(telemetry.endpoint());
-    let exporter = "otlp-grpc";
-    [
+    let proto = telemetry.resolved_protocol();
+    let mut lines = vec![
         "[otel]".to_owned(),
         "environment = \"production\"".to_owned(),
         "log_user_prompt = false".to_owned(),
-        format!("metrics_exporter.\"{exporter}\".endpoint = \"{endpoint}\""),
-        format!("exporter.\"{exporter}\".endpoint = \"{endpoint}\""),
-        format!("trace_exporter.\"{exporter}\".endpoint = \"{endpoint}\""),
-    ]
-    .join("\n")
-        + "\n"
+    ];
+    if proto == "grpc" {
+        let endpoint = toml::escape(telemetry.endpoint());
+        lines.push(format!(
+            "metrics_exporter.\"otlp-grpc\".endpoint = \"{endpoint}\""
+        ));
+        lines.push(format!("exporter.\"otlp-grpc\".endpoint = \"{endpoint}\""));
+        lines.push(format!(
+            "trace_exporter.\"otlp-grpc\".endpoint = \"{endpoint}\""
+        ));
+        if let Some(var) = &telemetry.bearer_token_env {
+            let hdr = format!("{{ Authorization = \"Bearer ${{{var}}}\" }}");
+            lines.push(format!("metrics_exporter.\"otlp-grpc\".headers = {hdr}"));
+            lines.push(format!("exporter.\"otlp-grpc\".headers = {hdr}"));
+            lines.push(format!("trace_exporter.\"otlp-grpc\".headers = {hdr}"));
+        }
+    } else {
+        let wire = if proto == "http/json" {
+            "json"
+        } else {
+            "binary"
+        };
+        let metrics_ep = toml::escape(&telemetry.signal_endpoint("metrics"));
+        let logs_ep = toml::escape(&telemetry.signal_endpoint("logs"));
+        let traces_ep = toml::escape(&telemetry.signal_endpoint("traces"));
+        lines.push(format!(
+            "metrics_exporter.\"otlp-http\".endpoint = \"{metrics_ep}\""
+        ));
+        lines.push(format!(
+            "metrics_exporter.\"otlp-http\".protocol = \"{wire}\""
+        ));
+        lines.push(format!("exporter.\"otlp-http\".endpoint = \"{logs_ep}\""));
+        lines.push(format!("exporter.\"otlp-http\".protocol = \"{wire}\""));
+        lines.push(format!(
+            "trace_exporter.\"otlp-http\".endpoint = \"{traces_ep}\""
+        ));
+        lines.push(format!(
+            "trace_exporter.\"otlp-http\".protocol = \"{wire}\""
+        ));
+        if let Some(var) = &telemetry.bearer_token_env {
+            let hdr = format!("{{ Authorization = \"Bearer ${{{var}}}\" }}");
+            lines.push(format!("metrics_exporter.\"otlp-http\".headers = {hdr}"));
+            lines.push(format!("exporter.\"otlp-http\".headers = {hdr}"));
+            lines.push(format!("trace_exporter.\"otlp-http\".headers = {hdr}"));
+        }
+    }
+    lines.join("\n") + "\n"
 }
 
 /// The edits that keep Codex asking Branchyard: the permission profile as
@@ -313,6 +353,8 @@ mod tests {
         Some(Telemetry {
             enabled: true,
             endpoint: Some(endpoint.into()),
+            protocol: None,
+            bearer_token_env: None,
         })
     }
 
@@ -330,6 +372,18 @@ mod tests {
             assert!(section.contains(line), "{line}");
         }
         assert!(!section.contains("statsig"));
+
+        let http_section = otel_section(&Telemetry {
+            enabled: true,
+            endpoint: Some("http://127.0.0.1:41100/otlp".into()),
+            protocol: Some("http/protobuf".into()),
+            bearer_token_env: Some("OPENAI_API_KEY".into()),
+        });
+        assert!(http_section
+            .contains("exporter.\"otlp-http\".endpoint = \"http://127.0.0.1:41100/otlp/v1/logs\""));
+        assert!(http_section.contains("exporter.\"otlp-http\".protocol = \"binary\""));
+        assert!(http_section.contains("Authorization = \"Bearer ${OPENAI_API_KEY}\""));
+        assert!(http_section.contains("log_user_prompt = false"));
     }
 
     #[test]
@@ -340,6 +394,8 @@ mod tests {
             Some(Telemetry {
                 enabled: false,
                 endpoint: None,
+                protocol: None,
+                bearer_token_env: None,
             }),
         );
         for line in [
@@ -360,6 +416,8 @@ mod tests {
             url: "http://127.0.0.1:41100/".into(),
             anthropic: true,
             openai: true,
+            genai: false,
+            business_ai_code: false,
         });
         let plan = Codex.plan(&context).unwrap();
         let file = plan.files.iter().find(|f| f.path == CONFIG).unwrap();
@@ -384,6 +442,8 @@ mod tests {
             url: "http://127.0.0.1:41100".into(),
             anthropic: true,
             openai: false,
+            genai: false,
+            business_ai_code: false,
         });
         let plan = Codex.plan(&context).unwrap();
         let file = plan.files.iter().find(|f| f.path == CONFIG).unwrap();
