@@ -559,7 +559,7 @@ pub(crate) fn prepare(
         ),
         model: spec.model.clone(),
         effort: spec.effort,
-        telemetry: spec.telemetry.clone().or(gateway_telemetry),
+        telemetry: gateway_telemetry.or_else(|| spec.telemetry.clone()),
         permissions: Some(crate::policy::permissions(policy, by)),
         installed: private.map(apply::installed).unwrap_or_default(),
         subprocess_isolation: !placement::sandboxed(record.provider.as_ref())
