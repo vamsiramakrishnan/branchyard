@@ -52,26 +52,37 @@ impl Sources<'_> {
             ForTurn::Nothing | ForTurn::Withheld(_) => Vec::new(),
         };
         let user = self.user.map(UserSet::entries).unwrap_or_default();
-        let aiplex = self
-            .aiplex
-            .map(crate::skills::AiplexSet::entries)
-            .unwrap_or_default();
         let mut out: Vec<ManifestSkill> = repository
             .into_iter()
             .chain(user)
-            .chain(aiplex)
             .map(|entry| ManifestSkill {
                 id: entry.label(),
                 digest: entry.digest,
                 source: entry.source,
+                aiplex_request_id: None,
             })
             .collect();
         if let Some(aiplex_set) = self.aiplex {
+            for item in &aiplex_set.skills {
+                let entry = item.skill.entry(Source::Aiplex);
+                out.push(ManifestSkill {
+                    id: entry.label(),
+                    digest: entry.digest,
+                    source: Source::Aiplex,
+                    aiplex_request_id: item
+                        .meta
+                        .request_id
+                        .as_deref()
+                        .filter(|id| crate::models::gateway::request_id_ok(id))
+                        .map(str::to_owned),
+                });
+            }
             for tampered in &aiplex_set.tampered {
                 out.push(ManifestSkill {
                     id: branchyard_provision::skillset::label(Source::Aiplex, &tampered.name),
                     digest: tampered.expected_digest.clone(),
                     source: Source::Aiplex,
+                    aiplex_request_id: None,
                 });
             }
         }
@@ -170,6 +181,10 @@ pub struct ManifestSkill {
     /// every entry was a built-in skill, and written only for the rest.
     #[serde(default, skip_serializing_if = "Source::is_built_in")]
     pub source: Source,
+    /// Ledger `request_id` recorded when this exact `aiplex:<name>` skill
+    /// version was pulled, used for version-exact outcome feedback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aiplex_request_id: Option<String>,
 }
 
 impl ManifestSkill {
@@ -179,6 +194,7 @@ impl ManifestSkill {
             id: id.into(),
             digest: digest.into(),
             source: Source::BuiltIn,
+            aiplex_request_id: None,
         }
     }
 }
@@ -286,10 +302,11 @@ impl TurnManifest {
             .map(|skill| skill.id.as_str())
             .collect();
         built_in.sort_unstable();
-        let custom: Vec<&ManifestSkill> = self
+        let custom: Vec<(&Source, &str, &str)> = self
             .mounted
             .iter()
             .filter(|skill| skill.source != Source::BuiltIn)
+            .map(|skill| (&skill.source, skill.id.as_str(), skill.digest.as_str()))
             .collect();
         serde_json::json!({
             "actor": self.actor,
@@ -575,6 +592,7 @@ mod tests {
             id: "user:memory-parser".into(),
             digest: "u1".into(),
             source: Source::User,
+            aiplex_request_id: None,
         });
         assert!(!m.same_tools(&mine));
         let mut edited = mine.clone();
@@ -585,6 +603,7 @@ mod tests {
             id: "repository:style".into(),
             digest: "r1".into(),
             source: Source::Repository,
+            aiplex_request_id: None,
         });
         assert!(!m.same_tools(&repository));
         assert_eq!(mine.mounted_from(Source::User).count(), 1);
@@ -617,6 +636,7 @@ mod tests {
                 id: "repository:style".into(),
                 digest: "r1".into(),
                 source: Source::Repository,
+                aiplex_request_id: None,
             },
         ];
         let text = serde_json::to_string(&m).unwrap();

@@ -2010,7 +2010,7 @@ by skills publish [OPTIONS] <PATH>
 | `--visibility <VISIBILITY>` | Sharing visibility: private, shared or tenant (one of `private`, `shared`, `tenant`) (default `private`) |
 | `--group <GROUP>` | Owning group identifier when publishing on behalf of a group |
 | `--agent <AGENT>` | Creating or owning agent identifier when publishing for an agent |
-| `--share <GRANT>` | Sharing grant (`<principal\|group\|agent\|client>:<subject>:<read,use,fork>`). Repeatable |
+| `--share <GRANT>` | Sharing grant (`<principal\|group\|agent\|client>:<subject>:<read,use,fork,invoke,manage>`). Repeatable |
 | `--backend <BACKEND>` | AIPlex `[models.backends.<name>]` entry |
 
 ### `by skills share`
@@ -2025,7 +2025,7 @@ by skills share [OPTIONS] <NAME>
 |---|---|
 | `<NAME>` | Skill id on AIPlex |
 | `--visibility <VISIBILITY>` | Updated visibility: private, shared or tenant (one of `private`, `shared`, `tenant`) |
-| `--grant <GRANT>` | Grant (`<principal\|group\|agent\|client>:<subject>:<read,use,fork>`). Repeatable |
+| `--grant <GRANT>` | Grant (`<principal\|group\|agent\|client>:<subject>:<read,use,fork,invoke,manage>`). Repeatable |
 | `--backend <BACKEND>` | AIPlex `[models.backends.<name>]` entry |
 
 ### `by skills fork`

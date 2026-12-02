@@ -4049,8 +4049,20 @@ pub const REMOTE_VARIABLES: &[(&str, &str)] = &[
     ("remote.ca_file", "BRANCHYARD_CA_FILE"),
 ];
 
+fn skills_tier_rank(tier: &str) -> Option<u8> {
+    match tier {
+        "unverified" => Some(1),
+        "emerging" => Some(2),
+        "trusted" => Some(3),
+        "verified" => Some(4),
+        _ => None,
+    }
+}
+
 /// Merge layers, later ones winning key by key, then the variables `env`
-/// returns (only [`REMOTE_VARIABLES`] are asked for).
+/// returns (only [`REMOTE_VARIABLES`] are asked for). `[skills]` trust-floor
+/// thresholds merge monotonically so a project `branchyard.toml` can only
+/// tighten, never weaken, the user's `[skills]` policy.
 pub fn merge(
     layers: &[(Source, ProjectConfig)],
     env: impl Fn(&str) -> Option<String>,
@@ -4059,6 +4071,10 @@ pub fn merge(
     let mut sources = BTreeMap::new();
     let mut project_touches_model_commands = false;
     let mut merged_telemetry: Option<ModelTelemetryConfig> = None;
+    let mut skills_min_tier: Option<(String, Source)> = None;
+    let mut skills_min_uses: Option<(u64, Source)> = None;
+    let mut skills_min_principals: Option<(u64, Source)> = None;
+    let mut skills_require_attested: Option<(bool, Source)> = None;
     for (source, layer) in layers {
         if matches!(source, Source::Project { .. }) {
             project_touches_model_commands = layer.models.backends.values().any(|b| {
@@ -4084,6 +4100,47 @@ pub fn merge(
             }
             merged_telemetry = Some(next);
         }
+        if let Some(tier) = &layer.skills.min_trust_tier {
+            let replace = match &skills_min_tier {
+                None => true,
+                Some((prev, _)) => match (skills_tier_rank(prev), skills_tier_rank(tier)) {
+                    (Some(prev_r), Some(next_r)) => next_r >= prev_r,
+                    // Preserve invalid tier strings so `SkillsConfig::check` rejects fail-closed.
+                    (_, None) => true,
+                    (None, Some(_)) => false,
+                },
+            };
+            if replace {
+                skills_min_tier = Some((tier.clone(), source.clone()));
+            }
+        }
+        if let Some(uses) = layer.skills.min_verified_uses {
+            if skills_min_uses
+                .as_ref()
+                .is_none_or(|(prev, _)| uses >= *prev)
+            {
+                skills_min_uses = Some((uses, source.clone()));
+            }
+        }
+        if let Some(principals) = layer.skills.min_distinct_principals {
+            if skills_min_principals
+                .as_ref()
+                .is_none_or(|(prev, _)| principals >= *prev)
+            {
+                skills_min_principals = Some((principals, source.clone()));
+            }
+        }
+        if let Some(attested) = layer.skills.require_attested {
+            let replace = match &skills_require_attested {
+                None => true,
+                Some((prev, _)) => !*prev || attested,
+            };
+            if replace {
+                let effective =
+                    skills_require_attested.as_ref().is_some_and(|(p, _)| *p) || attested;
+                skills_require_attested = Some((effective, source.clone()));
+            }
+        }
         for (key, value) in layer.flatten() {
             flat.insert(key.clone(), value);
             sources.insert(key, source.clone());
@@ -4103,6 +4160,22 @@ pub fn merge(
     let mut config = ProjectConfig::unflatten(&flat)?;
     if let Some(tel) = merged_telemetry {
         config.models.telemetry = Some(tel);
+    }
+    if let Some((tier, src)) = skills_min_tier {
+        config.skills.min_trust_tier = Some(tier);
+        sources.insert("skills.min_trust_tier".to_owned(), src);
+    }
+    if let Some((uses, src)) = skills_min_uses {
+        config.skills.min_verified_uses = Some(uses);
+        sources.insert("skills.min_verified_uses".to_owned(), src);
+    }
+    if let Some((principals, src)) = skills_min_principals {
+        config.skills.min_distinct_principals = Some(principals);
+        sources.insert("skills.min_distinct_principals".to_owned(), src);
+    }
+    if let Some((attested, src)) = skills_require_attested {
+        config.skills.require_attested = Some(attested);
+        sources.insert("skills.require_attested".to_owned(), src);
     }
     let project_models_commands_digest = if project_touches_model_commands {
         config.models.commands_digest()

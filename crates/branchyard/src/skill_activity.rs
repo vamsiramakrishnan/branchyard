@@ -436,6 +436,7 @@ mod tests {
                     id: "user:memory-parser".into(),
                     digest: "d-mine".into(),
                     source: Source::User,
+                    aiplex_request_id: None,
                 },
             ],
             image: None,

@@ -1480,9 +1480,10 @@ fn turn_tags(state: &TurnState) -> Option<String> {
 }
 
 /// Whether `id` is a request id both sides keep: 1 to 128 of
-/// `A-Z a-z 0-9 - _ . :`.
+/// `A-Z a-z 0-9 - _ . :`, excluding `.` and `..` dot-segments.
 pub(crate) fn request_id_ok(id: &str) -> bool {
     (1..=128).contains(&id.len())
+        && !matches!(id, "." | "..")
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
@@ -1528,6 +1529,34 @@ fn fit_tag_name(value: &str) -> String {
     let suffix = &hash[..8];
     let prefix = value[..(MAX_TAG_VALUE - 9)].trim_end();
     format!("{prefix}-{suffix}")
+}
+
+/// Fit a `+`-delimited `by_skills` list (`aiplex:s00+aiplex:s01+...`) into
+/// [`MAX_TAG_VALUE`] (64) bytes cleanly on whole `+` skill boundaries so
+/// downstream ledger ingestion never sees half-sliced or `+-<hash>` skill IDs.
+fn fit_skills_tag(value: &str) -> String {
+    if value.len() <= MAX_TAG_VALUE || value.trim().is_empty() || !tag_chars_ok(value) {
+        return value.to_owned();
+    }
+    let mut out = String::new();
+    for item in value.split('+').filter(|s| !s.is_empty()) {
+        let next_len = if out.is_empty() {
+            item.len()
+        } else {
+            out.len() + 1 + item.len()
+        };
+        if next_len > MAX_TAG_VALUE {
+            if out.is_empty() {
+                return fit_tag_name(item);
+            }
+            break;
+        }
+        if !out.is_empty() {
+            out.push('+');
+        }
+        out.push_str(item);
+    }
+    out
 }
 
 /// Full `X-AIPlex-Tags` formatter including `by_dag`, `sj_run`, and custom
@@ -1579,7 +1608,7 @@ pub(crate) fn tags_with_skills(
         .skills
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(fit_tag_name);
+        .map(fit_skills_tag);
     let sj = optional
         .sj_run
         .map(str::trim)
@@ -1614,7 +1643,7 @@ pub(crate) fn tags_with_skills(
 /// `by_dag=<root>`): branch/dag names longer than 64 bytes are safely
 /// shortened with a deterministic hash suffix; invalid or whitespace-only
 /// values are omitted with their key, and keys are dropped from the end until
-/// the whole is at most 512 bytes. `None` when no tag is left.
+/// at most 8 pairs and at most 512 bytes remain. `None` when no tag is left.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn tags_with_dag(
     branch: &str,
@@ -1637,6 +1666,9 @@ pub(crate) fn tags(branch: &str, turn: u32, harness: &str) -> Option<String> {
     tags_with_dag(branch, turn, harness, None)
 }
 
+/// Maximum number of `key=value` pairs AIPlex's `usageledger.MaxTags` accepts.
+const MAX_TAG_PAIRS: usize = 8;
+
 /// `key=value` pairs joined by commas, under [`tags_with_dag`]'s rules.
 fn fit_tags(pairs: &[(&str, &str)]) -> Option<String> {
     let mut parts: Vec<String> = pairs
@@ -1644,7 +1676,7 @@ fn fit_tags(pairs: &[(&str, &str)]) -> Option<String> {
         .filter(|(_, value)| tag_value_ok(value))
         .map(|(key, value)| format!("{key}={value}"))
         .collect();
-    while parts.join(",").len() > MAX_TAGS {
+    while parts.len() > MAX_TAG_PAIRS || parts.join(",").len() > MAX_TAGS {
         parts.pop();
     }
     (!parts.is_empty()).then(|| parts.join(","))

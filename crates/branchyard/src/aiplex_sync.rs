@@ -271,13 +271,13 @@ pub struct ShareGrant {
     pub subject_kind: String,
     /// Subject identifier.
     pub subject: String,
-    /// Allowed verbs: subset of `["read", "use", "fork"]`.
+    /// Allowed verbs: subset of `["read", "use", "fork", "invoke", "manage"]`.
     pub verbs: Vec<String>,
 }
 
 impl ShareGrant {
     /// Parse a CLI grant specification `<kind>:<subject>:<verb1,verb2,...>`
-    /// such as `principal:alice:read,use,fork` or `group:eng:read,use`.
+    /// such as `principal:alice:read,use,fork` or `group:eng:read,invoke`.
     pub fn parse(spec: &str) -> Result<ShareGrant, String> {
         let mut parts = spec.splitn(3, ':');
         let (Some(kind), Some(subject), Some(verbs_raw)) =
@@ -301,9 +301,9 @@ impl ShareGrant {
         let mut verbs = Vec::new();
         for verb in verbs_raw.split(',') {
             let v = verb.trim();
-            if !matches!(v, "read" | "use" | "fork") {
+            if !matches!(v, "read" | "use" | "fork" | "invoke" | "manage") {
                 return Err(format!(
-                    "grant {spec:?}: verb {v:?} must be read, use, or fork"
+                    "grant {spec:?}: verb {v:?} must be read, use, fork, invoke, or manage"
                 ));
             }
             if !verbs.iter().any(|existing| existing == v) {
@@ -481,7 +481,7 @@ pub struct SkillBundleResponse {
     pub files: Vec<BundleFile>,
 }
 
-/// Request body for `POST {ap_url}/skills` and `POST {ap_url}/skills/{id}/versions`.
+/// Request body for `POST {ap_url}/skills`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublishSkillRequest {
     /// Skill identifier.
@@ -504,19 +504,36 @@ pub struct PublishSkillRequest {
     pub files: Vec<BundleFile>,
 }
 
+/// Request body for `POST {ap_url}/skills/{id}/versions` (strictly omitting
+/// create-only fields rejected by AIPlex's `DisallowUnknownFields` decoder).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishSkillVersionRequest {
+    /// Version string.
+    pub version: String,
+    /// Skill description for this version.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Optional release notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    /// Bundle files.
+    pub files: Vec<BundleFile>,
+}
+
 /// Response from publishing or versioning a skill on AIPlex.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PublishedSkillResponse {
     /// Skill identifier.
+    #[serde(default)]
     pub id: String,
     /// Skill name.
     #[serde(default)]
     pub name: String,
-    /// Published version.
-    #[serde(default)]
+    /// Published version (`version` or `latest_version`).
+    #[serde(default, alias = "latest_version")]
     pub version: String,
-    /// Canonical `sha256:<64hex>` digest.
-    #[serde(default)]
+    /// Canonical `sha256:<64hex>` digest (`digest` or `latest_digest`).
+    #[serde(default, alias = "latest_digest")]
     pub digest: String,
     /// Sharing visibility.
     #[serde(default)]
@@ -557,21 +574,22 @@ pub struct ForkResourceRequest {
     pub visibility: Option<ShareVisibility>,
 }
 
-/// Summary of an `AgentPlex` shared agent from `GET {ap_url}/agents` or
-/// `POST {ap_url}/agents/shared`.
+/// Summary of an `AgentPlex` shared or connected agent from `GET {ap_url}/agents`
+/// or `POST {ap_url}/agents/shared`.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SharedAgentSummary {
-    /// Agent identifier.
+    /// Agent identifier (empty on connected A2A agents that key by `name`).
+    #[serde(default)]
     pub id: String,
-    /// Display name.
+    /// Display or connected agent name.
     #[serde(default)]
     pub name: String,
     /// Description of what the agent does.
     #[serde(default)]
     pub description: String,
     /// Version string, when versioned.
-    #[serde(default)]
+    #[serde(default, alias = "latest_version")]
     pub version: String,
     /// Owner metadata.
     #[serde(default)]
@@ -599,12 +617,15 @@ pub struct AgentListResponse {
 }
 
 impl AgentListResponse {
-    /// Find an agent by `id` across `shared_agents` and `agents`.
+    /// Find an agent by `id` or `name` across `shared_agents` and `agents`.
     pub fn find(&self, id: &str) -> Option<&SharedAgentSummary> {
+        if id.is_empty() {
+            return None;
+        }
         self.shared_agents
             .iter()
             .chain(&self.agents)
-            .find(|a| a.id == id || a.name == id)
+            .find(|a| (!a.id.is_empty() && a.id == id) || (!a.name.is_empty() && a.name == id))
     }
 }
 
@@ -880,12 +901,112 @@ fn rewrite_frontmatter_name(text: &str, from: &str, to: &str) -> String {
     out
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct LocalPullReceipt {
+    skill_name: String,
+    aiplex_digest: String,
+    branchyard_digest: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    trust_digest: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PullReceiptState {
+    Verified,
+    Missing,
+    Tampered { expected_branchyard_digest: String },
+}
+
+fn receipts_dir() -> PathBuf {
+    if let Some(path) = std::env::var_os("BRANCHYARD_TRUST_FILE").filter(|v| !v.is_empty()) {
+        return PathBuf::from(path).with_file_name("aiplex-skill-receipts");
+    }
+    branchyard_config::user_file().with_file_name("aiplex-skill-receipts")
+}
+
+fn receipt_file_for(cache_root: &Path, name: &str) -> PathBuf {
+    let canonical = std::fs::canonicalize(cache_root).unwrap_or_else(|_| cache_root.to_path_buf());
+    let mut hasher = Sha256::new();
+    hasher.update(b"branchyard-aiplex-pull-receipt-v1\0");
+    hasher.update(canonical.as_os_str().as_encoded_bytes());
+    hasher.update(b"\0");
+    hasher.update(name.as_bytes());
+    receipts_dir().join(format!("{}.json", hex::encode(hasher.finalize())))
+}
+
+fn write_pull_receipt(cache_root: &Path, name: &str, meta: &AiplexSkillMeta) -> Result<(), Error> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let path = receipt_file_for(cache_root, name);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let receipt = LocalPullReceipt {
+        skill_name: name.to_owned(),
+        aiplex_digest: meta.aiplex_digest.clone(),
+        branchyard_digest: meta.branchyard_digest.clone(),
+        trust_digest: meta
+            .trust
+            .as_ref()
+            .map_or_else(String::new, |t| t.digest.clone()),
+    };
+    let payload = serde_json::to_vec_pretty(&receipt).map_err(|e| Error::State(e.to_string()))?;
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.tmp.{}.{n}", std::process::id()));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(&payload))
+        .and_then(|()| std::fs::rename(&tmp, &path));
+    if let Err(err) = written {
+        branchyard_support::best_effort(
+            "remove temporary aiplex pull receipt",
+            std::fs::remove_file(&tmp),
+        );
+        return Err(Error::Io(err));
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_pull_receipt(
+    cache_root: &Path,
+    name: &str,
+    meta: &AiplexSkillMeta,
+) -> PullReceiptState {
+    let path = receipt_file_for(cache_root, name);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return PullReceiptState::Missing;
+    };
+    let Ok(receipt) = serde_json::from_str::<LocalPullReceipt>(&raw) else {
+        return PullReceiptState::Missing;
+    };
+    let meta_trust_digest = meta.trust.as_ref().map_or("", |t| t.digest.as_str());
+    if receipt.skill_name == name
+        && receipt.aiplex_digest == meta.aiplex_digest
+        && receipt.branchyard_digest == meta.branchyard_digest
+        && receipt.trust_digest == meta_trust_digest
+    {
+        PullReceiptState::Verified
+    } else {
+        PullReceiptState::Tampered {
+            expected_branchyard_digest: receipt.branchyard_digest,
+        }
+    }
+}
+
 /// Path to `.branchyard/aiplex-skills` under the repository `root`.
 pub fn cache_dir(root: &Path) -> PathBuf {
     root.join(".branchyard").join(CACHE_DIR)
 }
 
-/// Atomically write `skill` and its `meta` sidecar into `cache_root/<name>/`.
+/// Atomically write `skill` and its `meta` sidecar into `cache_root/<name>/`,
+/// recording a user-scoped pull receipt outside the repository worktree.
 pub fn write_cached_skill(
     cache_root: &Path,
     skill: &Skill,
@@ -939,6 +1060,7 @@ pub fn write_cached_skill(
         return Err(Error::Io(err));
     }
     clear(&old)?;
+    write_pull_receipt(cache_root, name, meta)?;
     Ok(target)
 }
 
@@ -1366,6 +1488,7 @@ impl AiplexClient {
         version: Option<&str>,
         digest: Option<&str>,
     ) -> Result<SkillBundleResponse, Error> {
+        check_skill_id(id)?;
         let encoded_id = encode_segment(id);
         let mut query = Vec::new();
         if let Some(ver) = version.filter(|s| !s.is_empty()) {
@@ -1387,9 +1510,10 @@ impl AiplexClient {
             .map(str::to_owned);
         let mut bundle: SkillBundleResponse = serde_json::from_value(body)
             .map_err(|e| Error::State(format!("invalid AIPlex skill bundle for {id}: {e}")))?;
-        if bundle.request_id.as_deref().is_none_or(str::is_empty) {
-            bundle.request_id = header_req_id;
-        }
+        bundle.request_id = bundle
+            .request_id
+            .filter(|r| models::gateway::request_id_ok(r))
+            .or(header_req_id);
         Ok(bundle)
     }
 
@@ -1404,7 +1528,7 @@ impl AiplexClient {
         digest: Option<&str>,
         policy: &SkillsTrustPolicy,
     ) -> Result<PulledSkill, Error> {
-        skillset::check_name(name).map_err(Error::Usage)?;
+        check_skill_id(name)?;
         if skillset::reserved(name) {
             return Err(Error::Denied(format!(
                 "{name} is a built-in skill's name, which is reserved"
@@ -1428,6 +1552,8 @@ impl AiplexClient {
 
     /// `POST {ap_url}/skills`: create a new shared skill on AIPlex.
     pub fn create_skill(&self, req: &PublishSkillRequest) -> Result<PublishedSkillResponse, Error> {
+        check_skill_id(&req.id)?;
+        let fallback_digest = bundle_files_digest(&req.files);
         let payload = serde_json::to_value(req).map_err(|e| Error::State(e.to_string()))?;
         let (status, headers, body) =
             self.request_json("POST", "/skills", Some(&payload), false)?;
@@ -1438,16 +1564,18 @@ impl AiplexClient {
             &body,
             false,
         )?;
-        parse_published_skill(&req.id, &req.version, &headers, body)
+        parse_published_skill(&req.id, &req.version, &fallback_digest, &headers, body)
     }
 
     /// `POST {ap_url}/skills/{id}/versions`: publish a new version of an
-    /// existing skill on AIPlex.
+    /// existing skill on AIPlex using the strict version-publish wire payload.
     pub fn publish_skill_version(
         &self,
         id: &str,
-        req: &PublishSkillRequest,
+        req: &PublishSkillVersionRequest,
     ) -> Result<PublishedSkillResponse, Error> {
+        check_skill_id(id)?;
+        let fallback_digest = bundle_files_digest(&req.files);
         let payload = serde_json::to_value(req).map_err(|e| Error::State(e.to_string()))?;
         let path = format!("/skills/{}/versions", encode_segment(id));
         let (status, headers, body) = self.request_json("POST", &path, Some(&payload), false)?;
@@ -1458,21 +1586,40 @@ impl AiplexClient {
             &body,
             true,
         )?;
-        parse_published_skill(id, &req.version, &headers, body)
+        parse_published_skill(id, &req.version, &fallback_digest, &headers, body)
     }
 
     /// Publish a skill to AIPlex: sends `POST {ap_url}/skills`, and if the
     /// skill already exists (`409 Conflict`), publishes the new version via
-    /// `POST {ap_url}/skills/{id}/versions`.
+    /// `POST {ap_url}/skills/{id}/versions` (updating shares via
+    /// `PUT /skills/{id}/shares` if explicit grants were provided).
     pub fn publish_skill(
         &self,
         req: &PublishSkillRequest,
     ) -> Result<PublishedSkillResponse, Error> {
+        check_skill_id(&req.id)?;
+        let fallback_digest = bundle_files_digest(&req.files);
         let payload = serde_json::to_value(req).map_err(|e| Error::State(e.to_string()))?;
         let (status, headers, body) =
             self.request_json("POST", "/skills", Some(&payload), false)?;
         if status == 409 {
-            return self.publish_skill_version(&req.id, req);
+            let ver_req = PublishSkillVersionRequest {
+                version: req.version.clone(),
+                description: req.description.clone(),
+                notes: None,
+                files: req.files.clone(),
+            };
+            let published = self.publish_skill_version(&req.id, &ver_req)?;
+            if !req.grants.is_empty() {
+                let _ = self.share_skill(
+                    &req.id,
+                    &UpdateSharesRequest {
+                        visibility: req.visibility,
+                        grants: req.grants.clone(),
+                    },
+                )?;
+            }
+            return Ok(published);
         }
         self.check_status(
             &format!("publish skill {}", req.id),
@@ -1481,12 +1628,13 @@ impl AiplexClient {
             &body,
             false,
         )?;
-        parse_published_skill(&req.id, &req.version, &headers, body)
+        parse_published_skill(&req.id, &req.version, &fallback_digest, &headers, body)
     }
 
     /// `PUT {ap_url}/skills/{id}/shares`: update visibility and grants for a
     /// skill.
     pub fn share_skill(&self, id: &str, req: &UpdateSharesRequest) -> Result<Value, Error> {
+        check_skill_id(id)?;
         let payload = serde_json::to_value(req).map_err(|e| Error::State(e.to_string()))?;
         let path = format!("/skills/{}/shares", encode_segment(id));
         let (status, headers, body) = self.request_json("PUT", &path, Some(&payload), false)?;
@@ -1497,6 +1645,8 @@ impl AiplexClient {
     /// `POST {ap_url}/skills/{id}/fork`: fork a shared skill into the caller's
     /// ownership on AIPlex.
     pub fn fork_skill(&self, id: &str, req: &ForkResourceRequest) -> Result<Value, Error> {
+        check_skill_id(id)?;
+        check_skill_id(&req.new_id)?;
         let payload = serde_json::to_value(req).map_err(|e| Error::State(e.to_string()))?;
         let path = format!("/skills/{}/fork", encode_segment(id));
         let (status, headers, body) = self.request_json("POST", &path, Some(&payload), false)?;
@@ -1515,7 +1665,8 @@ impl AiplexClient {
         visibility: Option<ShareVisibility>,
         policy: &SkillsTrustPolicy,
     ) -> Result<PulledSkill, Error> {
-        skillset::check_name(new_name).map_err(Error::Usage)?;
+        check_skill_id(id)?;
+        check_skill_id(new_name)?;
         if skillset::reserved(new_name) {
             return Err(Error::Denied(format!(
                 "{new_name} is a built-in skill's name, which is reserved"
@@ -1537,13 +1688,27 @@ impl AiplexClient {
             .map(|(p, c)| (p.as_str(), c.as_bytes()))
             .collect();
         let disk_aiplex_digest = canonical_skill_bundle_digest(&disk_pairs);
+        let trust = if disk_aiplex_digest != bundle.digest
+            || bundle
+                .trust
+                .as_ref()
+                .is_some_and(|t| !t.digest.is_empty() && t.digest != disk_aiplex_digest)
+        {
+            Some(TrustSummary {
+                tier: TrustTier::Unverified,
+                digest: disk_aiplex_digest.clone(),
+                ..TrustSummary::default()
+            })
+        } else {
+            bundle.trust
+        };
         let meta = AiplexSkillMeta {
             version: bundle.version,
             aiplex_digest: disk_aiplex_digest,
             branchyard_digest: skill.digest.clone(),
             owner: bundle.owner,
             visibility: bundle.visibility.or(visibility),
-            trust: bundle.trust,
+            trust,
             request_id: bundle.request_id,
             fetched_at_ms: now_ms(),
         };
@@ -1567,6 +1732,7 @@ impl AiplexClient {
         &self,
         req: &CreateSharedAgentRequest,
     ) -> Result<SharedAgentSummary, Error> {
+        check_resource_slug("agent", &req.id)?;
         let payload = serde_json::to_value(req).map_err(|e| Error::State(e.to_string()))?;
         let (status, headers, body) =
             self.request_json("POST", "/agents/shared", Some(&payload), false)?;
@@ -1584,6 +1750,7 @@ impl AiplexClient {
     /// `PUT {ap_url}/agents/shared/{id}/shares`: update visibility and grants
     /// for a shared agent.
     pub fn share_agent(&self, id: &str, req: &UpdateSharesRequest) -> Result<Value, Error> {
+        check_resource_slug("agent", id)?;
         let payload = serde_json::to_value(req).map_err(|e| Error::State(e.to_string()))?;
         let path = format!("/agents/shared/{}/shares", encode_segment(id));
         let (status, headers, body) = self.request_json("PUT", &path, Some(&payload), false)?;
@@ -1598,6 +1765,8 @@ impl AiplexClient {
         id: &str,
         req: &ForkResourceRequest,
     ) -> Result<SharedAgentSummary, Error> {
+        check_resource_slug("agent", id)?;
+        check_resource_slug("agent", &req.new_id)?;
         let payload = serde_json::to_value(req).map_err(|e| Error::State(e.to_string()))?;
         let path = format!("/agents/shared/{}/fork", encode_segment(id));
         let (status, headers, body) = self.request_json("POST", &path, Some(&payload), false)?;
@@ -1617,6 +1786,7 @@ impl AiplexClient {
         policy: Option<&SkillsTrustPolicy>,
         known_trust: Option<&TrustSummary>,
     ) -> Result<AgentInvokeResponse, Error> {
+        check_resource_slug("agent", agent)?;
         if let Some(gate) = policy {
             let fetched_list;
             let resolved_trust = match known_trust {
@@ -1672,9 +1842,10 @@ impl AiplexClient {
 
     // -- Outcome Feedback --------------------------------------------------
 
-    /// `POST {origin}/api/v1/usage/records/{request_id}/feedback`: post a
-    /// verified outcome score (`+1.0` or `-1.0`) against an AIPlex ledger
-    /// `request_id`.
+    /// `POST {origin}/api/v1/usage/records/{request_id}/feedback` (or
+    /// `{ap_url}/usage/records/{request_id}/feedback` when using an
+    /// access-point-scoped `token-proxy`): post a verified outcome score
+    /// (`+1.0` or `-1.0`) against an AIPlex ledger `request_id`.
     pub fn post_feedback(
         &self,
         request_id: &str,
@@ -1686,11 +1857,24 @@ impl AiplexClient {
             )));
         }
         let payload = serde_json::to_value(feedback).map_err(|e| Error::State(e.to_string()))?;
-        let path = format!(
-            "/api/v1/usage/records/{}/feedback",
-            encode_segment(request_id)
+        let enc = encode_segment(request_id);
+        let is_token_proxy = matches!(
+            &self.auth,
+            ClientAuth::Gateway { backend, .. } if backend.auth == Some(BackendAuth::TokenProxy)
         );
-        let (status, headers, body) = self.request_json("POST", &path, Some(&payload), true)?;
+        let (status, headers, body) = if is_token_proxy {
+            let ap_path = format!("/usage/records/{enc}/feedback");
+            let first = self.request_json("POST", &ap_path, Some(&payload), false)?;
+            if (200..300).contains(&first.0) || !matches!(first.0, 403..=405) {
+                first
+            } else {
+                let origin_path = format!("/api/v1/usage/records/{enc}/feedback");
+                self.request_json("POST", &origin_path, Some(&payload), true)?
+            }
+        } else {
+            let origin_path = format!("/api/v1/usage/records/{enc}/feedback");
+            self.request_json("POST", &origin_path, Some(&payload), true)?
+        };
         self.check_status(
             &format!("post feedback for {request_id}"),
             status,
@@ -1708,9 +1892,10 @@ impl AiplexClient {
 }
 
 /// Collect all recorded AIPlex `request_id`s associated with `branch` (from
-/// mounted `aiplex:<name>` skills' `aiplex-meta.json` and recorded model
-/// gateway calls on the branch) and post verified branch outcome feedback
-/// (`+1.0` on `merged`/`judged_best`/`ready`, `-1.0` on `failed`).
+/// mounted `aiplex:<name>` skills whose version digest matches the branch's
+/// `TurnManifest` / `Activity::Provisioned` record, and recorded model gateway
+/// calls to the resolved AIPlex backend) and post verified branch outcome
+/// feedback (`+1.0` on `merged`/`judged_best`/`ready`, `-1.0` on `failed`).
 pub fn report_aiplex_skill_outcomes(
     yard: &Yard,
     branch: &str,
@@ -1721,20 +1906,31 @@ pub fn report_aiplex_skill_outcomes(
     let feedback = OutcomeFeedback::for_branch_outcome(outcome_label, comment.map(str::to_owned))?;
     let handle = yard.branch(branch)?;
     let mut request_ids = BTreeSet::new();
+    let mut unmatched_model_calls = Vec::new();
     let cache_root = cache_dir(yard.root());
 
     if let Some(manifest) = handle.manifest()? {
         for skill in manifest.mounted_from(skillset::Source::Aiplex) {
+            if let Some(req_id) = skill
+                .aiplex_request_id
+                .as_deref()
+                .filter(|id| models::gateway::request_id_ok(id))
+            {
+                request_ids.insert(req_id.to_owned());
+                continue;
+            }
             let short_name = skill.id.strip_prefix("aiplex:").unwrap_or(&skill.id);
             if let Some(meta) = branchyard_support::best_effort(
                 "read cached AIPlex skill metadata for outcome feedback",
                 read_cached_meta(&cache_root, short_name),
             ) {
-                if let Some(req_id) = meta
-                    .request_id
-                    .filter(|id| models::gateway::request_id_ok(id))
-                {
-                    request_ids.insert(req_id);
+                if meta.branchyard_digest == skill.digest {
+                    if let Some(req_id) = meta
+                        .request_id
+                        .filter(|id| models::gateway::request_id_ok(id))
+                    {
+                        request_ids.insert(req_id);
+                    }
                 }
             }
         }
@@ -1751,11 +1947,13 @@ pub fn report_aiplex_skill_outcomes(
                         "read cached AIPlex skill metadata for outcome feedback",
                         read_cached_meta(&cache_root, &entry.name),
                     ) {
-                        if let Some(req_id) = meta
-                            .request_id
-                            .filter(|id| models::gateway::request_id_ok(id))
-                        {
-                            request_ids.insert(req_id);
+                        if meta.branchyard_digest == entry.digest {
+                            if let Some(req_id) = meta
+                                .request_id
+                                .filter(|id| models::gateway::request_id_ok(id))
+                            {
+                                request_ids.insert(req_id);
+                            }
                         }
                     }
                 }
@@ -1766,17 +1964,22 @@ pub fn report_aiplex_skill_outcomes(
                         .aiplex_request_id
                         .filter(|id| models::gateway::request_id_ok(id))
                     {
-                        request_ids.insert(req_id);
+                        unmatched_model_calls.push((call.backend, req_id));
                     }
                 }
             }
             _ => {}
         }
     }
-    if request_ids.is_empty() {
+    if request_ids.is_empty() && unmatched_model_calls.is_empty() {
         return Ok(Vec::new());
     }
     let client = AiplexClient::from_yard(yard, backend_override)?;
+    for (call_backend, req_id) in unmatched_model_calls {
+        if call_backend.as_deref() == Some(client.backend_name()) {
+            request_ids.insert(req_id);
+        }
+    }
     let mut receipts = Vec::new();
     for req_id in request_ids {
         receipts.push(client.post_feedback(&req_id, &feedback)?);
@@ -1785,8 +1988,8 @@ pub fn report_aiplex_skill_outcomes(
 }
 
 /// Convert a list of `AgentPlex` [`SharedAgentSummary`] records into informed
-/// `fleet.rs` [`crate::fleet::BetaPrior`] entries keyed by agent `id` (and
-/// `name` when distinct).
+/// `fleet.rs` [`crate::fleet::BetaPrior`] entries keyed by agent `id` (falling
+/// back to `name` on connected A2A agents where `id` is empty).
 pub fn fleet_priors_from_agents(
     agents: &[SharedAgentSummary],
 ) -> BTreeMap<String, crate::fleet::BetaPrior> {
@@ -1794,8 +1997,15 @@ pub fn fleet_priors_from_agents(
     for agent in agents {
         if let Some(trust) = &agent.trust {
             let prior = crate::fleet::BetaPrior::from_aiplex_trust(trust);
-            priors.insert(agent.id.clone(), prior);
-            if !agent.name.is_empty() && agent.name != agent.id {
+            let primary = if agent.id.is_empty() {
+                agent.name.as_str()
+            } else {
+                agent.id.as_str()
+            };
+            if !primary.is_empty() {
+                priors.insert(primary.to_owned(), prior);
+            }
+            if !agent.name.is_empty() && agent.name != primary {
                 priors.insert(agent.name.clone(), prior);
             }
         }
@@ -1803,9 +2013,18 @@ pub fn fleet_priors_from_agents(
     priors
 }
 
+fn bundle_files_digest(files: &[BundleFile]) -> String {
+    let pairs: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|f| (f.path.as_str(), f.content.as_bytes()))
+        .collect();
+    canonical_skill_bundle_digest(&pairs)
+}
+
 fn parse_published_skill(
     fallback_id: &str,
     fallback_version: &str,
+    fallback_digest: &str,
     headers: &[(String, String)],
     body: Value,
 ) -> Result<PublishedSkillResponse, Error> {
@@ -1817,22 +2036,75 @@ fn parse_published_skill(
             id: fallback_id.to_owned(),
             name: fallback_id.to_owned(),
             version: fallback_version.to_owned(),
-            digest: String::new(),
+            digest: fallback_digest.to_owned(),
             visibility: None,
             owner: None,
             trust: None,
             request_id: header_req,
         });
     }
+    let pub_ver_obj = body.get("published_version");
+    let nested_version = pub_ver_obj
+        .and_then(|v| v.get("version"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let nested_digest = pub_ver_obj
+        .and_then(|v| v.get("digest"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let mut parsed: PublishedSkillResponse = serde_json::from_value(body)
         .map_err(|e| Error::State(format!("invalid AIPlex publish response: {e}")))?;
-    if parsed.request_id.as_deref().is_none_or(str::is_empty) {
-        parsed.request_id = header_req;
+    if parsed.id.is_empty() {
+        parsed.id = fallback_id.to_owned();
     }
+    if parsed.name.is_empty() {
+        parsed.name.clone_from(&parsed.id);
+    }
+    if parsed.version.is_empty() {
+        parsed.version = nested_version.unwrap_or_else(|| fallback_version.to_owned());
+    }
+    if parsed.digest.is_empty() {
+        let trust_digest = parsed
+            .trust
+            .as_ref()
+            .map(|t| t.digest.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        parsed.digest = nested_digest
+            .or(trust_digest)
+            .unwrap_or_else(|| fallback_digest.to_owned());
+    }
+    parsed.request_id = parsed
+        .request_id
+        .filter(|id| models::gateway::request_id_ok(id))
+        .or(header_req);
     Ok(parsed)
 }
 
+fn check_skill_id(id: &str) -> Result<(), Error> {
+    skillset::check_name(id).map_err(Error::Usage)
+}
+
+fn check_resource_slug(what: &str, slug: &str) -> Result<(), Error> {
+    let valid = (1..=128).contains(&slug.len())
+        && !matches!(slug, "." | "..")
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'));
+    if !valid {
+        return Err(Error::Usage(format!(
+            "invalid AIPlex {what} identifier {slug:?}"
+        )));
+    }
+    Ok(())
+}
+
 fn encode_segment(text: &str) -> String {
+    if matches!(text, "." | "..") {
+        return utf8_percent_encode(text, NON_ALPHANUMERIC).to_string();
+    }
     utf8_percent_encode(text, PATH_ENCODE).to_string()
 }
 

@@ -2855,6 +2855,8 @@ class Client:
 
 
 def _q(part: str) -> str:
+    if part in (".", ".."):
+        return "%2E" * len(part)
     return urllib.parse.quote(part, safe="")
 
 
@@ -5245,6 +5247,8 @@ def _shell_words(line: str) -> list[str]:
 
 _SKILL_BUNDLE_DOMAIN = b"aiplex-skill-bundle-v1\x00"
 _SHA256_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_AIPLEX_SLUG_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+_AIPLEX_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _TRUST_TIER_RANK: dict[str, int] = {
     "quarantined": 0,
     "unverified": 1,
@@ -5254,7 +5258,86 @@ _TRUST_TIER_RANK: dict[str, int] = {
 }
 _ALLOWED_MIN_TIERS = ("unverified", "emerging", "trusted", "verified")
 _SHARE_SUBJECT_KINDS = ("principal", "group", "agent", "client")
-_SHARE_VERBS = ("read", "use", "fork")
+_SHARE_VERBS = ("read", "use", "fork", "invoke", "manage")
+
+
+def _valid_aiplex_request_id(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    trimmed = value.strip()
+    if trimmed in ("", ".", "..") or not _AIPLEX_REQUEST_ID_RE.match(trimmed):
+        return None
+    return trimmed
+
+
+def _require_aiplex_slug(what: str, value: str) -> str:
+    if not isinstance(value, str) or value in ("", ".", "..") or not _AIPLEX_SLUG_RE.match(value):
+        raise InvalidRequestError("usage", f"invalid AIPlex {what} {value!r}")
+    return value
+
+
+def _require_aiplex_request_id(request_id: str) -> str:
+    valid = _valid_aiplex_request_id(request_id)
+    if valid is None:
+        raise InvalidRequestError("usage", f"invalid AIPlex request_id {request_id!r}")
+    return valid
+
+
+def _validate_bundle_rel_path(skill_id: str, path: str) -> None:
+    if (
+        not path
+        or path == "aiplex-meta.json"
+        or path.startswith("/")
+        or path.endswith("/")
+        or "\\" in path
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in path)
+    ):
+        raise DeniedError("denied", f"skill {skill_id}: unsafe or reserved file path {path!r} in bundle")
+    for seg in path.split("/"):
+        if seg in ("", ".", "..", "aiplex-meta.json"):
+            raise DeniedError("denied", f"skill {skill_id}: unsafe or reserved file path {path!r} in bundle")
+
+
+class _SafeAiplexRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Redirect handler allowing only http/https without TLS downgrade and
+    stripping Authorization across origins."""
+
+    def redirect_request(  # type: ignore[override]
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> Optional[urllib.request.Request]:
+        orig = urllib.parse.urlsplit(req.full_url)
+        dest = urllib.parse.urlsplit(newurl)
+        if dest.scheme not in ("http", "https") or not dest.netloc:
+            raise urllib.error.URLError(f"disallowed redirect URL {newurl!r}")
+        if orig.scheme == "https" and dest.scheme != "https":
+            raise urllib.error.URLError("refusing HTTPS to HTTP redirect downgrade")
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and (orig.scheme.lower(), orig.netloc.lower()) != (
+            dest.scheme.lower(),
+            dest.netloc.lower(),
+        ):
+            for hdr_map in (redirected.headers, redirected.unredirected_hdrs):
+                for key in list(hdr_map.keys()):
+                    if key.lower() == "authorization":
+                        del hdr_map[key]
+        return redirected
+
+
+def _build_safe_http_opener(ssl_ctx: Optional[ssl.SSLContext]) -> urllib.request.OpenerDirector:
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.ProxyHandler())
+    opener.add_handler(urllib.request.HTTPHandler())
+    opener.add_handler(urllib.request.HTTPSHandler(context=ssl_ctx))
+    opener.add_handler(_SafeAiplexRedirectHandler())
+    opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    opener.add_handler(urllib.request.HTTPErrorProcessor())
+    return opener
 
 
 def canonical_skill_bundle_digest(files: Sequence[tuple[str, Union[str, bytes]]]) -> str:
@@ -5305,7 +5388,10 @@ def _parse_share_grant(value: Union[str, JSON]) -> JSON:
     deduped: list[str] = []
     for verb in verbs:
         if verb not in _SHARE_VERBS:
-            raise InvalidRequestError("usage", f"share grant verb {verb!r} is not read, use, or fork")
+            raise InvalidRequestError(
+                "usage",
+                f"share grant verb {verb!r} is not read, use, fork, invoke, or manage",
+            )
         if verb not in deduped:
             deduped.append(verb)
     return {"subject_kind": kind, "subject": subject, "verbs": deduped}
@@ -5350,40 +5436,54 @@ class SkillsTrustPolicy:
         )
 
     def evaluate(self, trust: Optional[Mapping[str, Any]]) -> None:
-        """Raise `DeniedError` when `trust` is quarantined or below policy."""
+        """Raise `DeniedError` when `trust` is quarantined or below policy.
+        Missing trust (`None`) defaults to unverified with zero uses/principals
+        and `attested = False`, matching Rust `SkillsTrustPolicy::evaluate`."""
+        eff: Mapping[str, Any]
         if trust is None:
-            if self.has_requirements():
-                raise DeniedError("denied", "missing AIPlex trust summary required by trust policy")
-            return
-        tier = str(trust.get("tier") or "unverified")
+            eff = {
+                "tier": "unverified",
+                "deduplicated_uses": 0,
+                "distinct_principals": 0,
+                "distinct_non_owner_principals": 0,
+                "attested": False,
+                "quarantined": False,
+            }
+        elif isinstance(trust, Mapping):
+            eff = trust
+        else:
+            raise DeniedError("denied", "malformed AIPlex trust summary")
+
+        tier = str(eff.get("tier") or "unverified")
         if tier not in _TRUST_TIER_RANK:
             raise DeniedError("denied", f"unrecognized AIPlex trust tier {tier!r}")
-        if bool(trust.get("quarantined")) or tier == "quarantined":
+        if bool(eff.get("quarantined")) or tier == "quarantined":
             raise DeniedError("denied", "quarantined by AIPlex")
-        if self.require_attested and not bool(trust.get("attested")):
-            raise DeniedError("denied", "trust policy requires attested = true, but attested is false")
         if self.min_trust_tier is not None and _TRUST_TIER_RANK[tier] < _TRUST_TIER_RANK[self.min_trust_tier]:
             raise DeniedError(
                 "denied",
                 f"trust tier {tier!r} is below required min_trust_tier {self.min_trust_tier!r}",
             )
         if self.min_verified_uses is not None:
-            uses = int(trust.get("deduplicated_uses") or 0)
+            uses = int(eff.get("deduplicated_uses") or 0)
             if uses < self.min_verified_uses:
                 raise DeniedError(
                     "denied",
                     f"deduplicated_uses {uses} is below required min_verified_uses {self.min_verified_uses}",
                 )
         if self.min_distinct_principals is not None:
-            non_owner = int(trust.get("distinct_non_owner_principals") or 0)
-            total_p = int(trust.get("distinct_principals") or 0)
-            principals = non_owner if non_owner > 0 else total_p
+            if "distinct_non_owner_principals" in eff and eff["distinct_non_owner_principals"] is not None:
+                principals = int(eff["distinct_non_owner_principals"])
+            else:
+                principals = int(eff.get("distinct_principals") or 0)
             if principals < self.min_distinct_principals:
                 raise DeniedError(
                     "denied",
                     f"distinct principals {principals} is below required min_distinct_principals "
                     f"{self.min_distinct_principals}",
                 )
+        if self.require_attested and not bool(eff.get("attested")):
+            raise DeniedError("denied", "trust policy requires attested = true, but attested is false")
 
 
 def _base_before_ap(ap_url: str) -> str:
@@ -5394,6 +5494,39 @@ def _base_before_ap(ap_url: str) -> str:
         if slug and "/" not in slug:
             return trimmed[:idx]
     return trimmed
+
+
+def _normalize_published_skill_data(
+    data: JSON,
+    *,
+    skill_id: str,
+    version: str,
+    files: Sequence[tuple[str, str]],
+    headers: dict[str, str],
+) -> JSON:
+    out = dict(data)
+    if not out.get("id"):
+        out["id"] = skill_id
+    if not out.get("name"):
+        out["name"] = str(out["id"])
+    pub_ver = out.get("published_version")
+    pub_ver_map = pub_ver if isinstance(pub_ver, Mapping) else {}
+    if not out.get("version"):
+        out["version"] = str(out.get("latest_version") or pub_ver_map.get("version") or version)
+    if not out.get("digest"):
+        trust_obj = out.get("trust")
+        trust_dig = trust_obj.get("digest") if isinstance(trust_obj, Mapping) else None
+        out["digest"] = str(
+            out.get("latest_digest") or pub_ver_map.get("digest") or trust_dig or canonical_skill_bundle_digest(files)
+        )
+    valid_req = _valid_aiplex_request_id(out.get("request_id")) or _valid_aiplex_request_id(
+        headers.get("x-aiplex-request-id")
+    )
+    if valid_req is not None:
+        out["request_id"] = valid_req
+    else:
+        out.pop("request_id", None)
+    return out
 
 
 class AiplexClient:
@@ -5414,13 +5547,21 @@ class AiplexClient:
     ) -> None:
         if token and token_file:
             raise ValueError("pass token or token_file, not both")
+        if not isinstance(ap_url, str):
+            raise ValueError(f"ap_url {ap_url!r} is not http:// or https://")
+        parsed = urllib.parse.urlsplit(ap_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"ap_url {ap_url!r} is not http:// or https://")
+        if parsed.scheme != "https" and cafile is not None:
+            raise ValueError("cafile needs an https:// ap_url")
         self.ap_url = ap_url.rstrip("/")
         self.origin_url = _base_before_ap(self.ap_url)
         self._token = token
         self._token_file = token_file
         self.timeout = timeout
         self.policy = policy
-        self._ssl_ctx = ssl.create_default_context(cafile=cafile) if self.ap_url.startswith("https://") else None
+        self._ssl_ctx = ssl.create_default_context(cafile=cafile) if parsed.scheme == "https" else None
+        self._opener = _build_safe_http_opener(self._ssl_ctx)
 
     def _bearer(self) -> Optional[str]:
         if self._token_file is not None:
@@ -5449,7 +5590,7 @@ class AiplexClient:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout, context=self._ssl_ctx) as resp:
+            with self._opener.open(req, timeout=self.timeout) as resp:
                 status = int(resp.status)
                 resp_headers = {k.lower(): v for k, v in resp.headers.items()}
                 raw = resp.read()
@@ -5487,8 +5628,18 @@ class AiplexClient:
             or f"HTTP {status}"
         )
         err_code = headers.get("x-aiplex-error-code") or _extract_aiplex_error_code(None, parsed)
-        req_id = headers.get("x-aiplex-request-id") or _extract_aiplex_request_id(parsed)
+        req_id = _valid_aiplex_request_id(headers.get("x-aiplex-request-id")) or _valid_aiplex_request_id(
+            _extract_aiplex_request_id(parsed)
+        )
         retry_after = _extract_retry_after(parsed, headers=headers)
+        if status == 400:
+            raise InvalidRequestError(
+                "invalid_request",
+                f"AIPlex {method} {subpath}: {msg}",
+                status=status,
+                aiplex_error_code=err_code,
+                aiplex_request_id=req_id,
+            )
         if status == 401:
             raise UnauthorizedError(
                 "unauthorized",
@@ -5549,6 +5700,7 @@ class AiplexClient:
     ) -> Record:
         """`GET {ap_url}/skills/{id}/bundle`: fetch a skill bundle and verify
         its canonical SHA-256 digest and trust policy fail-closed."""
+        _require_aiplex_slug("skill_id", skill_id)
         query: list[tuple[str, str]] = []
         if version:
             query.append(("version", version))
@@ -5556,8 +5708,13 @@ class AiplexClient:
             query.append(("digest", digest))
         qs = f"?{urllib.parse.urlencode(query)}" if query else ""
         _, headers, bundle = self._request_json("GET", f"/skills/{_q(skill_id)}/bundle{qs}")
-        if not bundle.get("request_id") and headers.get("x-aiplex-request-id"):
-            bundle["request_id"] = headers["x-aiplex-request-id"]
+        valid_req = _valid_aiplex_request_id(bundle.get("request_id")) or _valid_aiplex_request_id(
+            headers.get("x-aiplex-request-id")
+        )
+        if valid_req is not None:
+            bundle["request_id"] = valid_req
+        else:
+            bundle.pop("request_id", None)
         declared = str(bundle.get("digest") or "")
         if not _SHA256_DIGEST_RE.match(declared):
             raise DeniedError("denied", f"skill {skill_id}: missing or invalid sha256:<64hex> bundle digest")
@@ -5567,23 +5724,43 @@ class AiplexClient:
         if not isinstance(raw_files, list) or not raw_files:
             raise DeniedError("denied", f"skill {skill_id}: bundle contains no files")
         pairs: list[tuple[str, str]] = []
+        seen_paths: set[str] = set()
         for item in raw_files:
-            if not isinstance(item, dict) or not isinstance(item.get("path"), str) or "content" not in item:
+            if (
+                not isinstance(item, dict)
+                or not isinstance(item.get("path"), str)
+                or not isinstance(item.get("content"), str)
+            ):
                 raise DeniedError("denied", f"skill {skill_id}: malformed file entry in bundle")
-            pairs.append((item["path"], str(item["content"])))
+            rel_path = item["path"]
+            _validate_bundle_rel_path(skill_id, rel_path)
+            if rel_path in seen_paths:
+                raise DeniedError("denied", f"skill {skill_id}: duplicate file path {rel_path!r} in bundle")
+            seen_paths.add(rel_path)
+            pairs.append((rel_path, item["content"]))
         computed = canonical_skill_bundle_digest(pairs)
         if computed != declared:
             raise DeniedError(
                 "denied",
                 f"skill {skill_id}: canonical SHA-256 mismatch (declared {declared}, computed {computed})",
             )
-        effective_policy = policy if policy is not None else self.policy
         trust = bundle.get("trust")
-        trust_map = trust if isinstance(trust, Mapping) else None
+        if trust is not None and not isinstance(trust, Mapping):
+            raise DeniedError("denied", f"skill {skill_id}: malformed trust summary in bundle")
+        if isinstance(trust, Mapping):
+            trust_digest = trust.get("digest")
+            if trust_digest is not None and (
+                not isinstance(trust_digest, str) or (trust_digest != "" and trust_digest != declared)
+            ):
+                raise DeniedError(
+                    "denied",
+                    f"skill {skill_id}: trust summary digest {trust_digest!r} does not match bundle digest {declared}",
+                )
+        effective_policy = policy if policy is not None else self.policy
         if effective_policy is not None:
-            effective_policy.evaluate(trust_map)
-        elif trust_map is not None:
-            SkillsTrustPolicy().evaluate(trust_map)
+            effective_policy.evaluate(trust)
+        elif trust is not None:
+            SkillsTrustPolicy().evaluate(trust)
         return Record(bundle)
 
     def create_skill(
@@ -5599,6 +5776,7 @@ class AiplexClient:
         grants: Optional[Sequence[Union[str, JSON]]] = None,
     ) -> Record:
         """`POST {ap_url}/skills`: create a shared skill on AIPlex."""
+        _require_aiplex_slug("skill_id", skill_id)
         payload = self._skill_publish_body(
             skill_id,
             files,
@@ -5610,9 +5788,15 @@ class AiplexClient:
             grants=grants,
         )
         _, headers, data = self._request_json("POST", "/skills", payload)
-        if not data.get("request_id") and headers.get("x-aiplex-request-id"):
-            data["request_id"] = headers["x-aiplex-request-id"]
-        return Record(data)
+        return Record(
+            _normalize_published_skill_data(
+                data,
+                skill_id=skill_id,
+                version=version,
+                files=files,
+                headers=headers,
+            )
+        )
 
     def publish_skill_version(
         self,
@@ -5622,25 +5806,37 @@ class AiplexClient:
         name: Optional[str] = None,
         description: str = "",
         version: str = "0.1.0",
-        visibility: str = "private",
+        notes: Optional[str] = None,
+        visibility: Optional[str] = None,
         owner: Optional[JSON] = None,
         grants: Optional[Sequence[Union[str, JSON]]] = None,
     ) -> Record:
-        """`POST {ap_url}/skills/{id}/versions`: publish a new version of an existing skill."""
-        payload = self._skill_publish_body(
-            skill_id,
-            files,
-            name=name,
-            description=description,
-            version=version,
-            visibility=visibility,
-            owner=owner,
-            grants=grants,
-        )
+        """`POST {ap_url}/skills/{id}/versions`: publish a new version of an
+        existing skill using AIPlex's strict version-publish payload."""
+        del name, owner
+        _require_aiplex_slug("skill_id", skill_id)
+        if visibility is not None and visibility not in ("private", "shared", "tenant"):
+            raise InvalidRequestError("usage", f"visibility {visibility!r} is not private, shared, or tenant")
+        parsed_grants = [_parse_share_grant(g) for g in grants] if grants else None
+        payload: JSON = {
+            "version": version,
+            "description": description,
+            "files": [{"path": p, "content": c} for p, c in files],
+        }
+        if notes is not None:
+            payload["notes"] = notes
         _, headers, data = self._request_json("POST", f"/skills/{_q(skill_id)}/versions", payload)
-        if not data.get("request_id") and headers.get("x-aiplex-request-id"):
-            data["request_id"] = headers["x-aiplex-request-id"]
-        return Record(data)
+        if visibility is not None or parsed_grants is not None:
+            self.share_skill(skill_id, visibility=visibility, grants=grants)
+        return Record(
+            _normalize_published_skill_data(
+                data,
+                skill_id=skill_id,
+                version=version,
+                files=files,
+                headers=headers,
+            )
+        )
 
     def _skill_publish_body(
         self,
@@ -5678,6 +5874,7 @@ class AiplexClient:
         grants: Optional[Sequence[Union[str, JSON]]] = None,
     ) -> Record:
         """`PUT {ap_url}/skills/{id}/shares`: update visibility and grants."""
+        _require_aiplex_slug("skill_id", skill_id)
         payload: JSON = {"grants": [_parse_share_grant(g) for g in (grants or ())]}
         if visibility is not None:
             if visibility not in ("private", "shared", "tenant"):
@@ -5695,10 +5892,14 @@ class AiplexClient:
         visibility: Optional[str] = None,
     ) -> Record:
         """`POST {ap_url}/skills/{id}/fork`: fork a shared skill into caller ownership."""
+        _require_aiplex_slug("skill_id", skill_id)
+        _require_aiplex_slug("new_id", new_id)
         payload: JSON = {"new_id": new_id}
         if version is not None:
             payload["version"] = version
         if visibility is not None:
+            if visibility not in ("private", "shared", "tenant"):
+                raise InvalidRequestError("usage", f"visibility {visibility!r} is not private, shared, or tenant")
             payload["visibility"] = visibility
         _, _, data = self._request_json("POST", f"/skills/{_q(skill_id)}/fork", payload)
         return Record(data)
@@ -5723,6 +5924,7 @@ class AiplexClient:
         spec: Optional[JSON] = None,
     ) -> Record:
         """`POST {ap_url}/agents/shared`: register or publish a shared agent."""
+        _require_aiplex_slug("agent_id", agent_id)
         if visibility not in ("private", "shared", "tenant"):
             raise InvalidRequestError("usage", f"visibility {visibility!r} is not private, shared, or tenant")
         payload: JSON = {
@@ -5749,6 +5951,7 @@ class AiplexClient:
         grants: Optional[Sequence[Union[str, JSON]]] = None,
     ) -> Record:
         """`PUT {ap_url}/agents/shared/{id}/shares`: update agent visibility and grants."""
+        _require_aiplex_slug("agent_id", agent_id)
         payload: JSON = {"grants": [_parse_share_grant(g) for g in (grants or ())]}
         if visibility is not None:
             if visibility not in ("private", "shared", "tenant"):
@@ -5766,10 +5969,14 @@ class AiplexClient:
         visibility: Optional[str] = None,
     ) -> Record:
         """`POST {ap_url}/agents/shared/{id}/fork`: fork a shared agent."""
+        _require_aiplex_slug("agent_id", agent_id)
+        _require_aiplex_slug("new_id", new_id)
         payload: JSON = {"new_id": new_id}
         if version is not None:
             payload["version"] = version
         if visibility is not None:
+            if visibility not in ("private", "shared", "tenant"):
+                raise InvalidRequestError("usage", f"visibility {visibility!r} is not private, shared, or tenant")
             payload["visibility"] = visibility
         _, _, data = self._request_json("POST", f"/agents/shared/{_q(agent_id)}/fork", payload)
         return Record(data)
@@ -5784,6 +5991,7 @@ class AiplexClient:
     ) -> Record:
         """`POST {ap_url}/agents/{agent}/invoke`: invoke a shared or connected
         agent, enforcing `policy` fail-closed before invocation."""
+        _require_aiplex_slug("agent", agent)
         effective_policy = policy if policy is not None else self.policy
         resolved_trust = known_trust
         if effective_policy is not None and resolved_trust is None:
@@ -5796,14 +6004,21 @@ class AiplexClient:
             if matched is None:
                 raise DeniedError("denied", f"agent {agent!r} is not listed on AIPlex; refusing invocation")
             raw_t = matched.get("trust")
-            resolved_trust = raw_t if isinstance(raw_t, Mapping) else None
+            if raw_t is not None and not isinstance(raw_t, Mapping):
+                raise DeniedError("denied", f"agent {agent!r}: malformed trust summary")
+            resolved_trust = raw_t
         if effective_policy is not None:
             effective_policy.evaluate(resolved_trust)
         elif resolved_trust is not None:
             SkillsTrustPolicy().evaluate(resolved_trust)
         _, headers, data = self._request_json("POST", f"/agents/{_q(agent)}/invoke", payload)
-        if not data.get("request_id") and headers.get("x-aiplex-request-id"):
-            data["request_id"] = headers["x-aiplex-request-id"]
+        valid_req = _valid_aiplex_request_id(data.get("request_id")) or _valid_aiplex_request_id(
+            headers.get("x-aiplex-request-id")
+        )
+        if valid_req is not None:
+            data["request_id"] = valid_req
+        else:
+            data.pop("request_id", None)
         return Record(data)
 
     # -- Outcome Feedback --------------------------------------------------
@@ -5818,6 +6033,7 @@ class AiplexClient:
         """`POST {origin}/api/v1/usage/records/{request_id}/feedback`: submit
         verified branch outcome feedback (`+1.0` for `merged`/`judged_best`/`ready`,
         `-1.0` for `failed`)."""
+        clean_req_id = _require_aiplex_request_id(request_id)
         if label in ("merged", "judged_best", "ready"):
             score = 1.0
         elif label == "failed":
@@ -5832,7 +6048,7 @@ class AiplexClient:
             payload["comment"] = comment
         _, _, data = self._request_json(
             "POST",
-            f"/api/v1/usage/records/{_q(request_id)}/feedback",
+            f"/api/v1/usage/records/{_q(clean_req_id)}/feedback",
             payload,
             at_origin=True,
         )

@@ -971,7 +971,7 @@ pub enum SkillsAction {
         /// Creating or owning agent identifier when publishing for an agent
         #[arg(long, value_name = "AGENT")]
         agent: Option<String>,
-        /// Sharing grant (`<principal|group|agent|client>:<subject>:<read,use,fork>`). Repeatable
+        /// Sharing grant (`<principal|group|agent|client>:<subject>:<read,use,fork,invoke,manage>`). Repeatable
         #[arg(long = "share", value_name = "GRANT")]
         shares: Vec<String>,
         /// AIPlex `[models.backends.<name>]` entry
@@ -990,7 +990,7 @@ pub enum SkillsAction {
             value_parser = ["private", "shared", "tenant"]
         )]
         visibility: Option<String>,
-        /// Grant (`<principal|group|agent|client>:<subject>:<read,use,fork>`). Repeatable
+        /// Grant (`<principal|group|agent|client>:<subject>:<read,use,fork,invoke,manage>`). Repeatable
         #[arg(long = "grant", value_name = "GRANT")]
         grants: Vec<String>,
         /// AIPlex `[models.backends.<name>]` entry

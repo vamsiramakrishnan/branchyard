@@ -1072,6 +1072,7 @@ fn pull(
     json: bool,
 ) -> Outcome {
     refuse_in_harness("pull a shared skill into this repository's cache")?;
+    skills::check_name(name).map_err(|why| Report::usage(why).next("pass a valid skill name"))?;
     let yard = commands::open()?;
     let root = workspace_cmd::canonical(yard.root());
     let client = branchyard::aiplex_sync::AiplexClient::from_yard(&yard, backend)?;
@@ -1172,8 +1173,9 @@ fn publish(cmd: PublishCmd<'_>, json: bool) -> Outcome {
     for spec in cmd.shares {
         grants.push(
             branchyard::aiplex_sync::ShareGrant::parse(spec).map_err(|why| {
-                Report::usage(why)
-                    .next("write --share <principal|group|agent|client>:<subject>:<read,use,fork>")
+                Report::usage(why).next(
+                    "write --share <principal|group|agent|client>:<subject>:<read,use,fork,invoke,manage>",
+                )
             })?,
         );
     }
@@ -1261,6 +1263,7 @@ fn share(
     json: bool,
 ) -> Outcome {
     refuse_in_harness("change sharing grants on AIPlex")?;
+    skills::check_name(name).map_err(|why| Report::usage(why).next("pass a valid skill name"))?;
     if visibility.is_none() && grant_specs.is_empty() {
         return Err(Report::usage(
             "by skills share requires --visibility, at least one --grant, or both",
@@ -1277,8 +1280,9 @@ fn share(
     for spec in grant_specs {
         grants.push(
             branchyard::aiplex_sync::ShareGrant::parse(spec).map_err(|why| {
-                Report::usage(why)
-                    .next("write --grant <principal|group|agent|client>:<subject>:<read,use,fork>")
+                Report::usage(why).next(
+                    "write --grant <principal|group|agent|client>:<subject>:<read,use,fork,invoke,manage>",
+                )
             })?,
         );
     }
@@ -1314,6 +1318,9 @@ fn fork(
     json: bool,
 ) -> Outcome {
     refuse_in_harness("fork and cache a shared skill on AIPlex")?;
+    skills::check_name(name).map_err(|why| Report::usage(why).next("pass a valid skill name"))?;
+    skills::check_name(new_name)
+        .map_err(|why| Report::usage(why).next("pass a valid destination skill name"))?;
     let vis = visibility
         .map(str::parse::<branchyard::aiplex_sync::ShareVisibility>)
         .transpose()
