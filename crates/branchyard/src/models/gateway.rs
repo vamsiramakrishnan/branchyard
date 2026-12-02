@@ -4134,7 +4134,7 @@ fn alert(state: &TurnState) {
                 totals.add(row);
             }
         }
-        let scope = match w.partition.as_str() {
+        let scope = match w.partition.as_deref().unwrap_or("shared") {
             "per_actor" => format!("actor:{}", state.subject.trim()),
             "per_branch" => format!("branch:{}", state.by_branch),
             "per_dag" => match &state.by_dag {
@@ -4143,9 +4143,9 @@ fn alert(state: &TurnState) {
             },
             _ => "shared".to_owned(),
         };
-        let calendar_start = match w.kind {
-            super::BudgetWindowKind::Rolling { .. } => None,
-            super::BudgetWindowKind::Calendar { .. } => Some(start),
+        let calendar_start = match w.kind.as_str() {
+            "rolling" => None,
+            _ => Some(start),
         };
         let label = w.label(idx);
         let at = w.alert_at.unwrap_or(default_at);
