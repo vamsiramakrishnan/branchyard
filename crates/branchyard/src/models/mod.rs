@@ -1548,7 +1548,7 @@ impl Gateway {
             audit: config.audit,
             telemetry: config.telemetry.clone(),
             tags: config.tags.clone(),
-            commands_trusted: std::sync::atomic::AtomicBool::new(true),
+            commands_trusted: std::sync::atomic::AtomicBool::new(false),
             state: Mutex::new(Shared {
                 windows: HashMap::new(),
                 rng: branchyard_support::rng::SplitMix64::new(seed),
@@ -1560,8 +1560,9 @@ impl Gateway {
             transport: upstream::Transport::from_env(upstream::QUIET),
             notes: Vec::new(),
         };
-        // A control plane's token under another variable's name is hidden
-        // as the named one was above, from the children still to start.
+        // Static (`Env` / `File`) control-plane tokens under another variable's
+        // name are hidden now; command-backed credentials stay deferred until
+        // trust is applied and a turn or gateway call resolves them.
         gateway.hide_copies()?;
         Ok(gateway)
     }
@@ -1569,16 +1570,21 @@ impl Gateway {
     /// Set whether host subprocesses (`key_command` and managed `token_proxy`)
     /// are trusted to run for this gateway.
     pub fn with_commands_trusted(self, trusted: bool) -> Gateway {
-        self.commands_trusted
-            .store(trusted, std::sync::atomic::Ordering::Relaxed);
+        self.set_commands_trusted(trusted);
         self
     }
 
     /// Update whether host subprocesses (`key_command` and managed `token_proxy`)
-    /// are trusted to run for this gateway.
+    /// are trusted to run for this gateway. Revoking trust also drops any
+    /// cached command tokens and stops managed `token-proxy` children.
     pub fn set_commands_trusted(&self, trusted: bool) {
         self.commands_trusted
             .store(trusted, std::sync::atomic::Ordering::Relaxed);
+        if !trusted {
+            let mut state = self.state.lock_recovering("state");
+            state.cached_keys.clear();
+            state.token_proxies.clear();
+        }
     }
 
     /// Whether host subprocesses (`key_command` and managed `token_proxy`) may

@@ -1651,8 +1651,12 @@ backends = ["corp"]
         "by models list executed untrusted key_command! {list_out:?}"
     );
 
-    // 3. `by workspace trust` succeeds even without `[workspace]`, and `by doctor` now trusts `corp`.
+    // 3. `by workspace trust` succeeds even without `[workspace]`, and `by doctor` + `by models` now trust `corp`.
     repo.ok(&["workspace", "trust"]);
+    assert!(
+        !marker.exists(),
+        "by workspace trust itself must not execute key_command!"
+    );
     let trusted_report = repo.doctor(&[]);
     assert!(
         !trusted_report
@@ -1661,12 +1665,20 @@ backends = ["corp"]
         "{}",
         trusted_report.detail("models.keys")
     );
+    let trusted_models = repo.by(&["models"]);
+    assert_eq!(trusted_models.status.code(), Some(0), "{trusted_models:?}");
+    assert!(
+        marker.exists(),
+        "trusted `by models` should verify key_command!"
+    );
 
-    // 4. `by workspace untrust` revokes trust so `key_command` is blocked again!
-    if marker.exists() {
-        fs::remove_file(&marker).unwrap();
-    }
+    // 4. `by workspace untrust` revokes trust without running `key_command`, and blocks `doctor`, `models`, and `models list` again!
+    fs::remove_file(&marker).unwrap();
     repo.ok(&["workspace", "untrust"]);
+    assert!(
+        !marker.exists(),
+        "by workspace untrust executed key_command!"
+    );
     let untrusted_again = repo.doctor(&[]);
     assert!(
         !marker.exists(),
@@ -1684,6 +1696,16 @@ backends = ["corp"]
             .contains("not trusted yet"),
         "{}",
         untrusted_again.detail("models.keys")
+    );
+    let models_after_untrust = repo.by(&["models"]);
+    assert_eq!(
+        models_after_untrust.status.code(),
+        Some(0),
+        "{models_after_untrust:?}"
+    );
+    assert!(
+        !marker.exists(),
+        "by models executed key_command after untrust!"
     );
     let after_untrust = repo.by(&["models", "list", "--refresh"]);
     assert!(

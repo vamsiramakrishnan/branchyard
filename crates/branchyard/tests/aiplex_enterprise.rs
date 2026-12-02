@@ -649,7 +649,36 @@ srv.serve_forever()
     }))
     .unwrap();
 
-    // First verify untrusted gateway refuses `key_command` and managed `token_proxy` without executing them!
+    // First verify `Yard::open_configured` on a project `branchyard.toml` with an AIPlex
+    // `key_command` NEVER executes `key_command` during gateway construction before trust!
+    let ctor_marker = f.dir.join("open_configured_ran_key_cmd");
+    let ctor_helper = f.dir.join("open_configured_helper.py");
+    fs::write(
+        &ctor_helper,
+        format!(
+            "import pathlib, sys\npathlib.Path({:?}).write_text('ran')\nsys.stdout.write('tok-open-configured-secret-key\\n')\n",
+            ctor_marker.display().to_string()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        f.yard.root().join("branchyard.toml"),
+        format!(
+            "[models.backends.corp]\napi = \"anthropic\"\nurl = \"{}/ap/cmd\"\ncontrol_plane = \"aiplex\"\nkey_command = [\"python3\", {:?}]\n\n[[models.routes]]\nmodel = \"claude-*\"\nbackends = [\"corp\"]\n",
+            upstream.url(),
+            ctor_helper.display().to_string()
+        ),
+    )
+    .unwrap();
+    let opened = branchyard::Yard::open_configured(f.yard.root()).unwrap();
+    assert!(
+        !ctor_marker.exists(),
+        "Yard::open_configured executed untrusted AIPlex key_command during Gateway::new!"
+    );
+    assert!(!opened.models().unwrap().commands_trusted());
+    fs::remove_file(f.yard.root().join("branchyard.toml")).unwrap();
+
+    // Also verify untrusted gateway refuses `key_command` and managed `token_proxy` on a turn without executing them!
     let untrusted_gw =
         models::Gateway::new(&cfg, models::Signer::local(&f.yard).unwrap(), |name| {
             KeySource::Env(name.to_owned())

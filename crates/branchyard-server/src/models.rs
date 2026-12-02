@@ -232,7 +232,8 @@ pub fn gateway_for(config: &Config, repo: &str) -> Result<Option<Gateway>, Strin
         },
     };
     let mut gateway = Gateway::new(&engine, signer, |name| key_source(config, name))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .with_commands_trusted(true);
     gateway.branch_scope = Some(repo.to_owned());
     Ok(Some(gateway))
 }
