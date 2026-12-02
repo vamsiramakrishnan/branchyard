@@ -1869,16 +1869,14 @@ impl Gateway {
     pub(crate) fn control_plane_tokens(&self) -> Vec<(String, String)> {
         let mut read: Vec<&KeySource> = Vec::new();
         let mut tokens = Vec::new();
-        let cached = self.state.lock_recovering("state").cached_keys.clone();
         for backend in self.backends.iter().filter(|b| b.control_plane.is_some()) {
             let Some(source) = &backend.key else {
                 continue;
             };
             if let KeySource::Command(_) = source {
-                if let Some((token, _)) = cached.get(&backend.name) {
+                if let Ok(token) = self.read_backend_key(backend) {
                     if token.chars().count() >= gateway::MIN_CONTROL_PLANE_KEY {
-                        branchyard_support::child::guard(&backend.name, token);
-                        tokens.push((backend.name.clone(), token.clone()));
+                        tokens.push((backend.name.clone(), token));
                     }
                 }
                 continue;

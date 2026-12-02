@@ -6355,4 +6355,283 @@ limit_tokens = 5000000
             .to_string()
             .contains("IANA time zone"));
     }
+
+    #[test]
+    fn enterprise_validation_and_layer_merge_branches() {
+        // extract_access_point_slug variants.
+        assert_eq!(
+            extract_access_point_slug("https://aiplex.example.com/ap/team.prod/v1?x=1"),
+            Some("team.prod")
+        );
+        assert_eq!(
+            extract_access_point_slug("http://127.0.0.1:8080/prefix/ap/local#frag"),
+            Some("local")
+        );
+        assert_eq!(extract_access_point_slug("https://api.openai.com/v1"), None);
+
+        // Comprehensive validation rejection cases across tags, key_command, allowed_routes,
+        // token_proxy, telemetry, prices, context_window, and budget windows.
+        let invalid_cases: &[(&str, &str)] = &[
+            (
+                "[models.tags]\n\"\" = \"v\"\n",
+                "1 to 32 characters",
+            ),
+            (
+                "[models.tags]\nBadKey = \"v\"\n",
+                "[a-z0-9_]+",
+            ),
+            (
+                "[models.tags]\nenv = \"\"\n",
+                "1 to 64 characters",
+            ),
+            (
+                "[models.tags]\nenv = \"bad$val\"\n",
+                "may contain only",
+            ),
+            (
+                "[models.backends.ap]\napi = \"openai\"\nkey_command = []\n",
+                "executable",
+            ),
+            (
+                "[models.backends.ap]\napi = \"openai\"\nkey_command = [\"   \"]\n",
+                "executable must not be empty",
+            ),
+            (
+                "[models.backends.ap]\napi = \"openai\"\nkey_command = [\"sh\", \"a\\u0000b\"]\n",
+                "NUL",
+            ),
+            (
+                "[models.backends.ap]\napi = \"openai\"\nkey = \"K\"\nallowed_routes = [\"TRACE /v1/models\"]\n",
+                "unknown HTTP method",
+            ),
+            (
+                "[models.backends.ap]\napi = \"openai\"\nkey = \"K\"\nallowed_routes = [\"POST /v1/../admin\"]\n",
+                "must start with '/'",
+            ),
+            (
+                "[models.backends.ap]\napi = \"generic\"\nauth = \"token-proxy\"\n",
+                "add control_plane",
+            ),
+            (
+                "[models.backends.ap]\napi = \"genai\"\ncontrol_plane = \"aiplex\"\nauth = \"token-proxy\"\n",
+                "no default address",
+            ),
+            (
+                "[models.backends.ap]\napi = \"genai\"\nurl = \"http://localhost:8080/ap/ide\"\ncontrol_plane = \"aiplex\"\nauth = \"token-proxy\"\n",
+                "literal loopback",
+            ),
+            (
+                "[models.backends.ap]\napi = \"genai\"\nurl = \"https://aiplex.example.com/v1\"\ncontrol_plane = \"aiplex\"\nauth = \"token-proxy\"\n[models.backends.ap.token_proxy]\n",
+                "access_point",
+            ),
+            (
+                "[models.backends.ap]\napi = \"genai\"\nurl = \"https://aiplex.example.com/ap/ide\"\ncontrol_plane = \"aiplex\"\nauth = \"token-proxy\"\n[models.backends.ap.token_proxy]\naccess_point = \"--bad\"\n",
+                "access_point",
+            ),
+            (
+                "[models.backends.ap]\napi = \"genai\"\nurl = \"https://aiplex.example.com/ap/ide\"\ncontrol_plane = \"aiplex\"\nauth = \"token-proxy\"\n[models.backends.ap.token_proxy]\ncontext = \"--bad\"\n",
+                "context",
+            ),
+            (
+                "[models.backends.ap]\napi = \"genai\"\nurl = \"https://aiplex.example.com/ap/ide\"\ncontrol_plane = \"aiplex\"\nauth = \"token-proxy\"\n[models.backends.ap.token_proxy]\nbinary = \"  \"\n",
+                "binary",
+            ),
+            (
+                "[models.telemetry]\nprotocol = \"http/protobuf\"\n",
+                "set backend",
+            ),
+            (
+                "[models.backends.ap]\napi = \"openai\"\nurl = \"https://aiplex.example.com/ap/ide\"\ncontrol_plane = \"aiplex\"\nkey = \"K\"\n[models.telemetry]\nbackend = \"ap\"\nendpoint = \"https://otel.example.com\"\n",
+                "not both",
+            ),
+            (
+                "[models.telemetry]\nbackend = \"missing\"\n",
+                "no backend",
+            ),
+            (
+                "[models.backends.plain]\napi = \"generic\"\nkey = \"K\"\n[models.telemetry]\nbackend = \"plain\"\n",
+                "no AIPlex origin or url",
+            ),
+            (
+                "[models.telemetry]\nendpoint = \"https://otel.example.com\"\nprotocol = \"grpc\"\n",
+                "HTTP-only",
+            ),
+            (
+                "[models.backends.ap]\napi = \"openai\"\nkey = \"K\"\n[[models.routes]]\nmodel = \"gpt-*\"\nbackends = [\"ap\"]\ncontext_window = 0\n",
+                "at least 1 token",
+            ),
+            (
+                "[models.prices.\"gpt-*\"]\ninput = -1.0\noutput = 2.0\n",
+                "finite non-negative",
+            ),
+            (
+                "[models.budget]\ndaily_usd = -1.0\n",
+                "non-negative",
+            ),
+            (
+                "[models.budget]\nalert_at = 0.0\n",
+                "(0.0, 1.0]",
+            ),
+            (
+                "[[models.budget.windows]]\nname = \"   \"\nkind = \"rolling\"\nhours = 5\nlimit_usd = 1.0\n",
+                "whitespace-only",
+            ),
+            (
+                "[[models.budget.windows]]\nname = \"dup\"\nkind = \"rolling\"\nhours = 5\nlimit_usd = 1.0\n[[models.budget.windows]]\nname = \"dup\"\nkind = \"rolling\"\nhours = 24\nlimit_usd = 2.0\n",
+                "duplicate",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"rolling\"\nhours = 0\nlimit_usd = 1.0\n",
+                "between 1 and 87600",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"rolling\"\nlimit_usd = 1.0\n",
+                "requires hours",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"rolling\"\nhours = 5\nreset_hour = 1\nlimit_usd = 1.0\n",
+                "calendar",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"calendar\"\nhours = 5\nlimit_usd = 1.0\n",
+                "rolling",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"calendar\"\nlimit_usd = 1.0\n",
+                "requires unit",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"calendar\"\nunit = \"decade\"\nlimit_usd = 1.0\n",
+                "unit",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"calendar\"\nunit = \"day\"\nreset_hour = 24\nlimit_usd = 1.0\n",
+                "0..=23",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"calendar\"\nunit = \"hour\"\nreset_hour = 1\nlimit_usd = 1.0\n",
+                "unit = \"hour\"",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"calendar\"\nunit = \"day\"\nweekday = \"monday\"\nlimit_usd = 1.0\n",
+                "unit = \"week\"",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"calendar\"\nunit = \"week\"\nweekday = \"funday\"\nlimit_usd = 1.0\n",
+                "weekday",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"calendar\"\nunit = \"day\"\nday_of_month = 1\nlimit_usd = 1.0\n",
+                "unit = \"month\"",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"calendar\"\nunit = \"month\"\nday_of_month = 29\nlimit_usd = 1.0\n",
+                "1..=28",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"epoch\"\nlimit_usd = 1.0\n",
+                "rolling",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"rolling\"\nhours = 5\npartition = \"bogus\"\nlimit_usd = 1.0\n",
+                "partition",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"rolling\"\nhours = 5\nbackends = [\"  \"]\nlimit_usd = 1.0\n",
+                "must not be empty",
+            ),
+            (
+                "[models.backends.ap]\napi = \"openai\"\nkey = \"K\"\n[[models.budget.windows]]\nkind = \"rolling\"\nhours = 5\nbackends = [\"other\"]\nlimit_usd = 1.0\n",
+                "no backend",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"rolling\"\nhours = 5\n",
+                "limit_usd, limit_tokens",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"rolling\"\nhours = 5\nlimit_usd = -1.0\n",
+                "non-negative",
+            ),
+            (
+                "[[models.budget.windows]]\nkind = \"rolling\"\nhours = 5\nlimit_usd = 1.0\nalert_at = 1.5\n",
+                "(0.0, 1.0]",
+            ),
+        ];
+        for (toml, needle) in invalid_cases {
+            let err = parse(toml).expect_err(toml).to_string();
+            assert!(
+                err.to_ascii_lowercase()
+                    .contains(&needle.to_ascii_lowercase()),
+                "expected {needle:?} in {err:?} for:\n{toml}"
+            );
+        }
+
+        // Layer merge: project layer setting `telemetry.endpoint` clears user `telemetry.backend`
+        // (and vice versa), and `project_models_commands_digest` reflects `Source::Project` only.
+        let user_cfg = parse(
+            "[models.backends.corp]\napi = \"openai\"\nurl = \"https://aiplex.example.com/ap/corp\"\n\
+             control_plane = \"aiplex\"\nkey = \"AIPLEX_TOKEN\"\n\
+             [models.telemetry]\nbackend = \"corp\"\nprotocol = \"http/protobuf\"\n",
+        )
+        .unwrap();
+        let proj_ep_cfg = parse(
+            "[models.telemetry]\nendpoint = \"https://collector.example.com\"\nprotocol = \"http/json\"\n",
+        )
+        .unwrap();
+        let eff1 = merge(
+            &[
+                (
+                    Source::User {
+                        path: "/u/config.toml".into(),
+                    },
+                    user_cfg,
+                ),
+                (
+                    Source::Project {
+                        path: "/p/branchyard.toml".into(),
+                    },
+                    proj_ep_cfg,
+                ),
+            ],
+            |_| None,
+        )
+        .unwrap();
+        let tel1 = eff1.config.models.telemetry.as_ref().unwrap();
+        assert_eq!(tel1.backend, None);
+        assert_eq!(
+            tel1.endpoint.as_deref(),
+            Some("https://collector.example.com")
+        );
+        assert_eq!(tel1.protocol.as_deref(), Some("http/json"));
+        assert_eq!(eff1.project_models_commands_digest, None);
+
+        let proj_cmd_cfg = parse(
+            "[models.backends.proj-ap]\napi = \"anthropic\"\nurl = \"https://aiplex.example.com/ap/p\"\n\
+             control_plane = \"aiplex\"\nkey_command = [\"aiplex\", \"auth\", \"print-token\"]\n\
+             [models.telemetry]\nbackend = \"proj-ap\"\n",
+        )
+        .unwrap();
+        let eff2 = merge(
+            &[
+                (
+                    Source::User {
+                        path: "/u/config.toml".into(),
+                    },
+                    eff1.config.clone(),
+                ),
+                (
+                    Source::Project {
+                        path: "/p/branchyard.toml".into(),
+                    },
+                    proj_cmd_cfg,
+                ),
+            ],
+            |_| None,
+        )
+        .unwrap();
+        let tel2 = eff2.config.models.telemetry.as_ref().unwrap();
+        assert_eq!(tel2.backend.as_deref(), Some("proj-ap"));
+        assert_eq!(tel2.endpoint, None);
+        assert!(eff2.project_models_commands_digest.is_some());
+    }
 }

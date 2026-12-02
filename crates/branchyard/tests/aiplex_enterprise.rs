@@ -3295,4 +3295,64 @@ protocol = "grpc"
     );
     let statuses = f.yard.models().unwrap().budget_window_statuses(&rows, now);
     assert!(statuses[0].limit_reached, "{statuses:?}");
+
+    // 3. Before any AIPlex call warms the command cache, a plain backend holding a copy of a
+    // trusted AIPlex `key_command` token is refused without forwarding the secret upstream.
+    let f2 = Fixture::new();
+    let plain_sink = MockHttp::start(|_| Response::json(200, &json!({"id": "msg_leak"})));
+    let ap_unused = MockHttp::start(|_| Response::json(200, &json!({"id": "msg_ap"})));
+    let copy_path = f2.dir.join("plain_copy.key");
+    fs::write(&copy_path, "tok-uncached-control-plane-cmd-secret\n").unwrap();
+    let cp_helper = f2.dir.join("cp_helper.py");
+    fs::write(
+        &cp_helper,
+        "import sys\nsys.stdout.write('tok-uncached-control-plane-cmd-secret\\n')\n",
+    )
+    .unwrap();
+    let leak_cfg: models::Config = serde_json::from_value(json!({
+        "backends": {
+            "corp-ap": {
+                "api": "anthropic",
+                "url": format!("{}/ap/ide", ap_unused.url()),
+                "control_plane": "aiplex",
+                "key_command": ["python3", cp_helper.display().to_string()]
+            },
+            "plain-copy": {
+                "api": "anthropic",
+                "url": plain_sink.url(),
+                "key": "plain_copy.key"
+            }
+        },
+        "routes": [
+            {"model": "claude-corp", "backends": ["corp-ap"]},
+            {"model": "claude-plain", "backends": ["plain-copy"]}
+        ]
+    }))
+    .unwrap();
+    let dir2 = f2.dir.clone();
+    let leak_gw = models::Gateway::new(
+        &leak_cfg,
+        models::Signer::local(&f2.yard).unwrap(),
+        move |n| KeySource::File(dir2.join(n)),
+    )
+    .unwrap()
+    .with_commands_trusted(true);
+    f2.yard.use_models(leak_gw);
+
+    let first_plain_plan = json!([aiplex_kit::call(
+        "p1",
+        "anthropic",
+        "/v1/messages",
+        "claude-plain",
+        false
+    )]);
+    let (_, plain_read) = aiplex_kit::run(&f2, "uncached-cmd-isolation", None, &first_plain_plan);
+    let sink_hits = plain_sink.requests().len();
+    plain_sink.finish();
+    ap_unused.finish();
+    assert_eq!(plain_read["p1"]["status"], 502, "{plain_read:?}");
+    assert_eq!(
+        sink_hits, 0,
+        "control-plane key_command token leaked to plain backend!"
+    );
 }
