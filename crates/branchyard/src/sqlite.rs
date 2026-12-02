@@ -263,7 +263,8 @@ CREATE TABLE IF NOT EXISTS model_usage (
     latency_ms INTEGER NOT NULL,
     status INTEGER NOT NULL,
     streamed INTEGER NOT NULL,
-    dag TEXT
+    dag TEXT,
+    requested_model TEXT
 );
 CREATE INDEX IF NOT EXISTS model_usage_at ON model_usage (at_ms);
 CREATE TABLE IF NOT EXISTS knowledge (
@@ -881,15 +882,19 @@ impl Sqlite {
                 tx.execute("ALTER TABLE outcomes ADD COLUMN decided_by TEXT", [])
                     .map_err(|e| db("schema", e))?;
             }
-            let has_usage_dag = tx
+            let usage_cols: Vec<String> = tx
                 .prepare("PRAGMA table_info(model_usage)")
                 .map_err(|e| db("schema", e))?
                 .query_map([], |r| r.get::<_, String>(1))
                 .map_err(|e| db("schema", e))?
                 .filter_map(Result::ok)
-                .any(|name| name == "dag");
-            if !has_usage_dag {
+                .collect();
+            if !usage_cols.iter().any(|name| name == "dag") {
                 tx.execute("ALTER TABLE model_usage ADD COLUMN dag TEXT", [])
+                    .map_err(|e| db("schema", e))?;
+            }
+            if !usage_cols.iter().any(|name| name == "requested_model") {
+                tx.execute("ALTER TABLE model_usage ADD COLUMN requested_model TEXT", [])
                     .map_err(|e| db("schema", e))?;
             }
             upgrade_handoff_columns(tx)?;
@@ -3278,7 +3283,8 @@ impl crate::fleet::OutcomeBackend for Sqlite {
 }
 
 const USAGE_COLUMNS: &str = "id, at_ms, branch, turn, subject, model, api, backend, input, \
-     output, cache_read, cache_write, cache_write_1h, cost_usd, latency_ms, status, streamed, dag";
+     output, cache_read, cache_write, cache_write_1h, cost_usd, latency_ms, status, streamed, \
+     dag, requested_model";
 
 fn usage_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<crate::models::UsageRecord> {
     let api: String = r.get(6)?;
@@ -3303,6 +3309,7 @@ fn usage_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<crate::models::UsageReco
         status: from_db_u16("status", r.get::<_, i64>(15)?)?,
         streamed: r.get(16)?,
         dag: r.get(17)?,
+        requested_model: r.get(18)?,
     })
 }
 
@@ -3313,7 +3320,8 @@ impl crate::models::UsageBackend for Sqlite {
             tx.execute(
                 &format!(
                     "INSERT OR REPLACE INTO model_usage ({USAGE_COLUMNS}) VALUES \
-                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
+                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
+                      ?17, ?18, ?19)"
                 ),
                 params![
                     row.id,
@@ -3333,7 +3341,8 @@ impl crate::models::UsageBackend for Sqlite {
                     to_db("latency_ms", row.latency_ms)?,
                     i64::from(row.status),
                     row.streamed,
-                    row.dag
+                    row.dag,
+                    row.requested_model
                 ],
             )
             .map_err(|e| db("model usage", e))?;

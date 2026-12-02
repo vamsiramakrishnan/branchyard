@@ -328,9 +328,18 @@ pub fn sources(
         .backends
         .iter()
         .filter(|(_, backend)| backend.control_plane.is_some())
-        .filter_map(|(name, backend)| {
-            let ks = key(backend.key.as_deref()?);
-            Some((name, read_safe(&ks).ok()?))
+        .flat_map(|(name, backend)| {
+            backend
+                .key
+                .iter()
+                .map(|k| key(k))
+                .chain(
+                    backend
+                        .key_command
+                        .iter()
+                        .map(|argv| KeySource::Command(argv.clone())),
+                )
+                .filter_map(move |ks| Some((name, read_safe(&ks).ok()?)))
         })
         .collect();
     for source in found.iter_mut().filter(|s| !s.control_plane) {
@@ -1905,5 +1914,44 @@ mod tests {
             Status::Listed
         );
         server.finish();
+    }
+
+    #[test]
+    fn trusted_key_command_control_plane_token_is_withheld_from_plain_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let copy_file = key_file(&tmp, "plain_copy", "tok-shared-control-plane-secret");
+        let cfg: crate::models::Config = serde_json::from_value(json!({
+            "backends": {
+                "corp-ap": {
+                    "api": "openai",
+                    "url": "https://aiplex.example.com/ap/corp",
+                    "control_plane": "aiplex",
+                    "key_command": ["python3", "-c", "print('tok-shared-control-plane-secret')"]
+                },
+                "plain-openai": {
+                    "api": "openai",
+                    "url": "https://api.openai.com",
+                    "key": "plain_copy"
+                }
+            }
+        }))
+        .unwrap();
+        let bases = Bases {
+            anthropic: "https://anthropic.invalid".into(),
+            openai: "https://openai.invalid".into(),
+            gemini: "https://gemini.invalid".into(),
+            zai: "https://zai.invalid".into(),
+        };
+        let found = sources(&cfg, &bases, true, |_| copy_file.clone());
+        let plain = found
+            .iter()
+            .find(|s| s.id == "backend:plain-openai")
+            .unwrap();
+        assert!(plain.keys.is_empty(), "expected plain key to be withheld: {plain:?}");
+        assert!(
+            plain.withheld.iter().any(|w| w.contains("corp-ap")),
+            "expected withheld reason naming corp-ap: {:?}",
+            plain.withheld
+        );
     }
 }

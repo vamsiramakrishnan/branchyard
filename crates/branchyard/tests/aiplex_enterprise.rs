@@ -3164,3 +3164,122 @@ alert_at = 1.5"#,
     assert!(havana_start <= havana_spring);
     assert_eq!(havana_start, parse_rfc3339("2026-03-08T05:00:00Z").unwrap());
 }
+
+#[test]
+fn codex_review_translated_route_budget_windows_grpc_rejected_and_key_command_stderr_drain() {
+    // 1. `[models.telemetry] protocol = "grpc"` is rejected fail-closed on the HTTP-only gateway.
+    let grpc_toml = r#"
+[models.backends.ap]
+api = "anthropic"
+url = "https://aiplex.example.com/ap/ide"
+control_plane = "aiplex"
+key = "AIPLEX_TOKEN"
+
+[models.telemetry]
+backend = "ap"
+protocol = "grpc"
+"#;
+    assert!(branchyard_config::parse(grpc_toml).is_err());
+
+    let f = Fixture::new();
+    let bad_tel_cfg: models::Config = serde_json::from_value(json!({
+        "backends": {
+            "ap": {
+                "api": "anthropic",
+                "url": "https://aiplex.example.com/ap/ide",
+                "control_plane": "aiplex",
+                "key": "AIPLEX_TOKEN"
+            }
+        },
+        "telemetry": {
+            "backend": "ap",
+            "protocol": "grpc"
+        }
+    }))
+    .unwrap();
+    assert!(
+        models::Gateway::new(
+            &bad_tel_cfg,
+            models::Signer::local(&f.yard).unwrap(),
+            |_| KeySource::Env("AIPLEX_TOKEN".into()),
+        )
+        .is_err()
+    );
+
+    // 2. Credential helper writing 256 KiB of diagnostic stderr before stdout never deadlocks,
+    // and translated routes (`claude-*` -> `backend_model = "gpt-4o"`) count toward
+    // `models = ["claude-*"]` budget windows across repeated calls.
+    let openai_mock = MockHttp::start(|_| {
+        Response::json(
+            200,
+            &json!({
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "model": "gpt-4o",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "ok"},
+                    "finish_reason": "stop"
+                }],
+                "usage": {"prompt_tokens": 1_000, "completion_tokens": 500}
+            }),
+        )
+    });
+    let noisy_helper = f.dir.join("noisy_helper.py");
+    fs::write(
+        &noisy_helper,
+        "import sys\nsys.stderr.write('x' * 262144)\nsys.stderr.flush()\nsys.stdout.write('sk-openai-translated-test\\n')\n",
+    )
+    .unwrap();
+
+    let cfg: models::Config = serde_json::from_value(json!({
+        "backends": {
+            "openai-plain": {
+                "api": "openai",
+                "url": openai_mock.url(),
+                "key_command": ["python3", noisy_helper.display().to_string()]
+            }
+        },
+        "routes": [{
+            "model": "claude-*",
+            "backends": ["openai-plain"],
+            "backend_model": "gpt-4o"
+        }],
+        "budget": {
+            "windows": [{
+                "name": "claude-translated-cap",
+                "kind": "rolling",
+                "hours": 5,
+                "models": ["claude-*"],
+                "limit_tokens": 1_000
+            }]
+        }
+    }))
+    .unwrap();
+    let gw = models::Gateway::new(&cfg, models::Signer::local(&f.yard).unwrap(), |n| {
+        KeySource::Env(n.into())
+    })
+    .unwrap()
+    .with_commands_trusted(true);
+    f.yard.use_models(gw);
+
+    let plan = json!([
+        aiplex_kit::call("t1", "anthropic", "/v1/messages", "claude-sonnet-4-6", false),
+        aiplex_kit::call("t2", "anthropic", "/v1/messages", "claude-sonnet-4-6", false),
+    ]);
+    let (_, read) = aiplex_kit::run(&f, "translated-cap", None, &plan);
+    let hits = openai_mock.requests().len();
+    openai_mock.finish();
+
+    assert_eq!(read["t1"]["status"], 200, "{read:?}");
+    assert_eq!(read["t2"]["status"], 403, "{read:?}");
+    assert_eq!(hits, 1);
+
+    let now = branchyard_support::time::now_ms();
+    let rows = f.yard.model_usage(0).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].model, "gpt-4o");
+    assert_eq!(rows[0].requested_model.as_deref(), Some("claude-sonnet-4-6"));
+    let statuses = f.yard.models().unwrap().budget_window_statuses(&rows, now);
+    assert!(statuses[0].limit_reached, "{statuses:?}");
+}

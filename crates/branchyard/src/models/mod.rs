@@ -231,10 +231,25 @@ fn run_key_command(argv: &[String]) -> Result<(String, Option<u64>), String> {
         .spawn(move || {
             let mut out = Vec::new();
             let mut err = Vec::new();
-            let res = stdout.read_to_end(&mut out);
-            if let Some(mut s) = stderr.take() {
-                branchyard_support::best_effort("read key_command stderr", s.read_to_end(&mut err));
-            }
+            let res = std::thread::scope(|s| {
+                let err_handle = stderr.take().map(|mut se| {
+                    s.spawn(move || {
+                        let mut buf = Vec::new();
+                        branchyard_support::best_effort(
+                            "read key_command stderr",
+                            se.read_to_end(&mut buf),
+                        );
+                        buf
+                    })
+                });
+                let stdout_res = stdout.read_to_end(&mut out);
+                if let Some(h) = err_handle {
+                    if let Ok(buf) = h.join() {
+                        err = buf;
+                    }
+                }
+                stdout_res
+            });
             branchyard_support::best_effort("deliver key_command output", tx.send((res, out, err)));
         })
         .map_err(|e| format!("could not spawn key_command reader: {e}"))?;
@@ -539,7 +554,7 @@ pub struct TelemetryConfig {
     /// Explicit OTLP receiver base URL overriding the backend's origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
-    /// OTLP wire protocol (`"http/protobuf"`, `"http/json"` or `"grpc"`).
+    /// OTLP/HTTP wire protocol (`"http/protobuf"` or `"http/json"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
 }
@@ -1590,7 +1605,13 @@ impl Gateway {
                 .filter(|row| {
                     row.at_ms >= start_ms
                         && (w.models.is_empty()
-                            || w.models.iter().any(|pat| any_spelling(pat, &row.model)))
+                            || w.models.iter().any(|pat| {
+                                any_spelling(pat, &row.model)
+                                    || row
+                                        .requested_model
+                                        .as_deref()
+                                        .is_some_and(|req| any_spelling(pat, req))
+                            }))
                         && (w.backends.is_empty() || w.backends.iter().any(|b| b == &row.backend))
                 })
                 .collect();
@@ -2387,9 +2408,10 @@ fn check_telemetry(
         upstream::Target::parse(ep).map_err(|e| format!("models.telemetry.endpoint: {e}"))?;
     }
     if let Some(proto) = &tel.protocol {
-        if !matches!(proto.as_str(), "http/protobuf" | "http/json" | "grpc") {
+        if !matches!(proto.as_str(), "http/protobuf" | "http/json") {
             return Err(format!(
-                "models.telemetry.protocol: {proto:?} is not \"http/protobuf\", \"http/json\" or \"grpc\""
+                "models.telemetry.protocol: {proto:?} is not \"http/protobuf\" or \"http/json\" \
+                 (the model gateway's /otlp receiver is HTTP-only)"
             ));
         }
     }
@@ -2814,6 +2836,10 @@ pub struct UsageRecord {
     /// Who the branch acts for.
     pub subject: String,
     pub model: String,
+    /// Original model requested by the harness when a route translated the call
+    /// via `backend_model`, preserved so model-filtered budget windows count it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_model: Option<String>,
     pub api: Api,
     pub backend: String,
     #[serde(flatten)]

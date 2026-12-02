@@ -1244,7 +1244,7 @@ pub struct ModelTelemetryConfig {
     /// Explicit OTLP collector or AIPlex `/otlp` base URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
-    /// OTLP wire protocol: `"http/protobuf"` (default), `"http/json"` or `"grpc"`.
+    /// OTLP/HTTP wire protocol: `"http/protobuf"` (default) or `"http/json"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
 }
@@ -2297,10 +2297,13 @@ fn check_model_telemetry(
         access_point_address(ep).map_err(|why| ("telemetry.endpoint".into(), why))?;
     }
     if let Some(proto) = &telemetry.protocol {
-        if !matches!(proto.as_str(), "http/protobuf" | "http/json" | "grpc") {
+        if !matches!(proto.as_str(), "http/protobuf" | "http/json") {
             return Err((
                 "telemetry.protocol".into(),
-                format!("{proto:?} is not \"http/protobuf\", \"http/json\" or \"grpc\""),
+                format!(
+                    "{proto:?} is not \"http/protobuf\" or \"http/json\" (the model gateway's \
+                     /otlp receiver is HTTP-only)"
+                ),
             ));
         }
     }

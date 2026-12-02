@@ -3157,6 +3157,7 @@ fn handle(stream: TcpStream, state: &TurnState) {
         (false, false) => ("failed", reason),
     };
     let tokens = tokens.unwrap_or_default();
+    let requested_model = (!call.model.is_empty() && call.model != priced).then(|| call.model.clone());
     let row = UsageRecord {
         id: attribution.client_request_id.clone(),
         at_ms: now_ms(),
@@ -3165,6 +3166,7 @@ fn handle(stream: TcpStream, state: &TurnState) {
         turn: state.turn,
         subject: state.subject.clone(),
         model: priced,
+        requested_model,
         api: backend_api,
         backend: backend.clone(),
         tokens,
@@ -3767,10 +3769,13 @@ fn row_matches_window(state: &TurnState, w: &super::BudgetWindowConfig, row: &Us
         return false;
     }
     if !w.models.is_empty()
-        && !w
-            .models
-            .iter()
-            .any(|pat| super::any_spelling(pat, &row.model))
+        && !w.models.iter().any(|pat| {
+            super::any_spelling(pat, &row.model)
+                || row
+                    .requested_model
+                    .as_deref()
+                    .is_some_and(|req| super::any_spelling(pat, req))
+        })
     {
         return false;
     }
@@ -3927,7 +3932,13 @@ fn filter_backends_within_budgets<'a>(
         earliest = earliest.min(start);
         window_starts.push(start);
     }
-    let need_rows = budget.windows.iter().any(|w| !w.backends.is_empty());
+    let route_backend_model = route_index
+        .and_then(|i| state.gateway.routes.get(i))
+        .and_then(|r| r.backend_model.as_deref());
+    let need_rows = budget
+        .windows
+        .iter()
+        .any(|w| !w.backends.is_empty() || (route_backend_model.is_some() && !w.models.is_empty()));
     let rows = if need_rows {
         state
             .yard
@@ -3939,9 +3950,6 @@ fn filter_backends_within_budgets<'a>(
         Vec::new()
     };
     let mut cached_totals: Vec<Option<super::UsageTotals>> = vec![None; budget.windows.len()];
-    let route_backend_model = route_index
-        .and_then(|i| state.gateway.routes.get(i))
-        .and_then(|r| r.backend_model.as_deref());
 
     let mut kept = Vec::with_capacity(order.len());
     let mut first_err: Option<String> = None;
@@ -3989,7 +3997,7 @@ fn filter_backends_within_budgets<'a>(
                 ));
                 break;
             }
-            if !w.backends.is_empty() {
+            if !w.backends.is_empty() || priced_model != call_model {
                 let totals = cached_totals[idx].get_or_insert_with(|| {
                     let mut t = super::UsageTotals::default();
                     for row in &rows {
