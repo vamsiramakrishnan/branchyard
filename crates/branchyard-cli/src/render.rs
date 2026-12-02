@@ -477,6 +477,12 @@ fn skills_parts(skills: &SkillSet) -> Vec<String> {
             withheld.name, withheld.reason
         ));
     }
+    for withheld in &skills.aiplex_withheld {
+        parts.push(format!(
+            "aiplex skill {} withheld: {}",
+            withheld.name, withheld.reason
+        ));
+    }
     parts
 }
 
@@ -2544,6 +2550,7 @@ mod tests {
             ],
             withheld: None,
             user_withheld: Vec::new(),
+            aiplex_withheld: Vec::new(),
         };
         assert_eq!(
             activity_line(&provisioned(staged.clone()), PLAIN).unwrap(),

@@ -25,8 +25,9 @@ use crate::connectors::GrantEntry;
 use crate::skills::{ForTurn, Source, UserSet};
 use crate::{Envelope, Error, Yard};
 
-/// The repository's and the person's skills a turn stages, read for the
-/// turn ([`crate::skills::for_turn`], [`crate::skills::user_for_turn`]),
+/// The repository's, the person's and shared AIPlex skills a turn stages,
+/// read for the turn ([`crate::skills::for_turn`],
+/// [`crate::skills::user_for_turn`], [`crate::skills::aiplex_for_turn`]),
 /// which the manifest records beside the built-in ones.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sources<'a> {
@@ -35,26 +36,75 @@ pub(crate) struct Sources<'a> {
     /// The person's own skills; `None` for a branch created without a
     /// folder.
     pub user: Option<&'a UserSet>,
+    /// Verified shared AIPlex skills from `.branchyard/aiplex-skills/`.
+    pub aiplex: Option<&'a crate::skills::AiplexSet>,
 }
 
 impl Sources<'_> {
-    /// The manifest entries of both sources: the repository's staged
-    /// skills (none when withheld), then the person's.
+    /// The manifest entries of all custom sources: the repository's staged
+    /// skills (none when withheld), the person's, and shared AIPlex skills
+    /// (carrying the admitted `branchyard_digest` from `aiplex-meta.json`
+    /// even when locally tampered, so [`crate::bundles::verify_custom`]
+    /// rejects tampered files with `bundle_mismatch`).
     pub fn entries(&self) -> Vec<ManifestSkill> {
         let repository = match self.repository {
             ForTurn::Staged(set) => set.entries(),
             ForTurn::Nothing | ForTurn::Withheld(_) => Vec::new(),
         };
         let user = self.user.map(UserSet::entries).unwrap_or_default();
-        repository
+        let aiplex = self
+            .aiplex
+            .map(crate::skills::AiplexSet::entries)
+            .unwrap_or_default();
+        let mut out: Vec<ManifestSkill> = repository
             .into_iter()
             .chain(user)
+            .chain(aiplex)
             .map(|entry| ManifestSkill {
                 id: entry.label(),
                 digest: entry.digest,
                 source: entry.source,
             })
-            .collect()
+            .collect();
+        if let Some(aiplex_set) = self.aiplex {
+            for tampered in &aiplex_set.tampered {
+                out.push(ManifestSkill {
+                    id: branchyard_provision::skillset::label(Source::Aiplex, &tampered.name),
+                    digest: tampered.expected_digest.clone(),
+                    source: Source::Aiplex,
+                });
+            }
+        }
+        out
+    }
+
+    /// Actual on-disk `(digest, optional_tamper_reason)` keyed by skill label,
+    /// checked against [`TurnManifest::mounted`] in [`crate::bundles::verify_custom`].
+    pub fn actual_digests(&self) -> std::collections::HashMap<String, (String, Option<String>)> {
+        let repository = match self.repository {
+            ForTurn::Staged(set) => set.entries(),
+            ForTurn::Nothing | ForTurn::Withheld(_) => Vec::new(),
+        };
+        let user = self.user.map(UserSet::entries).unwrap_or_default();
+        let aiplex = self
+            .aiplex
+            .map(crate::skills::AiplexSet::entries)
+            .unwrap_or_default();
+        let mut map: std::collections::HashMap<String, (String, Option<String>)> = repository
+            .into_iter()
+            .chain(user)
+            .chain(aiplex)
+            .map(|entry| (entry.label(), (entry.digest, None)))
+            .collect();
+        if let Some(aiplex_set) = self.aiplex {
+            for tampered in &aiplex_set.tampered {
+                map.insert(
+                    branchyard_provision::skillset::label(Source::Aiplex, &tampered.name),
+                    (tampered.found_digest.clone(), Some(tampered.reason.clone())),
+                );
+            }
+        }
+        map
     }
 }
 

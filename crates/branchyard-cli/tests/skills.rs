@@ -794,3 +794,296 @@ fn list_search_show_index_and_usage_read_the_registry() {
     let out = repo.in_harness("used", &["skills", "list", "--json"]);
     assert!(out.status.success(), "{}", stderr(&out));
 }
+
+#[test]
+fn aiplex_skills_cli_publish_share_pull_fork_ls_list_and_show() {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use branchyard::aiplex_sync::canonical_skill_bundle_digest;
+    use branchyard_testkit::{MockHttp, Response};
+    use serde_json::json;
+
+    #[derive(Default)]
+    struct PlexMock {
+        bundles: BTreeMap<String, Value>,
+        shares: Vec<(String, Value)>,
+    }
+
+    let state = Arc::new(Mutex::new(PlexMock::default()));
+    let state_srv = state.clone();
+    let mock = MockHttp::start(move |req| {
+        if req.header("authorization") != Some("Bearer aiplex-cli-test-token-01") {
+            return Response::json(401, &json!({"error": {"message": "unauthorized"}}))
+                .header("X-Aiplex-Error-Code", "UNAUTHENTICATED");
+        }
+        let path_only = req
+            .path
+            .split_once('?')
+            .map_or(req.path.as_str(), |(p, _)| p);
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+        let mut guard = state_srv.lock().unwrap();
+
+        match (req.method.as_str(), path_only) {
+            ("POST", "/ap/ide/skills") => {
+                let id = body["id"].as_str().unwrap().to_owned();
+                let files_arr = body["files"].as_array().unwrap();
+                let pairs: Vec<(&str, &[u8])> = files_arr
+                    .iter()
+                    .map(|f| {
+                        (
+                            f["path"].as_str().unwrap(),
+                            f["content"].as_str().unwrap().as_bytes(),
+                        )
+                    })
+                    .collect();
+                let digest = canonical_skill_bundle_digest(&pairs);
+                let trust = json!({
+                    "tier": "trusted",
+                    "digest": digest,
+                    "attested": true,
+                    "quarantined": false,
+                    "total_managed_uses": 18,
+                    "deduplicated_uses": 14,
+                    "distinct_principals": 6,
+                    "distinct_non_owner_principals": 5,
+                    "success_rate": 0.93,
+                    "trust_score": 0.89
+                });
+                let bundle = json!({
+                    "id": id,
+                    "name": body["name"],
+                    "description": body["description"],
+                    "version": body["version"],
+                    "digest": digest,
+                    "visibility": body["visibility"],
+                    "owner": {
+                        "principal_id": "alice",
+                        "group": body["owner"]["group"].as_str().unwrap_or(""),
+                        "agent_id": body["owner"]["agent_id"].as_str().unwrap_or("")
+                    },
+                    "trust": trust,
+                    "request_id": "req-cli-bundle-1",
+                    "files": body["files"]
+                });
+                guard.bundles.insert(id.clone(), bundle.clone());
+                Response::json(
+                    201,
+                    &json!({
+                        "id": id,
+                        "name": bundle["name"],
+                        "version": bundle["version"],
+                        "digest": bundle["digest"],
+                        "visibility": bundle["visibility"],
+                        "owner": bundle["owner"],
+                        "trust": bundle["trust"],
+                        "request_id": "req-cli-pub-1"
+                    }),
+                )
+            }
+            ("PUT", p) if p.starts_with("/ap/ide/skills/") && p.ends_with("/shares") => {
+                let id = p
+                    .trim_start_matches("/ap/ide/skills/")
+                    .trim_end_matches("/shares")
+                    .to_owned();
+                guard.shares.push((id.clone(), body.clone()));
+                Response::json(
+                    200,
+                    &json!({"id": id, "visibility": body["visibility"], "grants": body["grants"]}),
+                )
+            }
+            ("GET", p) if p.starts_with("/ap/ide/skills/") && p.ends_with("/bundle") => {
+                let id = p
+                    .trim_start_matches("/ap/ide/skills/")
+                    .trim_end_matches("/bundle");
+                match guard.bundles.get(id) {
+                    Some(b) => Response::json(200, b),
+                    None => Response::json(404, &json!({"error": {"message": "not found"}})),
+                }
+            }
+            ("POST", p) if p.starts_with("/ap/ide/skills/") && p.ends_with("/fork") => {
+                let src_id = p
+                    .trim_start_matches("/ap/ide/skills/")
+                    .trim_end_matches("/fork");
+                let new_id = body["new_id"].as_str().unwrap().to_owned();
+                let mut forked = guard.bundles.get(src_id).cloned().unwrap();
+                let mut files = forked["files"].as_array().cloned().unwrap();
+                for f in &mut files {
+                    if f["path"] == "SKILL.md" {
+                        let c = f["content"].as_str().unwrap();
+                        f["content"] = Value::String(c.replacen(
+                            &format!("name: {src_id}"),
+                            &format!("name: {new_id}"),
+                            1,
+                        ));
+                    }
+                }
+                let pairs: Vec<(&str, &[u8])> = files
+                    .iter()
+                    .map(|f| {
+                        (
+                            f["path"].as_str().unwrap(),
+                            f["content"].as_str().unwrap().as_bytes(),
+                        )
+                    })
+                    .collect();
+                let digest = canonical_skill_bundle_digest(&pairs);
+                forked["id"] = Value::String(new_id.clone());
+                forked["name"] = Value::String(new_id.clone());
+                forked["digest"] = Value::String(digest.clone());
+                forked["trust"]["digest"] = Value::String(digest.clone());
+                forked["files"] = Value::Array(files);
+                guard.bundles.insert(new_id.clone(), forked.clone());
+                Response::json(
+                    201,
+                    &json!({
+                        "id": new_id,
+                        "name": new_id,
+                        "version": forked["version"],
+                        "digest": digest,
+                        "visibility": body.get("visibility").cloned().unwrap_or_else(|| json!("private")),
+                        "owner": forked["owner"],
+                        "trust": forked["trust"]
+                    }),
+                )
+            }
+            _ => Response::json(404, &json!({"error": {"message": "unhandled route"}})),
+        }
+    });
+
+    let repo = Repo::without_skills();
+    let tok_file = repo.dir.join("plex.tok");
+    fs::write(&tok_file, "aiplex-cli-test-token-01\n").unwrap();
+    fs::write(
+        repo.root.join("branchyard.toml"),
+        format!(
+            "[secrets]\nAIPLEX_TOKEN = \"@{}\"\n\n\
+             [models.backends.plex]\napi = \"anthropic\"\ncontrol_plane = \"aiplex\"\n\
+             url = \"{}/ap/ide\"\nkey = \"AIPLEX_TOKEN\"\n\n\
+             [[models.routes]]\nmodel = \"*\"\nbackends = [\"plex\"]\n\n\
+             [skills]\nbackend = \"plex\"\nmin_trust_tier = \"trusted\"\nmin_verified_uses = 10\n",
+            tok_file.display(),
+            mock.url()
+        ),
+    )
+    .unwrap();
+
+    // Create a local skill bundle to publish.
+    let bundle_dir = repo.dir.join("mig-check");
+    fs::create_dir_all(&bundle_dir).unwrap();
+    fs::write(
+        bundle_dir.join("SKILL.md"),
+        "---\nname: mig-check\ndescription: Audit schema migrations safely.\n---\n\nCheck lock timeouts.\n",
+    )
+    .unwrap();
+
+    // 1. Publish with --visibility shared, --group eng, --agent reviewer, --share ...
+    let pub_json = repo.json(&[
+        "skills",
+        "publish",
+        bundle_dir.to_str().unwrap(),
+        "--version",
+        "1.2.0",
+        "--visibility",
+        "shared",
+        "--group",
+        "eng",
+        "--agent",
+        "reviewer",
+        "--share",
+        "group:eng:read,use",
+        "--json",
+    ]);
+    assert_eq!(pub_json["id"], "mig-check", "{pub_json}");
+    assert_eq!(pub_json["version"], "1.2.0");
+    assert_eq!(pub_json["visibility"], "shared");
+    assert_eq!(pub_json["owner"]["group"], "eng");
+    assert_eq!(pub_json["owner"]["agent_id"], "reviewer");
+
+    // 2. Share with --visibility tenant and --grant principal:bob:read,use,fork
+    let share_json = repo.json(&[
+        "skills",
+        "share",
+        "mig-check",
+        "--visibility",
+        "tenant",
+        "--grant",
+        "principal:bob:read,use,fork",
+        "--json",
+    ]);
+    assert_eq!(share_json["id"], "mig-check");
+    assert_eq!(share_json["visibility"], "tenant");
+    assert_eq!(state.lock().unwrap().shares.len(), 1);
+
+    // 3. Pull into `.branchyard/aiplex-skills/mig-check`
+    let pull_json = repo.json(&["skills", "pull", "mig-check", "--json"]);
+    assert_eq!(pull_json["label"], "aiplex:mig-check", "{pull_json}");
+    assert_eq!(pull_json["trust"]["tier"], "trusted");
+    assert_eq!(pull_json["trust"]["deduplicated_uses"], 14);
+    assert!(repo
+        .root
+        .join(".branchyard/aiplex-skills/mig-check/aiplex-meta.json")
+        .is_file());
+    // Tracked git status stays clean because `.branchyard/` is ignored.
+    let status = repo.git(&["status", "--porcelain"]);
+    assert!(
+        !status.contains("aiplex-skills"),
+        "cached skills must not pollute git: {status}"
+    );
+
+    // 4. Fork `mig-check` -> `team-mig-check`
+    let fork_json = repo.json(&[
+        "skills",
+        "fork",
+        "mig-check",
+        "team-mig-check",
+        "--visibility",
+        "shared",
+        "--json",
+    ]);
+    assert_eq!(fork_json["forked_from"], "mig-check", "{fork_json}");
+    assert_eq!(fork_json["label"], "aiplex:team-mig-check", "{fork_json}");
+
+    // 5. `by skills ls` (text + JSON), `by skills list --source aiplex`, and `by skills show`
+    let ls_text = stdout(&repo.ok(&["skills", "ls"]));
+    assert!(ls_text.contains("aiplex:mig-check"), "{ls_text}");
+    assert!(ls_text.contains("tier=trusted"), "{ls_text}");
+    assert!(ls_text.contains("uses=14"), "{ls_text}");
+    assert!(ls_text.contains("principals=6"), "{ls_text}");
+    assert!(ls_text.contains("owner=alice"), "{ls_text}");
+
+    let ls_json = repo.json(&["skills", "ls", "--json"]);
+    assert_eq!(
+        ls_json["aiplex"]["skills"].as_array().unwrap().len(),
+        2,
+        "{ls_json}"
+    );
+
+    let list_aiplex = repo.json(&["skills", "list", "--source", "aiplex", "--json"]);
+    let arr = list_aiplex["skills"].as_array().unwrap();
+    assert_eq!(arr.len(), 2, "{list_aiplex}");
+    assert_eq!(arr[0]["label"], "aiplex:mig-check");
+    assert_eq!(arr[0]["trust"]["tier"], "trusted");
+    assert_eq!(arr[0]["owner"]["group"], "eng");
+
+    let show_text = stdout(&repo.ok(&["skills", "show", "aiplex:mig-check"]));
+    assert!(
+        show_text.contains("trust        tier=trusted"),
+        "{show_text}"
+    );
+    assert!(
+        show_text.contains("owner        alice group:eng agent:reviewer"),
+        "{show_text}"
+    );
+
+    // 6. Harness on a branch cannot pull/share/fork into host cache.
+    for args in [
+        vec!["skills", "pull", "mig-check"],
+        vec!["skills", "share", "mig-check", "--visibility", "shared"],
+        vec!["skills", "fork", "mig-check", "other-name"],
+    ] {
+        let out = repo.in_harness("b1", &args);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(stderr(&out).contains("cannot"), "{}", stderr(&out));
+    }
+}

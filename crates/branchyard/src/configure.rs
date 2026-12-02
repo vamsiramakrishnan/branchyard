@@ -176,6 +176,7 @@ fn apply(yard: &Yard, config: &ProjectConfig, opts: ConfigureOptions) -> Result<
         true => None,
         false => Some(memory_settings(&config.memory)),
     };
+    let skills_policy = skills_trust_policy(config)?;
     let options = task_options(config)?;
     let kinds = message_kinds(yard, &config.messaging)?;
     if let Some(host) = host {
@@ -203,6 +204,7 @@ fn apply(yard: &Yard, config: &ProjectConfig, opts: ConfigureOptions) -> Result<
     if let Some(memory) = memory {
         yard.use_memory(memory);
     }
+    yard.use_skills_policy(skills_policy);
     yard.use_max_running(config.usage.max_running.clone());
     for spec in kinds {
         yard.register_kind(spec)?;
@@ -212,6 +214,31 @@ fn apply(yard: &Yard, config: &ProjectConfig, opts: ConfigureOptions) -> Result<
         options,
     }));
     Ok(())
+}
+
+/// Validate `[skills]` fail-closed: trust thresholds and optional `backend`
+/// reference into `[models.backends.<name>]` (`control_plane = "aiplex"`).
+pub fn skills_trust_policy(
+    config: &ProjectConfig,
+) -> Result<crate::aiplex_sync::SkillsTrustPolicy, Error> {
+    config.skills.check().map_err(|e| section("[skills]", e))?;
+    if let Some(raw_backend) = &config.skills.backend {
+        let name = raw_backend.trim();
+        let backend = config.models.backends.get(name).ok_or_else(|| {
+            section(
+                "[skills]",
+                format!("skills.backend names {name:?}, which is not in [models.backends]"),
+            )
+        })?;
+        if backend.control_plane.as_deref() != Some("aiplex") {
+            return Err(section(
+                "[skills]",
+                format!("skills.backend {name:?} must set control_plane = \"aiplex\""),
+            ));
+        }
+    }
+    crate::aiplex_sync::SkillsTrustPolicy::from_config(&config.skills)
+        .map_err(|e| section("[skills]", e))
 }
 
 // `[messaging]`

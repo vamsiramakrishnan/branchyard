@@ -190,10 +190,25 @@ pub(crate) fn stage(
 /// every allowed built-in skill is staged and the ones the task did not
 /// choose are returned as mounted; the repository's and the person's skills
 /// are staged and mounted wherever the turn runs.
+#[cfg(test)]
 pub(crate) fn stage_from(
     host: &Path,
     repository: Option<&RepositorySet>,
     user: Option<&UserSet>,
+    choice: Choice<'_>,
+    store: Option<&crate::toolstore::ToolStore>,
+) -> Result<Staged, String> {
+    stage_from_with_aiplex(host, repository, user, None, choice, store)
+}
+
+/// [`stage_from`], also staging verified shared AIPlex skills (`aiplex`) under
+/// `.branchyard/capabilities/aiplex/<name>/` and passing their bounded
+/// server-verified `trust_boost` (`1.0..=1.3`) into the tool tree.
+pub(crate) fn stage_from_with_aiplex(
+    host: &Path,
+    repository: Option<&RepositorySet>,
+    user: Option<&UserSet>,
+    aiplex: Option<&crate::skills::AiplexSet>,
     choice: Choice<'_>,
     store: Option<&crate::toolstore::ToolStore>,
 ) -> Result<Staged, String> {
@@ -239,6 +254,7 @@ pub(crate) fn stage_from(
             id: skill.name.to_owned(),
             description: description_of(skill)?,
             directory: skill.name.to_owned(),
+            trust_boost: None,
         };
         match chosen.as_ref().is_none_or(|set| set.contains(skill.name)) {
             true => picked.push(tool),
@@ -250,12 +266,21 @@ pub(crate) fn stage_from(
     let mut custom = BTreeSet::new();
     let repository_skills: &[skillset::Skill] = repository.map_or(&[], |set| &set.skills);
     let user_skills: &[skillset::Skill] = user.map_or(&[], |set| &set.skills);
-    if repository_skills.is_empty() && user_skills.is_empty() {
+    let aiplex_plain: Vec<skillset::Skill> = aiplex
+        .map(|set| set.skills.iter().map(|s| s.skill.clone()).collect())
+        .unwrap_or_default();
+    if repository_skills.is_empty() && user_skills.is_empty() && aiplex_plain.is_empty() {
         plan.edit(&index_path, false, Edit::Put(indexes.root.clone()));
         plan.edit(&custom_path, false, Edit::Remove);
     } else {
         let commit = repository.map_or("", |set| set.commit.as_str());
-        let index = skillset::custom_index(&indexes.root, repository_skills, user_skills, commit)?;
+        let index = skillset::custom_index_with_aiplex(
+            &indexes.root,
+            repository_skills,
+            user_skills,
+            &aiplex_plain,
+            commit,
+        )?;
         plan.edit(&index_path, false, Edit::Put(index.root));
         plan.edit(&custom_path, false, Edit::Put(index.topic));
     }
@@ -271,6 +296,7 @@ pub(crate) fn stage_from(
                 id: skillset::label(source, &skill.name),
                 description: skill.description.clone(),
                 directory: format!("{}/{}", source.root(), skill.name),
+                trust_boost: None,
             });
             for (path, content) in &skill.files {
                 let path = format!("{source_dir}/{}/{path}", skill.name);
@@ -282,6 +308,28 @@ pub(crate) fn stage_from(
             if !custom.contains(&stale) {
                 plan.edit(&stale, false, Edit::Remove);
             }
+        }
+    }
+    let aiplex_dir = format!("{DIRECTORY}/{}", skillset::Source::Aiplex.root());
+    if let Some(aiplex_set) = aiplex {
+        for item in &aiplex_set.skills {
+            let boost = item.ranking_boost();
+            mounted.push(Tool {
+                id: skillset::label(skillset::Source::Aiplex, &item.skill.name),
+                description: item.skill.description.clone(),
+                directory: format!("{}/{}", skillset::Source::Aiplex.root(), item.skill.name),
+                trust_boost: (boost > 1.0).then_some(boost),
+            });
+            for (path, content) in &item.skill.files {
+                let path = format!("{aiplex_dir}/{}/{path}", item.skill.name);
+                plan.edit(&path, false, Edit::Put(content.clone()));
+                custom.insert(path);
+            }
+        }
+    }
+    for stale in files_under(host, &aiplex_dir)? {
+        if !custom.contains(&stale) {
+            plan.edit(&stale, false, Edit::Remove);
         }
     }
     if !skills::UPSTREAM_LOCK.is_empty() {

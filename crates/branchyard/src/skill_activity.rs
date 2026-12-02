@@ -386,7 +386,9 @@ pub fn invoked(target: &branchyard_harness::ToolTarget) -> Option<SkillActivity>
             return None;
         }
         let id = match skill.split_once('/') {
-            Some((source, name)) if source == "repository" || source == "user" => {
+            Some((source, name))
+                if source == "repository" || source == "user" || source == "aiplex" =>
+            {
                 format!("{source}:{name}")
             }
             Some(_) => return None,

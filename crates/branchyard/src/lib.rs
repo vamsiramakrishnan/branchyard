@@ -96,6 +96,7 @@
 
 mod access;
 mod adopt;
+pub mod aiplex_sync;
 mod assignment;
 mod broker;
 mod bundle;
@@ -232,6 +233,7 @@ pub use qualified::{qualified_pin, QualifiedPin};
 
 pub use access::{AccessActivity, Ceiling, DelegationScope, NetworkScope};
 pub use adopt::{AdoptSpec, Adoption};
+pub use aiplex_sync::report_aiplex_skill_outcomes;
 pub use branchyard_harness::{
     Event, HarnessTask, NativeSession, PermissionDecision, PermissionKey, PermissionRequest,
     TargetKind, ToolTarget, TurnOutcome, Usage,
@@ -276,11 +278,11 @@ pub use feedback::{prompt_digest, Feedback, FeedbackItem, FeedbackKind, Feedback
 pub use fleet::{
     classify, credit, entry_label as fleet_entry_label, fresh_seed as fleet_seed, harness_fault,
     inventory_default, pooled as fleet_pooled, recorded_choice, recorded_route, risk_words,
-    stats as fleet_stats, Advice, AdviceScope, Advised, BranchOutcome, CandidateStats,
+    stats as fleet_stats, Advice, AdviceScope, Advised, BetaPrior, BranchOutcome, CandidateStats,
     Classification, Excluded, Fleet, FleetActivity, FleetCandidate, FleetEntry, InventoryDefault,
     JudgeMark, JudgeSpec, OutcomeRecord, ParentChoice, Route, RouteDecision, RouteOptions,
     RoutePick, Routed, TaskKind, DECIDED_BY_PARENT, DECIDED_BY_ROUTER, DEFAULT_EXPLORATION,
-    DEFAULT_STALL, ENVELOPE_ENTRY, INVENTORY_ENTRY, RISK_WORDS,
+    DEFAULT_STALL, ENVELOPE_ENTRY, INVENTORY_ENTRY, MAX_TRUST_PRIOR_WEIGHT, RISK_WORDS,
 };
 pub use goal::{
     follow_up_prompt as goal_follow_up_prompt, from_events as goal_from_events,
@@ -350,7 +352,7 @@ pub use review::ReviewSpec;
 pub use seats::{Seat, Seats};
 use serde::{Deserialize, Serialize};
 pub use skill_activity::SkillActivity;
-pub use skills::{BranchSkills, SkillGate, SkillSet, WithheldSkills};
+pub use skills::{AiplexSet, AiplexSkill, BranchSkills, SkillGate, SkillSet, WithheldSkills};
 pub use snapshots::{
     Placed, SandboxConsistency, SandboxEvent, SandboxKeep, SandboxOrigin, SandboxScope,
     SandboxSnapshot, SnapshotMethod, Transfer,
@@ -612,6 +614,62 @@ impl Yard {
     /// The model gateway set with [`Yard::use_models`], if any.
     pub fn models(&self) -> Option<Arc<models::Gateway>> {
         self.hub.models.lock_recovering("models").clone()
+    }
+
+    /// Set the `[skills]` trust policy enforced before staging cached
+    /// `Source::Aiplex` skills on this yard's turns.
+    pub fn use_skills_policy(&self, policy: aiplex_sync::SkillsTrustPolicy) {
+        *self.hub.skills_policy.lock_recovering("skills policy") = policy;
+    }
+
+    /// The `[skills]` trust policy currently enforced on this yard.
+    pub fn skills_policy(&self) -> aiplex_sync::SkillsTrustPolicy {
+        self.hub
+            .skills_policy
+            .lock_recovering("skills policy")
+            .clone()
+    }
+
+    /// Set informed cold-start [`BetaPrior`]s (keyed by candidate label or
+    /// harness name) used by [`Yard::route`] and [`Yard::advise`].
+    pub fn use_fleet_priors(&self, priors: std::collections::BTreeMap<String, BetaPrior>) {
+        *self.hub.fleet_priors.lock_recovering("fleet priors") = priors;
+    }
+
+    /// The informed cold-start [`BetaPrior`]s configured on this yard.
+    pub fn fleet_priors(&self) -> std::collections::BTreeMap<String, BetaPrior> {
+        self.hub
+            .fleet_priors
+            .lock_recovering("fleet priors")
+            .clone()
+    }
+
+    /// Query `GET {ap_url}/agents` on AIPlex, compute informed cold-start
+    /// [`BetaPrior`]s from each shared agent's [`aiplex_sync::TrustSummary`],
+    /// and install them on this yard via [`Yard::use_fleet_priors`].
+    pub fn sync_aiplex_fleet_priors(
+        &self,
+        backend: Option<&str>,
+    ) -> Result<std::collections::BTreeMap<String, BetaPrior>, Error> {
+        let client = aiplex_sync::AiplexClient::from_yard(self, backend)?;
+        let list = client.list_agents()?;
+        let all: Vec<_> = list.shared_agents.into_iter().chain(list.agents).collect();
+        let priors = aiplex_sync::fleet_priors_from_agents(&all);
+        self.use_fleet_priors(priors.clone());
+        Ok(priors)
+    }
+
+    /// Post verified branch outcome feedback (`merged`, `judged_best`,
+    /// `ready` -> `+1.0`; `failed` -> `-1.0`) to AIPlex for all recorded
+    /// `request_id`s associated with `branch`.
+    pub fn report_aiplex_skill_outcomes(
+        &self,
+        branch: &str,
+        outcome_label: &str,
+        comment: Option<&str>,
+        backend: Option<&str>,
+    ) -> Result<Vec<aiplex_sync::FeedbackReceipt>, Error> {
+        aiplex_sync::report_aiplex_skill_outcomes(self, branch, outcome_label, comment, backend)
     }
 
     /// Calls through the model gateway at or after `since_ms` (since the

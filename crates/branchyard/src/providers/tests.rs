@@ -994,6 +994,7 @@ fn a_sandbox_that_holds_its_own_credentials_gives_the_harness_loopback_and_no_to
             let sources = crate::manifest::Sources {
                 repository: &crate::skills::ForTurn::Nothing,
                 user: None,
+                aiplex: None,
             };
             let manifest =
                 crate::manifest::settle(&fixture.yard, &record, &scopes, Some(0), false, sources);

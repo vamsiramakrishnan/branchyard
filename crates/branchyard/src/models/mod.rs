@@ -1286,7 +1286,7 @@ impl Signer {
         })
     }
 
-    fn keys(&self) -> Result<Arc<dyn keys::TokenSigner>, Error> {
+    pub(crate) fn keys(&self) -> Result<Arc<dyn keys::TokenSigner>, Error> {
         match &self.signer {
             Some(signer) => Ok(Arc::clone(signer)),
             None => Ok(Arc::new(keys::KeyRing::load_or_create(
@@ -1339,6 +1339,14 @@ impl fmt::Debug for Gateway {
             .field("backends", &self.backends)
             .field("routes", &self.routes)
             .finish_non_exhaustive()
+    }
+}
+
+impl Gateway {
+    /// Shared HTTP/1.1 + TLS transport configured from the operator's proxy
+    /// and root certificate environment.
+    pub(crate) fn transport(&self) -> &upstream::Transport {
+        &self.transport
     }
 }
 
@@ -3391,6 +3399,10 @@ pub(crate) struct TurnInputs<'a> {
     /// [`crate::TaskOptions::actor`] (overrides `record.actor` for followup
     /// turns invoked by a different principal).
     pub actor: Option<&'a Actor>,
+    /// Short 12-hex digest of the turn's active skill set (`by_skill_set` tag).
+    pub by_skill_set: Option<&'a str>,
+    /// Plus-delimited list of mounted `aiplex:<name>` skills (`by_skills` tag).
+    pub by_skills: Option<&'a str>,
 }
 
 /// Prepare the turn's model access: `None` when the branch is not on the
@@ -3408,6 +3420,8 @@ pub(crate) fn prepare(
         reserved,
         trace_parent,
         actor: turn_actor,
+        by_skill_set,
+        by_skills,
     } = inputs;
     let Some(access) = record.provision.as_ref().and_then(|p| p.models.clone()) else {
         return Ok(None);
@@ -3543,6 +3557,8 @@ pub(crate) fn prepare(
         branch: record.info.name.clone(),
         by_branch: gateway.by_branch(&record.info.name),
         by_dag,
+        by_skill_set: by_skill_set.map(str::to_owned),
+        by_skills: by_skills.map(str::to_owned),
         turn: record.info.turns + 1,
         subject,
         harness: record.info.harness.clone(),

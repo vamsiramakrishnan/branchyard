@@ -793,9 +793,17 @@ fn run(
         .user_skills
         .as_deref()
         .map(|dir| crate::skills::user_for_turn(dir, &skills));
+    let aiplex_cache = crate::aiplex_sync::cache_dir(turn.yard.root());
+    let aiplex_skills = crate::skills::aiplex_for_turn(
+        &aiplex_cache,
+        &turn.yard.skills_policy(),
+        &skills,
+        user_skills.as_ref(),
+    );
     let sources = crate::manifest::Sources {
         repository: &skills,
         user: user_skills.as_ref(),
+        aiplex: Some(&aiplex_skills),
     };
     let manifest = crate::manifest::settle(
         turn.yard,
@@ -909,6 +917,38 @@ fn run(
         },
         None => None,
     };
+    // Active skill-set digest (`by_skill_set`) and mounted AIPlex skill labels
+    // (`by_skills`) forwarded in `X-AIPlex-Tags` on every downstream LLM call.
+    let by_skill_set = (!manifest.mounted.is_empty()).then(|| {
+        let entries: Vec<branchyard_provision::skillset::SkillEntry> = manifest
+            .mounted
+            .iter()
+            .map(|m| branchyard_provision::skillset::SkillEntry {
+                source: m.source,
+                name: m
+                    .id
+                    .split_once(':')
+                    .map_or(m.id.as_str(), |(_, rest)| rest)
+                    .to_owned(),
+                digest: m.digest.clone(),
+            })
+            .collect();
+        let full = branchyard_provision::skillset::set_digest(&entries);
+        full.get(..12).unwrap_or(&full).to_owned()
+    });
+    let by_skills = {
+        let names: Vec<String> = aiplex_skills
+            .skills
+            .iter()
+            .map(|s| {
+                branchyard_provision::skillset::label(
+                    branchyard_provision::skillset::Source::Aiplex,
+                    &s.skill.name,
+                )
+            })
+            .collect();
+        (!names.is_empty()).then(|| names.join("+"))
+    };
     // The model gateway, on the same token when the turn has one; it
     // stops when this function returns, after the harness is gone.
     let models = match crate::models::prepare(
@@ -922,6 +962,8 @@ fn run(
             reserved: delegation::reserved(&store, record),
             trace_parent: turn.options.trace_parent.as_deref(),
             actor: turn.options.actor.as_ref(),
+            by_skill_set: by_skill_set.as_deref(),
+            by_skills: by_skills.as_deref(),
         },
     ) {
         Ok(models) => models,
@@ -1035,6 +1077,7 @@ fn run(
             assignment: assignment.as_deref(),
             skills: &skills,
             user_skills: user_skills.as_ref(),
+            aiplex_skills: Some(&aiplex_skills),
             manifest: record.home.as_ref().map(|_| manifest_digest.as_str()),
             manifest_written,
             allowed_skills: turn.options.allowed_skills.as_deref(),

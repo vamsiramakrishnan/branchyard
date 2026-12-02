@@ -60,8 +60,12 @@ const CONNECTORS: &str = crate::connectors::HOME_DIR;
 /// The composite's directory under [`CONNECTORS`].
 const COMPOSE: &str = "_compose";
 
+/// Server-verified trust boost index written to `.branchyard/tools/trust.json`
+/// when one or more `aiplex:<name>` skills carry a boost above `1.0`.
+pub(crate) const TRUST_FILE: &str = "trust.json";
+
 /// A skill or connector listed in the index.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Tool {
     /// What the index and `tools show` call it.
     pub id: String,
@@ -69,6 +73,9 @@ pub(crate) struct Tool {
     pub description: String,
     /// Its directory below `.branchyard/capabilities/`, for a skill.
     pub directory: String,
+    /// Optional server-verified ranking boost (`1.0..=1.3`) for `aiplex:<name>`
+    /// skills, computed strictly from `aiplex-meta.json`.
+    pub trust_boost: Option<f64>,
 }
 
 /// What mounting the tree gave the turn.
@@ -90,8 +97,8 @@ pub(crate) const ENV_TOOLS: &str = "BRANCHYARD_TOOLS";
 /// `guest`: `chosen` are the skills the index names (the built-in skills
 /// the task picked), `mounted` those staged beside them that it only
 /// counts (the rest of the allowed built-ins where every ready skill is
-/// mounted, the repository's and the person's), `connectors` the ids of
-/// the turn's grant, and `helpers` the turn's delegation envelope. A turn
+/// mounted, the repository's, the person's and AIPlex skills), `connectors`
+/// the ids of the turn's grant, and `helpers` the turn's delegation envelope. A turn
 /// whose envelope has no helpers (a leaf) gets no `helpers/INDEX.md`, and
 /// one an earlier turn wrote is removed.
 ///
@@ -143,6 +150,33 @@ pub(crate) fn mount(
             },
         );
     }
+    let mut boosts = std::collections::BTreeMap::new();
+    for tool in chosen.iter().chain(mounted) {
+        if let Some(boost) = tool
+            .trust_boost
+            .filter(|v| v.is_finite() && *v > 1.0 && tool.id.starts_with("aiplex:"))
+        {
+            boosts.insert(
+                tool.id.clone(),
+                boost.clamp(1.0, crate::aiplex_sync::MAX_TRUST_BOOST),
+            );
+        }
+    }
+    plan.edit(
+        &format!("{DIRECTORY}/{TRUST_FILE}"),
+        false,
+        match boosts.is_empty() {
+            true => Edit::Remove,
+            false => {
+                let text = serde_json::to_string_pretty(&serde_json::json!({
+                    "schema": "branchyard.trust/v1",
+                    "boosts": boosts,
+                }))
+                .map_err(|e| format!("could not serialize {TRUST_FILE}: {e}"))?;
+                Edit::Put(format!("{text}\n"))
+            }
+        },
+    );
     let script_path = format!("{DIRECTORY}/bin/tools");
     plan.edit(&script_path, false, Edit::Put(script.into()));
     let applied =
@@ -246,6 +280,7 @@ fn connector_tools(host: &Path, ids: &[String]) -> Result<Vec<Tool>, String> {
                 false => described.split_whitespace().collect::<Vec<_>>().join(" "),
             },
             directory: String::new(),
+            trust_boost: None,
         });
     }
     if base.join(COMPOSE).join("SKILL.md").is_file() {
@@ -253,6 +288,7 @@ fn connector_tools(host: &Path, ids: &[String]) -> Result<Vec<Tool>, String> {
             id: COMPOSE.into(),
             description: "one client and flows across the connectors above".into(),
             directory: String::new(),
+            trust_boost: None,
         });
     }
     Ok(out)
@@ -530,6 +566,7 @@ mod tests {
             id: id.into(),
             description: description.into(),
             directory: directory.into(),
+            trust_boost: None,
         }
     }
 

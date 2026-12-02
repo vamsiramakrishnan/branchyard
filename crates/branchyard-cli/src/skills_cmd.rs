@@ -185,6 +185,66 @@ pub fn main(target: &Target, action: &SkillsAction, json: bool) -> Outcome {
         SkillsAction::Add { path, name } => add(path, name.as_deref(), json),
         SkillsAction::Remove { name } => remove(name, json),
         SkillsAction::List { source, state } => list(source.as_deref(), state.as_deref(), json),
+        SkillsAction::Pull {
+            name,
+            version,
+            digest,
+            backend,
+        } => pull(
+            name,
+            version.as_deref(),
+            digest.as_deref(),
+            backend.as_deref(),
+            json,
+        ),
+        SkillsAction::Publish {
+            path,
+            name,
+            version,
+            visibility,
+            group,
+            agent,
+            shares,
+            backend,
+        } => publish(
+            PublishCmd {
+                path,
+                name: name.as_deref(),
+                version,
+                visibility,
+                group: group.as_deref(),
+                agent: agent.as_deref(),
+                shares,
+                backend: backend.as_deref(),
+            },
+            json,
+        ),
+        SkillsAction::Share {
+            name,
+            visibility,
+            grants,
+            backend,
+        } => share(
+            name,
+            visibility.as_deref(),
+            grants,
+            backend.as_deref(),
+            json,
+        ),
+        SkillsAction::Fork {
+            name,
+            new_name,
+            version,
+            visibility,
+            backend,
+        } => fork(
+            name,
+            new_name,
+            version.as_deref(),
+            visibility.as_deref(),
+            backend.as_deref(),
+            json,
+        ),
         SkillsAction::Search {
             words,
             plain,
@@ -201,12 +261,13 @@ pub fn main(target: &Target, action: &SkillsAction, json: bool) -> Outcome {
 // ---------------------------------------------------------------------------
 
 /// The skills a turn started here may see: the repository's set at HEAD
-/// with whether a turn would mount it, and the person's own folder read
-/// as a turn reads it.
+/// with whether a turn would mount it, the person's own folder, and shared
+/// AIPlex skills cached under `.branchyard/aiplex-skills/`.
 struct Here {
     root: PathBuf,
     repository: Option<(RepositorySet, Option<String>)>,
     user: UserSet,
+    aiplex: branchyard::AiplexSet,
 }
 
 impl Here {
@@ -235,19 +296,24 @@ impl Here {
                 Some((set, withheld))
             }
         };
-        let user = registry::user_skills(
-            &user_skills_dir(),
-            repository
-                .as_ref()
-                .map(|(set, withheld)| registry::RepositorySkills {
-                    set,
-                    withheld: withheld.as_deref(),
-                }),
+        let repo_skills = repository
+            .as_ref()
+            .map(|(set, withheld)| registry::RepositorySkills {
+                set,
+                withheld: withheld.as_deref(),
+            });
+        let user = registry::user_skills(&user_skills_dir(), repo_skills);
+        let aiplex = registry::aiplex_skills(
+            &branchyard::aiplex_sync::cache_dir(&root),
+            &yard.skills_policy(),
+            repo_skills,
+            Some(&user),
         );
         Ok(Here {
             root,
             repository,
             user,
+            aiplex,
         })
     }
 
@@ -269,13 +335,24 @@ impl Here {
     }
 
     fn records(&self) -> Result<Vec<SkillRecord>, Failure> {
-        Ok(registry::records(self.repository(), Some(&self.user))?)
+        Ok(registry::records_with_aiplex(
+            self.repository(),
+            Some(&self.user),
+            Some(&self.aiplex),
+        )?)
     }
 
     /// The tree a turn here would mount, under a scratch home, with `chosen`
     /// named (`None`: every built-in skill).
     fn tree(&self, out: &Path, chosen: Option<&[String]>) -> Result<registry::Index, Failure> {
-        registry::write_index(out, chosen, self.staged(), Some(&self.user)).map_err(|e| match e {
+        registry::write_index_with_aiplex(
+            out,
+            chosen,
+            self.staged(),
+            Some(&self.user),
+            Some(&self.aiplex),
+        )
+        .map_err(|e| match e {
             branchyard::Error::State(why) if why.contains("is not a built-in skill") => {
                 Report::usage(why)
                     .next("by skills list --source built_in names the built-in skills")
@@ -312,13 +389,26 @@ fn list(source: Option<&str>, state: Option<&str>, json: bool) -> Outcome {
         "skill", "source", "state", "digest"
     );
     for r in &records {
+        let desc = match (&r.trust, &r.owner) {
+            (Some(trust), owner) => {
+                let owner_note = owner
+                    .as_ref()
+                    .filter(|o| !o.is_empty())
+                    .map(|o| format!(", owner={}", o.display_label()))
+                    .unwrap_or_default();
+                format!(
+                    "{} [tier={}, uses={}, principals={}{owner_note}]",
+                    r.description, trust.tier, trust.deduplicated_uses, trust.distinct_principals
+                )
+            }
+            (None, _) => r.description.clone(),
+        };
         text.push_str(&format!(
-            "{:<width$}  {:<10}  {:<9}  {:<12}  {}\n",
+            "{:<width$}  {:<10}  {:<9}  {:<12}  {desc}\n",
             r.label,
             r.source.as_str(),
             r.state.as_str(),
             short(&r.digest),
-            r.description
         ));
         if let Some(reason) = &r.reason {
             text.push_str(&format!("{:<width$}  {reason}\n", ""));
@@ -390,8 +480,9 @@ fn show(id: &str, references: bool, json: bool) -> Outcome {
         .into_iter()
         .find(|r| r.label == id || r.label.strip_prefix("skill:") == Some(id))
         .ok_or_else(|| {
-            Report::new("unknown_skill", format!("no skill {id} here"))
-                .next("by skills list names them as a tree does: pptx, repository:NAME, user:NAME")
+            Report::new("unknown_skill", format!("no skill {id} here")).next(
+                "by skills list names them as a tree does: pptx, repository:NAME, user:NAME, aiplex:NAME",
+            )
         })?;
     if json {
         let mut value = serde_json::to_value(&record).unwrap_or_default();
@@ -410,6 +501,24 @@ fn show(id: &str, references: bool, json: bool) -> Outcome {
         record.files,
         record.size
     );
+    if let Some(version) = &record.version {
+        text.push_str(&format!("version      {version}\n"));
+    }
+    if let Some(adig) = &record.aiplex_digest {
+        text.push_str(&format!("aiplex       {adig}\n"));
+    }
+    if let Some(owner) = record.owner.as_ref().filter(|o| !o.is_empty()) {
+        text.push_str(&format!("owner        {}\n", owner.display_label()));
+    }
+    if let Some(vis) = &record.visibility {
+        text.push_str(&format!("visibility   {vis}\n"));
+    }
+    if let Some(trust) = &record.trust {
+        text.push_str(&format!(
+            "trust        tier={}, deduplicated_uses={}, distinct_principals={}, attested={}\n",
+            trust.tier, trust.deduplicated_uses, trust.distinct_principals, trust.attested
+        ));
+    }
     if let Some(reason) = &record.reason {
         text.push_str(&format!("reason       {reason}\n"));
     }
@@ -780,6 +889,96 @@ fn skill_lines(skills: &[Listed]) -> String {
         .collect()
 }
 
+/// Shared AIPlex skills cached under `.branchyard/aiplex-skills/`, for `ls`.
+fn aiplex_here(
+    json: bool,
+    dir: &Path,
+    policy: &branchyard::aiplex_sync::SkillsTrustPolicy,
+) -> (Value, String) {
+    let set = skills::read_aiplex(dir, policy);
+    let skills_json: Vec<Value> = set
+        .skills
+        .iter()
+        .map(|item| {
+            let entry = item.entry();
+            json!({
+                "label": entry.label(),
+                "name": entry.name,
+                "digest": entry.digest,
+                "aiplex_digest": item.meta.aiplex_digest,
+                "version": item.meta.version,
+                "description": item.skill.description,
+                "owner": item.meta.owner,
+                "visibility": item.meta.visibility,
+                "trust": item.meta.trust,
+            })
+        })
+        .collect();
+    let mut withheld_all = set.withheld.clone();
+    for tampered in &set.tampered {
+        withheld_all.push(skills::WithheldSkill {
+            name: tampered.name.clone(),
+            reason: tampered.reason.clone(),
+        });
+    }
+    let value = match json {
+        true => json!({
+            "dir": dir,
+            "skills": skills_json,
+            "withheld": withheld_all,
+        }),
+        false => Value::Null,
+    };
+    let mut text = match set.skills.is_empty() && withheld_all.is_empty() {
+        true => format!(
+            "aiplex      none: no {}/<name>/SKILL.md (by skills pull NAME)\n",
+            dir.display()
+        ),
+        false => format!(
+            "aiplex      {} in {}\n",
+            plural(set.skills.len(), "skill"),
+            dir.display()
+        ),
+    };
+    let width = set
+        .skills
+        .iter()
+        .map(|s| s.entry().label().len())
+        .max()
+        .unwrap_or(0);
+    for item in &set.skills {
+        let label = item.entry().label();
+        let owner_part = item
+            .meta
+            .owner
+            .as_ref()
+            .filter(|o| !o.is_empty())
+            .map(|o| format!(", owner={}", o.display_label()))
+            .unwrap_or_default();
+        let trust_part = match &item.meta.trust {
+            Some(t) => format!(
+                " [tier={}, uses={}, principals={}{owner_part}]",
+                t.tier, t.deduplicated_uses, t.distinct_principals
+            ),
+            None if !owner_part.is_empty() => format!(" [{}]", owner_part.trim_start_matches(", ")),
+            None => String::new(),
+        };
+        text.push_str(&format!(
+            "  {:<width$}  {}  {}{trust_part}\n",
+            label,
+            short(&item.skill.digest),
+            item.skill.description
+        ));
+    }
+    for withheld in &withheld_all {
+        text.push_str(&format!(
+            "  withheld {}: {}\n",
+            withheld.name, withheld.reason
+        ));
+    }
+    (value, text)
+}
+
 fn ls_here(yard: &Yard, json: bool) -> Outcome {
     let root = workspace_cmd::canonical(yard.root());
     let uncommitted = note_uncommitted(&root)?;
@@ -788,6 +987,8 @@ fn ls_here(yard: &Yard, json: bool) -> Outcome {
     let trust_file = workspace_cmd::trust_file();
     let user_dir = user_skills_dir();
     let (user_json, user_text) = user_here(json, &user_dir);
+    let aiplex_dir = branchyard::aiplex_sync::cache_dir(&root);
+    let (aiplex_json, aiplex_text) = aiplex_here(json, &aiplex_dir, &yard.skills_policy());
     if json {
         let repository = match &head {
             AtHead::Nothing => json!({ "state": "none", "skills": [] }),
@@ -817,6 +1018,7 @@ fn ls_here(yard: &Yard, json: bool) -> Outcome {
             "built_in": built_in,
             "repository": repository,
             "user": user_json,
+            "aiplex": aiplex_json,
             "uncommitted": uncommitted,
             "trust_file": trust_file,
         })));
@@ -824,6 +1026,7 @@ fn ls_here(yard: &Yard, json: bool) -> Outcome {
     let mut text = format!("root        {}\n", root.display());
     text.push_str(&built_in_line(&built_in));
     text.push_str(&user_text);
+    text.push_str(&aiplex_text);
     match &head {
         AtHead::Nothing => text.push_str(&format!(
             "repository  none: no {REPOSITORY_SKILLS}/<name>/SKILL.md at HEAD \
@@ -858,6 +1061,296 @@ fn ls_here(yard: &Yard, json: bool) -> Outcome {
         }
     }
     print(&text)
+}
+
+/// `by skills pull <name> [--version VER] [--digest DIGEST] [--backend NAME]`.
+fn pull(
+    name: &str,
+    version: Option<&str>,
+    digest: Option<&str>,
+    backend: Option<&str>,
+    json: bool,
+) -> Outcome {
+    refuse_in_harness("pull a shared skill into this repository's cache")?;
+    let yard = commands::open()?;
+    let root = workspace_cmd::canonical(yard.root());
+    let client = branchyard::aiplex_sync::AiplexClient::from_yard(&yard, backend)?;
+    let policy = yard.skills_policy();
+    let pulled = client.pull_skill(
+        &branchyard::aiplex_sync::cache_dir(&root),
+        name,
+        version,
+        digest,
+        &policy,
+    )?;
+    let label = pulled.skill.entry(Source::Aiplex).label();
+    if json {
+        return print(&to_json(&json!({
+            "name": pulled.skill.name,
+            "label": label,
+            "version": pulled.meta.version,
+            "digest": pulled.skill.digest,
+            "aiplex_digest": pulled.meta.aiplex_digest,
+            "description": pulled.skill.description,
+            "owner": pulled.meta.owner,
+            "visibility": pulled.meta.visibility,
+            "trust": pulled.meta.trust,
+            "request_id": pulled.meta.request_id,
+            "dir": pulled.dir,
+            "backend": client.backend_name(),
+        })));
+    }
+    let tier = pulled
+        .meta
+        .trust
+        .as_ref()
+        .map_or("unverified", |t| t.tier.as_str());
+    print(&format!(
+        "pulled {label}@{} ({}, aiplex {}, tier={tier}) into {}\n",
+        pulled.meta.version,
+        short(&pulled.skill.digest),
+        short(&pulled.meta.aiplex_digest),
+        pulled.dir.display()
+    ))
+}
+
+struct PublishCmd<'a> {
+    path: &'a Path,
+    name: Option<&'a str>,
+    version: &'a str,
+    visibility: &'a str,
+    group: Option<&'a str>,
+    agent: Option<&'a str>,
+    shares: &'a [String],
+    backend: Option<&'a str>,
+}
+
+/// `by skills publish <path> ...`: validate a local skill bundle and publish it
+/// to AIPlex SkillsPlex.
+fn publish(cmd: PublishCmd<'_>, json: bool) -> Outcome {
+    let skill_md = cmd.path.join("SKILL.md");
+    let text = std::fs::read_to_string(&skill_md).map_err(|e| {
+        Report::usage(format!(
+            "{} is not a skill directory: {}: {e}",
+            cmd.path.display(),
+            skill_md.display()
+        ))
+        .next("point at the directory holding SKILL.md")
+    })?;
+    let front = skills::frontmatter(&text).map_err(|why| {
+        Report::usage(format!("{}: SKILL.md {why}", cmd.path.display()))
+            .next("give SKILL.md frontmatter with a name and a description")
+    })?;
+    let name = cmd.name.unwrap_or(&front.name);
+    if skills::reserved(name) {
+        return Err(Report::usage(format!(
+            "{name} is a built-in skill's name, which is reserved"
+        ))
+        .next("publish it under another name with --name")
+        .into());
+    }
+    let skill = match name == front.name {
+        true => skills::read_directory(name, cmd.path),
+        false => skills::read_directory(&front.name, cmd.path).and_then(|skill| {
+            let files = skill
+                .files
+                .into_iter()
+                .map(|(file, content)| match file.as_str() {
+                    "SKILL.md" => (file, rename_frontmatter(&content, &front.name, name)),
+                    _ => (file, content),
+                })
+                .collect();
+            skills::Skill::new(name, files)
+        }),
+    }
+    .map_err(|why| Report::usage(why).next("fix the skill, then run by skills publish again"))?;
+    let visibility = cmd
+        .visibility
+        .parse::<branchyard::aiplex_sync::ShareVisibility>()
+        .map_err(|why| Report::usage(why).next("use --visibility private, shared, or tenant"))?;
+    let mut grants = Vec::new();
+    for spec in cmd.shares {
+        grants.push(
+            branchyard::aiplex_sync::ShareGrant::parse(spec).map_err(|why| {
+                Report::usage(why)
+                    .next("write --share <principal|group|agent|client>:<subject>:<read,use,fork>")
+            })?,
+        );
+    }
+    let yard = commands::open()?;
+    if in_harness().is_some() && yard.models().is_none() {
+        return Err(Report::new(
+            "denied",
+            "a harness running on a branch does not have direct access to host [models] \
+             credentials",
+        )
+        .next("run by skills publish --agent <id> outside the branch or via the host SDK")
+        .into());
+    }
+    let client = branchyard::aiplex_sync::AiplexClient::from_yard(&yard, cmd.backend)?;
+    let agent_id = cmd
+        .agent
+        .map(str::to_owned)
+        .or_else(in_harness)
+        .unwrap_or_default();
+    let owner = branchyard::aiplex_sync::ResourceOwner {
+        principal_id: String::new(),
+        group: cmd.group.unwrap_or_default().to_owned(),
+        agent_id,
+    };
+    let files: Vec<branchyard::aiplex_sync::BundleFile> = skill
+        .files
+        .iter()
+        .map(|(path, content)| branchyard::aiplex_sync::BundleFile {
+            path: path.clone(),
+            content: content.clone(),
+        })
+        .collect();
+    let local_aiplex_digest = branchyard::aiplex_sync::canonical_skill_bundle_digest(
+        &skill
+            .files
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_bytes()))
+            .collect::<Vec<_>>(),
+    );
+    let req = branchyard::aiplex_sync::PublishSkillRequest {
+        id: skill.name.clone(),
+        name: skill.name.clone(),
+        description: skill.description.clone(),
+        version: cmd.version.to_owned(),
+        visibility,
+        owner: (!owner.is_empty()).then_some(owner),
+        grants,
+        files,
+    };
+    let published = client.publish_skill(&req)?;
+    let effective_digest = if published.digest.is_empty() {
+        local_aiplex_digest
+    } else {
+        published.digest.clone()
+    };
+    if json {
+        return print(&to_json(&json!({
+            "id": published.id,
+            "name": published.name,
+            "version": published.version,
+            "digest": skill.digest,
+            "aiplex_digest": effective_digest,
+            "visibility": published.visibility.unwrap_or(visibility),
+            "owner": published.owner.or(req.owner),
+            "trust": published.trust,
+            "request_id": published.request_id,
+            "backend": client.backend_name(),
+        })));
+    }
+    print(&format!(
+        "published aiplex:{}@{} ({}) to backend {}\n",
+        published.id,
+        published.version,
+        short(&effective_digest),
+        client.backend_name()
+    ))
+}
+
+/// `by skills share <name> [--visibility VIS] [--grant SPEC]... [--backend NAME]`.
+fn share(
+    name: &str,
+    visibility: Option<&str>,
+    grant_specs: &[String],
+    backend: Option<&str>,
+    json: bool,
+) -> Outcome {
+    refuse_in_harness("change sharing grants on AIPlex")?;
+    if visibility.is_none() && grant_specs.is_empty() {
+        return Err(Report::usage(
+            "by skills share requires --visibility, at least one --grant, or both",
+        )
+        .next("pass --visibility shared or --grant group:eng:read,use")
+        .into());
+    }
+    let vis = visibility
+        .map(str::parse::<branchyard::aiplex_sync::ShareVisibility>)
+        .transpose()
+        .map_err(|why| Report::usage(why).next("use --visibility private, shared, or tenant"))?
+        .unwrap_or(branchyard::aiplex_sync::ShareVisibility::Shared);
+    let mut grants = Vec::new();
+    for spec in grant_specs {
+        grants.push(
+            branchyard::aiplex_sync::ShareGrant::parse(spec).map_err(|why| {
+                Report::usage(why)
+                    .next("write --grant <principal|group|agent|client>:<subject>:<read,use,fork>")
+            })?,
+        );
+    }
+    let yard = commands::open()?;
+    let client = branchyard::aiplex_sync::AiplexClient::from_yard(&yard, backend)?;
+    let req = branchyard::aiplex_sync::UpdateSharesRequest {
+        visibility: vis,
+        grants: grants.clone(),
+    };
+    let response = client.share_skill(name, &req)?;
+    if json {
+        return print(&to_json(&json!({
+            "id": name,
+            "visibility": vis,
+            "grants": grants,
+            "backend": client.backend_name(),
+            "response": response,
+        })));
+    }
+    print(&format!(
+        "updated shares for aiplex:{name} on backend {}\n",
+        client.backend_name()
+    ))
+}
+
+/// `by skills fork <name> <new-name> [--version VER] [--visibility VIS] [--backend NAME]`.
+fn fork(
+    name: &str,
+    new_name: &str,
+    version: Option<&str>,
+    visibility: Option<&str>,
+    backend: Option<&str>,
+    json: bool,
+) -> Outcome {
+    refuse_in_harness("fork and cache a shared skill on AIPlex")?;
+    let vis = visibility
+        .map(str::parse::<branchyard::aiplex_sync::ShareVisibility>)
+        .transpose()
+        .map_err(|why| Report::usage(why).next("use --visibility private, shared, or tenant"))?;
+    let yard = commands::open()?;
+    let root = workspace_cmd::canonical(yard.root());
+    let client = branchyard::aiplex_sync::AiplexClient::from_yard(&yard, backend)?;
+    let policy = yard.skills_policy();
+    let pulled = client.fork_and_pull_skill(
+        &branchyard::aiplex_sync::cache_dir(&root),
+        name,
+        new_name,
+        version,
+        vis,
+        &policy,
+    )?;
+    let label = pulled.skill.entry(Source::Aiplex).label();
+    if json {
+        return print(&to_json(&json!({
+            "forked_from": name,
+            "name": pulled.skill.name,
+            "label": label,
+            "version": pulled.meta.version,
+            "digest": pulled.skill.digest,
+            "aiplex_digest": pulled.meta.aiplex_digest,
+            "visibility": pulled.meta.visibility,
+            "owner": pulled.meta.owner,
+            "trust": pulled.meta.trust,
+            "dir": pulled.dir,
+            "backend": client.backend_name(),
+        })));
+    }
+    print(&format!(
+        "forked aiplex:{name} -> {label}@{} into {}\n",
+        pulled.meta.version,
+        pulled.dir.display()
+    ))
 }
 
 fn ls_branch(yard: &Yard, branch: &str, json: bool) -> Outcome {

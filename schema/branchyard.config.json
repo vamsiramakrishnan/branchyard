@@ -175,6 +175,10 @@
     "messaging": {
       "$ref": "#/$defs/MessagingConfig",
       "description": "Kinds of message branches may send each other\n(docs/messaging.md): `[[messaging.kinds]]`."
+    },
+    "skills": {
+      "$ref": "#/$defs/SkillsConfig",
+      "description": "Shared AIPlex skills (`by skills pull | publish | share | fork`) and\nfail-closed trust policy gates enforced at pull and before turn staging."
     }
   },
   "title": "Branchyard configuration",
@@ -2591,6 +2595,53 @@
         "name"
       ],
       "description": "One `[[messaging.kinds]]` entry: a registered kind of peer message. The\nbuilt-in names (`question`, `report`, `escalation`, `answer`,\n`handoff`, `note`) are refused when the yard opens, as is a schema\nkeyword outside the supported subset (`$ref`, `allOf`, `not`,\n`format`)."
+    },
+    "SkillsConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "backend": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Name of a `[models.backends.<name>]` entry with `control_plane = \"aiplex\"`.\nWhen unset and exactly one AIPlex backend is configured, `by skills`\ncommands resolve to that backend."
+        },
+        "min_trust_tier": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Minimum AIPlex trust tier required to pull or stage a shared skill:\n`\"unverified\"`, `\"emerging\"`, `\"trusted\"`, or `\"verified\"`. Rejects\n`\"quarantined\"` and unknown values fail-closed.",
+          "pattern": "^(unverified|emerging|trusted|verified)$"
+        },
+        "min_verified_uses": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Minimum deduplicated managed uses (`trust.deduplicated_uses`) required\nto pull or stage a shared skill."
+        },
+        "min_distinct_principals": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Minimum distinct principals (`trust.distinct_non_owner_principals` or\n`trust.distinct_principals`) required to pull or stage a shared skill."
+        },
+        "require_attested": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether `trust.attested` must be `true` to pull or stage a shared skill."
+        }
+      },
+      "description": "`[skills]`: AIPlex shared skill backend selection and fail-closed trust\ngates enforced both at `by skills pull` and before staging cached\n`aiplex:<name>` skills onto any turn."
     }
   },
   "$id": "https://raw.githubusercontent.com/vamsiramakrishnan/branchyard/main/schema/branchyard.config.json"

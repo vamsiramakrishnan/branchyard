@@ -202,6 +202,12 @@ pub(crate) struct Hub {
     pub approvals: Mutex<Arc<crate::effects::ApprovalSettings>>,
     /// Set by [`crate::Yard::use_sandbox_host`].
     pub sandbox_host: Mutex<Option<crate::SandboxHost>>,
+    /// Set by [`crate::Yard::use_skills_policy`]: `[skills]` trust gates
+    /// enforced before staging cached `Source::Aiplex` skills.
+    pub skills_policy: Mutex<crate::aiplex_sync::SkillsTrustPolicy>,
+    /// Set by [`crate::Yard::use_fleet_priors`]: informed cold-start Beta
+    /// priors from AIPlex `AgentPlex` trust summaries.
+    pub fleet_priors: Mutex<std::collections::BTreeMap<String, crate::fleet::BetaPrior>>,
     /// Set by [`crate::Yard::configure`]: the configuration and the
     /// options a new task starts from.
     pub config: Mutex<Option<Arc<crate::configure::Configured>>>,
@@ -237,6 +243,8 @@ impl Default for Hub {
             services: Default::default(),
             approvals: Default::default(),
             sandbox_host: Default::default(),
+            skills_policy: Default::default(),
+            fleet_priors: Default::default(),
             config: Default::default(),
         }
     }
