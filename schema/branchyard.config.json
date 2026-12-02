@@ -1977,7 +1977,7 @@
             "string",
             "null"
           ],
-          "description": "OTLP wire protocol: `\"http/protobuf\"` (default), `\"http/json\"` or `\"grpc\"`."
+          "description": "OTLP/HTTP wire protocol: `\"http/protobuf\"` (default) or `\"http/json\"`."
         }
       },
       "description": "`[models.telemetry]`: harness OpenTelemetry export routed through the model\ngateway."
