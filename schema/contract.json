@@ -1449,7 +1449,21 @@
                 "string",
                 "null"
               ],
-              "description": "OTLP/gRPC collector, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+              "description": "OTLP collector endpoint, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "OTLP transport protocol: `\"grpc\"`, `\"http/protobuf\"` or `\"http/json\"`.\nWhen `None`, inferred from the endpoint port (`\"grpc\"` on `*4317`,\n`\"http/protobuf\"` otherwise)."
+            },
+            "bearer_token_env": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional environment variable name carrying a bearer token for Codex's\n`[otel]` exporter headers (`Authorization = \"Bearer ${VAR}\"`), never a\nliteral secret value."
             }
           },
           "required": [
@@ -3389,7 +3403,21 @@
                 "string",
                 "null"
               ],
-              "description": "OTLP/gRPC collector, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+              "description": "OTLP collector endpoint, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "OTLP transport protocol: `\"grpc\"`, `\"http/protobuf\"` or `\"http/json\"`.\nWhen `None`, inferred from the endpoint port (`\"grpc\"` on `*4317`,\n`\"http/protobuf\"` otherwise)."
+            },
+            "bearer_token_env": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional environment variable name carrying a bearer token for Codex's\n`[otel]` exporter headers (`Authorization = \"Bearer ${VAR}\"`), never a\nliteral secret value."
             }
           },
           "required": [
@@ -7607,7 +7635,21 @@
                 "string",
                 "null"
               ],
-              "description": "OTLP/gRPC collector, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+              "description": "OTLP collector endpoint, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "OTLP transport protocol: `\"grpc\"`, `\"http/protobuf\"` or `\"http/json\"`.\nWhen `None`, inferred from the endpoint port (`\"grpc\"` on `*4317`,\n`\"http/protobuf\"` otherwise)."
+            },
+            "bearer_token_env": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional environment variable name carrying a bearer token for Codex's\n`[otel]` exporter headers (`Authorization = \"Bearer ${VAR}\"`), never a\nliteral secret value."
             }
           },
           "required": [
@@ -8571,7 +8613,21 @@
                 "string",
                 "null"
               ],
-              "description": "OTLP/gRPC collector, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+              "description": "OTLP collector endpoint, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "OTLP transport protocol: `\"grpc\"`, `\"http/protobuf\"` or `\"http/json\"`.\nWhen `None`, inferred from the endpoint port (`\"grpc\"` on `*4317`,\n`\"http/protobuf\"` otherwise)."
+            },
+            "bearer_token_env": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional environment variable name carrying a bearer token for Codex's\n`[otel]` exporter headers (`Authorization = \"Bearer ${VAR}\"`), never a\nliteral secret value."
             }
           },
           "required": [
@@ -15386,7 +15442,21 @@
                 "string",
                 "null"
               ],
-              "description": "OTLP/gRPC collector, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+              "description": "OTLP collector endpoint, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "OTLP transport protocol: `\"grpc\"`, `\"http/protobuf\"` or `\"http/json\"`.\nWhen `None`, inferred from the endpoint port (`\"grpc\"` on `*4317`,\n`\"http/protobuf\"` otherwise)."
+            },
+            "bearer_token_env": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional environment variable name carrying a bearer token for Codex's\n`[otel]` exporter headers (`Authorization = \"Bearer ${VAR}\"`), never a\nliteral secret value."
             }
           },
           "required": [
@@ -16954,7 +17024,21 @@
                 "string",
                 "null"
               ],
-              "description": "OTLP/gRPC collector, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+              "description": "OTLP collector endpoint, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "OTLP transport protocol: `\"grpc\"`, `\"http/protobuf\"` or `\"http/json\"`.\nWhen `None`, inferred from the endpoint port (`\"grpc\"` on `*4317`,\n`\"http/protobuf\"` otherwise)."
+            },
+            "bearer_token_env": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional environment variable name carrying a bearer token for Codex's\n`[otel]` exporter headers (`Authorization = \"Bearer ${VAR}\"`), never a\nliteral secret value."
             }
           },
           "required": [
@@ -18335,7 +18419,21 @@
                 "string",
                 "null"
               ],
-              "description": "OTLP/gRPC collector, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+              "description": "OTLP collector endpoint, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "OTLP transport protocol: `\"grpc\"`, `\"http/protobuf\"` or `\"http/json\"`.\nWhen `None`, inferred from the endpoint port (`\"grpc\"` on `*4317`,\n`\"http/protobuf\"` otherwise)."
+            },
+            "bearer_token_env": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional environment variable name carrying a bearer token for Codex's\n`[otel]` exporter headers (`Authorization = \"Bearer ${VAR}\"`), never a\nliteral secret value."
             }
           },
           "required": [
@@ -31414,7 +31512,21 @@
                 "string",
                 "null"
               ],
-              "description": "OTLP/gRPC collector, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+              "description": "OTLP collector endpoint, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "OTLP transport protocol: `\"grpc\"`, `\"http/protobuf\"` or `\"http/json\"`.\nWhen `None`, inferred from the endpoint port (`\"grpc\"` on `*4317`,\n`\"http/protobuf\"` otherwise)."
+            },
+            "bearer_token_env": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional environment variable name carrying a bearer token for Codex's\n`[otel]` exporter headers (`Authorization = \"Bearer ${VAR}\"`), never a\nliteral secret value."
             }
           },
           "required": [
@@ -44594,7 +44706,7 @@
               "properties": {
                 "period": {
                   "type": "string",
-                  "description": "`day` or `month` (UTC)."
+                  "description": "`day`, `month` (UTC), or a configured window's name."
                 },
                 "unit": {
                   "type": "string",
@@ -44636,6 +44748,16 @@
               "type": "string",
               "const": "openai",
               "description": "OpenAI's API (`/v1/chat/completions`, `/v1/responses` and the\nrest), with `Authorization: Bearer`."
+            },
+            {
+              "type": "string",
+              "const": "genai",
+              "description": "Google's Generative Language API (`/v1beta/models/{model}:generateContent`),\nwith `x-goog-api-key` (or `Authorization: Bearer` on AIPlex)."
+            },
+            {
+              "type": "string",
+              "const": "google-businessaicode",
+              "description": "Google Cloud Business AI Code (`businessaicode.googleapis.com`),\nserved through an AIPlex access point."
             },
             {
               "type": "string",
@@ -44886,6 +45008,28 @@
                 }
               ],
               "description": "For a call sent to a control-plane backend, its id and what the\ncontrol plane answered about it; `None` for any other call."
+            },
+            "retry_after": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "description": "Seconds the backend or gateway asked the caller to wait before\nretrying (`Retry-After` or `Retry-After-Ms`), when present."
+            },
+            "aiplex_error_code": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Control-plane error code (`X-Aiplex-Error-Code`) on a refusal,\nmirrored at the top level alongside `control_plane`."
+            },
+            "aiplex_request_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Control-plane request id (`X-Aiplex-Request-Id`), mirrored at the\ntop level alongside `control_plane`."
             }
           },
           "required": [
@@ -51055,7 +51199,7 @@
               "properties": {
                 "period": {
                   "type": "string",
-                  "description": "`day` or `month` (UTC)."
+                  "description": "`day`, `month` (UTC), or a configured window's name."
                 },
                 "unit": {
                   "type": "string",
@@ -51097,6 +51241,16 @@
               "type": "string",
               "const": "openai",
               "description": "OpenAI's API (`/v1/chat/completions`, `/v1/responses` and the\nrest), with `Authorization: Bearer`."
+            },
+            {
+              "type": "string",
+              "const": "genai",
+              "description": "Google's Generative Language API (`/v1beta/models/{model}:generateContent`),\nwith `x-goog-api-key` (or `Authorization: Bearer` on AIPlex)."
+            },
+            {
+              "type": "string",
+              "const": "google-businessaicode",
+              "description": "Google Cloud Business AI Code (`businessaicode.googleapis.com`),\nserved through an AIPlex access point."
             },
             {
               "type": "string",
@@ -51347,6 +51501,28 @@
                 }
               ],
               "description": "For a call sent to a control-plane backend, its id and what the\ncontrol plane answered about it; `None` for any other call."
+            },
+            "retry_after": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "description": "Seconds the backend or gateway asked the caller to wait before\nretrying (`Retry-After` or `Retry-After-Ms`), when present."
+            },
+            "aiplex_error_code": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Control-plane error code (`X-Aiplex-Error-Code`) on a refusal,\nmirrored at the top level alongside `control_plane`."
+            },
+            "aiplex_request_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Control-plane request id (`X-Aiplex-Request-Id`), mirrored at the\ntop level alongside `control_plane`."
             }
           },
           "required": [
@@ -64369,7 +64545,7 @@
               "properties": {
                 "period": {
                   "type": "string",
-                  "description": "`day` or `month` (UTC)."
+                  "description": "`day`, `month` (UTC), or a configured window's name."
                 },
                 "unit": {
                   "type": "string",
@@ -64411,6 +64587,16 @@
               "type": "string",
               "const": "openai",
               "description": "OpenAI's API (`/v1/chat/completions`, `/v1/responses` and the\nrest), with `Authorization: Bearer`."
+            },
+            {
+              "type": "string",
+              "const": "genai",
+              "description": "Google's Generative Language API (`/v1beta/models/{model}:generateContent`),\nwith `x-goog-api-key` (or `Authorization: Bearer` on AIPlex)."
+            },
+            {
+              "type": "string",
+              "const": "google-businessaicode",
+              "description": "Google Cloud Business AI Code (`businessaicode.googleapis.com`),\nserved through an AIPlex access point."
             },
             {
               "type": "string",
@@ -64661,6 +64847,28 @@
                 }
               ],
               "description": "For a call sent to a control-plane backend, its id and what the\ncontrol plane answered about it; `None` for any other call."
+            },
+            "retry_after": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "description": "Seconds the backend or gateway asked the caller to wait before\nretrying (`Retry-After` or `Retry-After-Ms`), when present."
+            },
+            "aiplex_error_code": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Control-plane error code (`X-Aiplex-Error-Code`) on a refusal,\nmirrored at the top level alongside `control_plane`."
+            },
+            "aiplex_request_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Control-plane request id (`X-Aiplex-Request-Id`), mirrored at the\ntop level alongside `control_plane`."
             }
           },
           "required": [
@@ -68208,7 +68416,21 @@
                 "string",
                 "null"
               ],
-              "description": "OTLP/gRPC collector, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+              "description": "OTLP collector endpoint, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "OTLP transport protocol: `\"grpc\"`, `\"http/protobuf\"` or `\"http/json\"`.\nWhen `None`, inferred from the endpoint port (`\"grpc\"` on `*4317`,\n`\"http/protobuf\"` otherwise)."
+            },
+            "bearer_token_env": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional environment variable name carrying a bearer token for Codex's\n`[otel]` exporter headers (`Authorization = \"Bearer ${VAR}\"`), never a\nliteral secret value."
             }
           },
           "required": [
@@ -70459,7 +70681,21 @@
                 "string",
                 "null"
               ],
-              "description": "OTLP/gRPC collector, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+              "description": "OTLP collector endpoint, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "OTLP transport protocol: `\"grpc\"`, `\"http/protobuf\"` or `\"http/json\"`.\nWhen `None`, inferred from the endpoint port (`\"grpc\"` on `*4317`,\n`\"http/protobuf\"` otherwise)."
+            },
+            "bearer_token_env": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional environment variable name carrying a bearer token for Codex's\n`[otel]` exporter headers (`Authorization = \"Bearer ${VAR}\"`), never a\nliteral secret value."
             }
           },
           "required": [
@@ -72729,7 +72965,21 @@
                 "string",
                 "null"
               ],
-              "description": "OTLP/gRPC collector, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+              "description": "OTLP collector endpoint, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "OTLP transport protocol: `\"grpc\"`, `\"http/protobuf\"` or `\"http/json\"`.\nWhen `None`, inferred from the endpoint port (`\"grpc\"` on `*4317`,\n`\"http/protobuf\"` otherwise)."
+            },
+            "bearer_token_env": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional environment variable name carrying a bearer token for Codex's\n`[otel]` exporter headers (`Authorization = \"Bearer ${VAR}\"`), never a\nliteral secret value."
             }
           },
           "required": [
@@ -74995,7 +75245,21 @@
                 "string",
                 "null"
               ],
-              "description": "OTLP/gRPC collector, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+              "description": "OTLP collector endpoint, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "OTLP transport protocol: `\"grpc\"`, `\"http/protobuf\"` or `\"http/json\"`.\nWhen `None`, inferred from the endpoint port (`\"grpc\"` on `*4317`,\n`\"http/protobuf\"` otherwise)."
+            },
+            "bearer_token_env": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional environment variable name carrying a bearer token for Codex's\n`[otel]` exporter headers (`Authorization = \"Bearer ${VAR}\"`), never a\nliteral secret value."
             }
           },
           "required": [
@@ -77603,7 +77867,21 @@
                 "string",
                 "null"
               ],
-              "description": "OTLP/gRPC collector, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+              "description": "OTLP collector endpoint, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "OTLP transport protocol: `\"grpc\"`, `\"http/protobuf\"` or `\"http/json\"`.\nWhen `None`, inferred from the endpoint port (`\"grpc\"` on `*4317`,\n`\"http/protobuf\"` otherwise)."
+            },
+            "bearer_token_env": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional environment variable name carrying a bearer token for Codex's\n`[otel]` exporter headers (`Authorization = \"Bearer ${VAR}\"`), never a\nliteral secret value."
             }
           },
           "required": [
@@ -79994,7 +80272,21 @@
                 "string",
                 "null"
               ],
-              "description": "OTLP/gRPC collector, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+              "description": "OTLP collector endpoint, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "OTLP transport protocol: `\"grpc\"`, `\"http/protobuf\"` or `\"http/json\"`.\nWhen `None`, inferred from the endpoint port (`\"grpc\"` on `*4317`,\n`\"http/protobuf\"` otherwise)."
+            },
+            "bearer_token_env": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional environment variable name carrying a bearer token for Codex's\n`[otel]` exporter headers (`Authorization = \"Bearer ${VAR}\"`), never a\nliteral secret value."
             }
           },
           "required": [
@@ -82243,7 +82535,21 @@
                 "string",
                 "null"
               ],
-              "description": "OTLP/gRPC collector, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+              "description": "OTLP collector endpoint, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "OTLP transport protocol: `\"grpc\"`, `\"http/protobuf\"` or `\"http/json\"`.\nWhen `None`, inferred from the endpoint port (`\"grpc\"` on `*4317`,\n`\"http/protobuf\"` otherwise)."
+            },
+            "bearer_token_env": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional environment variable name carrying a bearer token for Codex's\n`[otel]` exporter headers (`Authorization = \"Bearer ${VAR}\"`), never a\nliteral secret value."
             }
           },
           "required": [
@@ -84505,7 +84811,21 @@
                 "string",
                 "null"
               ],
-              "description": "OTLP/gRPC collector, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+              "description": "OTLP collector endpoint, as the harness reaches it. Unset:\n[`Telemetry::DEFAULT_ENDPOINT`]."
+            },
+            "protocol": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "OTLP transport protocol: `\"grpc\"`, `\"http/protobuf\"` or `\"http/json\"`.\nWhen `None`, inferred from the endpoint port (`\"grpc\"` on `*4317`,\n`\"http/protobuf\"` otherwise)."
+            },
+            "bearer_token_env": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional environment variable name carrying a bearer token for Codex's\n`[otel]` exporter headers (`Authorization = \"Bearer ${VAR}\"`), never a\nliteral secret value."
             }
           },
           "required": [

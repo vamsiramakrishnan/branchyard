@@ -33,6 +33,102 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+/// Model-gateway wiring for a harness CLI in `catalog/harnesses.toml`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessGateway {
+    /// Primary API wire spoken by the harness (`anthropic`, `openai`, `genai`).
+    pub api: String,
+    /// Environment variable carrying the turn gateway base URL.
+    pub base_url_env: String,
+    /// Path suffix appended to the turn gateway origin (`/anthropic`, `/openai/v1`, `/genai`).
+    pub base_url_suffix: String,
+    /// Environment variable carrying the turn bearer or API-key token.
+    pub token_env: String,
+    /// Environment variables scrubbed from the harness environment when on the gateway.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scrub_env: Vec<String>,
+    /// Subscription secret names that force direct provider mode when present.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subscription_secrets: Vec<String>,
+    /// Direct TLS `host:port` rules allowed when this harness runs in direct mode.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub direct_hosts: Vec<String>,
+}
+
+/// Declarative defaults for one model-provider wire or endpoint family in
+/// `catalog/harnesses.toml`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderEntry {
+    /// Provider identifier (`anthropic`, `openai`, `genai`, `google-businessaicode`, `gemini-openai`, `zai`).
+    pub id: String,
+    /// Gateway API wire (`anthropic`, `openai`, `genai`, `google-businessaicode`).
+    pub api: String,
+    /// Canonical upstream hostname, when the entry matches a host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Default upstream base URL when `url` is omitted in `[models.backends]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_url: Option<String>,
+    /// Default wire compatibility layer (`gemini`), when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_compat: Option<String>,
+    /// Version header `[name, value]` injected when absent (`anthropic-version: 2023-06-01`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_header: Option<[String; 2]>,
+    /// Standard environment variable names holding this provider's API key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_keys: Vec<String>,
+    /// Direct TLS `host:port` rules allowed when a harness bypasses the gateway.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub direct_hosts: Vec<String>,
+    /// Declarative `METHOD /path` route patterns allowed through the turn gateway for this API.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub control_plane_routes: Vec<String>,
+}
+
+/// Pinned upstream revisions recorded in `catalog/harnesses.lock`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogLockUpstreams {
+    /// Pinned `generalaction/emdash` revision.
+    pub emdash: String,
+    /// Pinned `stablyai/orca` revision.
+    pub orca: String,
+    /// Pinned `coder/agentapi` revision.
+    pub agentapi: String,
+    /// Pinned `coder/registry` revision.
+    pub coder_registry: String,
+}
+
+/// Integrity metadata for one embedded catalog file in `catalog/harnesses.lock`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogLockFile {
+    /// Repository-relative path (`catalog/harnesses.toml`, ...).
+    pub path: String,
+    /// Exact byte count of the checked-in file.
+    pub bytes: usize,
+    /// Exact newline-terminated line count of the checked-in file.
+    pub lines: usize,
+    /// Deterministic 64-bit FNV-1a fingerprint in lowercase hex.
+    pub fnv1a64: String,
+}
+
+/// Parsed contents of `catalog/harnesses.lock`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogLock {
+    /// Lockfile format version (`1`).
+    pub schema: u32,
+    /// Pinned upstream commits used to generate the catalogs.
+    pub upstreams: CatalogLockUpstreams,
+    /// Recorded file fingerprints, in deterministic path order.
+    #[serde(default, rename = "file")]
+    pub files: Vec<CatalogLockFile>,
+}
+
 /// One harness CLI.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +164,12 @@ pub struct HarnessEntry {
     /// Where the entry came from: `emdash:<plugin id>`, `orca:<agent key>`.
     #[serde(default)]
     pub sources: Vec<String>,
+    /// Declarative size or shorthand model aliases (`small` -> `haiku`, ...).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_aliases: BTreeMap<String, String>,
+    /// Declarative model-gateway wiring for this harness, when supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<HarnessGateway>,
 }
 
 /// How `by harnesses` reads one harness's login, by name only: a table of
@@ -345,6 +447,10 @@ pub struct ConnectorEntry {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HarnessFile {
+    #[serde(default)]
+    default_strip_prefixes: Vec<String>,
+    #[serde(default)]
+    provider: Vec<ProviderEntry>,
     harness: Vec<HarnessEntry>,
 }
 
@@ -356,21 +462,62 @@ struct ConnectorFile {
 
 const HARNESSES_TOML: &str = include_str!("../../../catalog/harnesses.toml");
 const CONNECTORS_TOML: &str = include_str!("../../../catalog/connectors.toml");
+const HARNESSES_LOCK: &str = include_str!("../../../catalog/harnesses.lock");
 
-/// Every harness CLI in `catalog/harnesses.toml`, in registry order.
 #[allow(clippy::expect_used)] // ratchet: branchyard-controls
-pub fn harnesses() -> &'static [HarnessEntry] {
-    static PARSED: OnceLock<Vec<HarnessEntry>> = OnceLock::new();
+fn harness_file() -> &'static HarnessFile {
+    static PARSED: OnceLock<HarnessFile> = OnceLock::new();
     PARSED.get_or_init(|| {
         toml::from_str::<HarnessFile>(HARNESSES_TOML)
             .expect("catalog/harnesses.toml is checked by its tests")
-            .harness
     })
+}
+
+/// Default environment-variable prefixes stripped from isolated harness homes.
+pub fn default_strip_prefixes() -> &'static [String] {
+    &harness_file().default_strip_prefixes
+}
+
+/// Declarative provider entries in `catalog/harnesses.toml`.
+pub fn providers() -> &'static [ProviderEntry] {
+    &harness_file().provider
+}
+
+/// Declarative provider entry with this `id`, when present.
+pub fn provider(id: &str) -> Option<&'static ProviderEntry> {
+    providers().iter().find(|p| p.id == id)
+}
+
+/// Every harness CLI in `catalog/harnesses.toml`, in registry order.
+pub fn harnesses() -> &'static [HarnessEntry] {
+    &harness_file().harness
 }
 
 /// The harness CLI with this registry ID.
 pub fn harness(id: &str) -> Option<&'static HarnessEntry> {
     harnesses().iter().find(|h| h.id == id)
+}
+
+/// The harness CLI matching `name` by registry ID, profile stem (`antigravity-acp`),
+/// or binary name (`agy`).
+pub fn harness_or_binary(name: &str) -> Option<&'static HarnessEntry> {
+    if let Some(found) = harness(name) {
+        return Some(found);
+    }
+    if let Some(stem) = name.strip_suffix("-acp") {
+        if let Some(found) = harness(stem) {
+            return Some(found);
+        }
+    }
+    harnesses()
+        .iter()
+        .find(|h| h.binaries.iter().any(|b| b == name))
+}
+
+/// Parsed lockfile metadata from `catalog/harnesses.lock`.
+pub fn catalog_lock() -> &'static CatalogLock {
+    static PARSED: OnceLock<CatalogLock> = OnceLock::new();
+    PARSED.get_or_init(|| toml::from_str(HARNESSES_LOCK).unwrap_or_default())
 }
 
 const LOGINS_TOML: &str = include_str!("../../../catalog/logins.toml");
@@ -509,6 +656,40 @@ pub(crate) mod tests {
             // record only ANTHROPIC_API_KEY.
             "claude-code" => {
                 e.auth_env = strings(&["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]);
+                e.model_aliases = BTreeMap::from([
+                    ("small".into(), "haiku".into()),
+                    ("medium".into(), "claude-sonnet-5".into()),
+                    ("large".into(), "claude-opus-5-5".into()),
+                    ("extra-large".into(), "claude-fable-5-1".into()),
+                ]);
+                e.gateway = Some(HarnessGateway {
+                    api: "anthropic".into(),
+                    base_url_env: "ANTHROPIC_BASE_URL".into(),
+                    base_url_suffix: "/anthropic".into(),
+                    token_env: "ANTHROPIC_API_KEY".into(),
+                    scrub_env: strings(&[
+                        "ANTHROPIC_API_KEY",
+                        "ANTHROPIC_AUTH_TOKEN",
+                        "CLAUDE_CODE_OAUTH_TOKEN",
+                    ]),
+                    subscription_secrets: strings(&["CLAUDE_CODE_OAUTH_TOKEN"]),
+                    direct_hosts: strings(&["api.anthropic.com:443", "console.anthropic.com:443"]),
+                });
+            }
+            "codex" => {
+                e.gateway = Some(HarnessGateway {
+                    api: "openai".into(),
+                    base_url_env: "OPENAI_BASE_URL".into(),
+                    base_url_suffix: "/openai/v1".into(),
+                    token_env: "OPENAI_API_KEY".into(),
+                    scrub_env: strings(&["OPENAI_API_KEY", "CODEX_API_KEY"]),
+                    subscription_secrets: strings(&["CODEX_AUTH"]),
+                    direct_hosts: strings(&[
+                        "api.openai.com:443",
+                        "chatgpt.com:443",
+                        "auth.openai.com:443",
+                    ]),
+                });
             }
             // Gemini CLI 0.63.0: no emdash plugin describes it. `gemini`
             // signs in on its first interactive run.
@@ -517,12 +698,49 @@ pub(crate) mod tests {
                 e.install = strings(&["npm install -g @google/gemini-cli"]);
                 e.login = Some("gemini".into());
                 e.auth_env = strings(&["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
+                e.gateway = Some(HarnessGateway {
+                    api: "genai".into(),
+                    base_url_env: "GOOGLE_GEMINI_BASE_URL".into(),
+                    base_url_suffix: "/genai".into(),
+                    token_env: "GEMINI_API_KEY".into(),
+                    scrub_env: strings(&[
+                        "GEMINI_API_KEY",
+                        "GOOGLE_API_KEY",
+                        "GOOGLE_GENAI_USE_VERTEXAI",
+                        "GOOGLE_GENAI_USE_GCA",
+                    ]),
+                    subscription_secrets: Vec::new(),
+                    direct_hosts: strings(&[
+                        "generativelanguage.googleapis.com:443",
+                        "cloudcode-pa.googleapis.com:443",
+                        "oauth2.googleapis.com:443",
+                    ]),
+                });
             }
             // Antigravity CLI 1.3.3: `agy` signs in with Google on its first
-            // interactive run and reads a key from GEMINI_API_KEY only.
+            // interactive run and reads a key from GEMINI_API_KEY only, or
+            // talks to a GenAI gateway via AGY_LLM_GATEWAY_*.
             "antigravity" => {
                 e.login = Some("agy".into());
                 e.auth_env = strings(&["GEMINI_API_KEY"]);
+                e.gateway = Some(HarnessGateway {
+                    api: "genai".into(),
+                    base_url_env: "AGY_LLM_GATEWAY_URL".into(),
+                    base_url_suffix: "/genai".into(),
+                    token_env: "AGY_LLM_GATEWAY_API_KEY".into(),
+                    scrub_env: strings(&[
+                        "GEMINI_API_KEY",
+                        "GOOGLE_API_KEY",
+                        "AGY_LLM_GATEWAY_URL",
+                        "AGY_LLM_GATEWAY_API_KEY",
+                    ]),
+                    subscription_secrets: Vec::new(),
+                    direct_hosts: strings(&[
+                        "cloudcode-pa.googleapis.com:443",
+                        "generativelanguage.googleapis.com:443",
+                        "oauth2.googleapis.com:443",
+                    ]),
+                });
             }
             // Oh My Pi 18.10.3: `omp` is a Bun script and needs Bun 1.3.14
             // or newer on PATH (its installer installs or upgrades Bun;
@@ -584,6 +802,104 @@ pub(crate) mod tests {
             }
             _ => {}
         }
+    }
+
+    fn curated_providers() -> Vec<ProviderEntry> {
+        let strings = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect();
+        let genai_routes = strings(&[
+            "GET /v1beta/models",
+            "POST /v1beta/models/*:*",
+            "POST /v1beta1/projects/*/locations/*/publishers/*/models/*:*",
+            "POST /v1/projects/*/locations/*/publishers/*/models/*:*",
+            "POST /v*/projects/*/locations/*:*",
+            "GET /v*/projects/*/locations/*:*",
+            "GET /v*:fetchLicenses",
+            "POST /v*:*",
+        ]);
+        vec![
+            ProviderEntry {
+                id: "anthropic".into(),
+                api: "anthropic".into(),
+                host: Some("api.anthropic.com".into()),
+                default_url: Some("https://api.anthropic.com".into()),
+                default_compat: None,
+                version_header: Some(["anthropic-version".into(), "2023-06-01".into()]),
+                env_keys: strings(&["ANTHROPIC_API_KEY"]),
+                direct_hosts: strings(&["api.anthropic.com:443", "console.anthropic.com:443"]),
+                control_plane_routes: strings(&[
+                    "POST /v1/messages",
+                    "POST /v1/messages/count_tokens",
+                    "GET /v1/models",
+                ]),
+            },
+            ProviderEntry {
+                id: "openai".into(),
+                api: "openai".into(),
+                host: Some("api.openai.com".into()),
+                default_url: Some("https://api.openai.com".into()),
+                default_compat: None,
+                version_header: None,
+                env_keys: strings(&["OPENAI_API_KEY", "CODEX_API_KEY"]),
+                direct_hosts: strings(&["api.openai.com:443"]),
+                control_plane_routes: strings(&[
+                    "POST /v1/chat/completions",
+                    "POST /v1/responses",
+                    "GET /v1/models",
+                ]),
+            },
+            ProviderEntry {
+                id: "genai".into(),
+                api: "genai".into(),
+                host: Some("generativelanguage.googleapis.com".into()),
+                default_url: Some("https://generativelanguage.googleapis.com".into()),
+                default_compat: None,
+                version_header: None,
+                env_keys: strings(&["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
+                direct_hosts: strings(&[
+                    "generativelanguage.googleapis.com:443",
+                    "cloudcode-pa.googleapis.com:443",
+                    "oauth2.googleapis.com:443",
+                ]),
+                control_plane_routes: genai_routes.clone(),
+            },
+            ProviderEntry {
+                id: "google-businessaicode".into(),
+                api: "google-businessaicode".into(),
+                host: Some("cloudcode-pa.googleapis.com".into()),
+                default_url: Some("https://cloudcode-pa.googleapis.com".into()),
+                default_compat: None,
+                version_header: None,
+                env_keys: strings(&["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
+                direct_hosts: strings(&[
+                    "cloudcode-pa.googleapis.com:443",
+                    "generativelanguage.googleapis.com:443",
+                    "oauth2.googleapis.com:443",
+                ]),
+                control_plane_routes: genai_routes,
+            },
+            ProviderEntry {
+                id: "gemini-openai".into(),
+                api: "openai".into(),
+                host: Some("generativelanguage.googleapis.com".into()),
+                default_url: Some("https://generativelanguage.googleapis.com/v1beta/openai".into()),
+                default_compat: Some("gemini".into()),
+                version_header: None,
+                env_keys: strings(&["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
+                direct_hosts: strings(&["generativelanguage.googleapis.com:443"]),
+                control_plane_routes: Vec::new(),
+            },
+            ProviderEntry {
+                id: "zai".into(),
+                api: "openai".into(),
+                host: Some("api.z.ai".into()),
+                default_url: Some("https://api.z.ai/api/coding/paas/v4".into()),
+                default_compat: None,
+                version_header: None,
+                env_keys: strings(&["ZAI_API_KEY"]),
+                direct_hosts: strings(&["api.z.ai:443"]),
+                control_plane_routes: Vec::new(),
+            },
+        ]
     }
 
     fn entry(harness: &crate::harness::Harness) -> HarnessEntry {
@@ -660,6 +976,8 @@ pub(crate) mod tests {
             model_flag: text(&command["modelFlag"]),
             resume_flag: text(&command["resumeFlag"]),
             sources,
+            model_aliases: BTreeMap::new(),
+            gateway: None,
         };
         curated(&mut e);
         e
@@ -692,6 +1010,14 @@ pub(crate) mod tests {
         format!("[{}]", quoted.join(", "))
     }
 
+    fn inline_map(items: &BTreeMap<String, String>) -> String {
+        let pairs: Vec<String> = items
+            .iter()
+            .map(|(k, v)| format!("{} = {}", q(k), q(v)))
+            .collect();
+        format!("{{ {} }}", pairs.join(", "))
+    }
+
     pub(crate) fn harnesses_toml() -> String {
         let mut out = format!(
             "# Generated from pinned upstream sources by branchyard-controls' catalog tests;\n\
@@ -722,6 +1048,48 @@ pub(crate) mod tests {
              # Antigravity are corrected where their CLIs were run (`curated` in\n\
              # crates/branchyard-controls/src/catalog.rs).\n"
         );
+        let strip: Vec<String> = [
+            "ANTHROPIC",
+            "CLAUDE",
+            "OPENAI",
+            "CODEX",
+            "GEMINI",
+            "GOOGLE_GEMINI",
+            "AGY",
+            "AIPLEX",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        out.push_str(&format!("\ndefault_strip_prefixes = {}\n", list(&strip)));
+        for p in curated_providers() {
+            out.push_str("\n[[provider]]\n");
+            out.push_str(&format!("id = {}\napi = {}\n", q(&p.id), q(&p.api)));
+            if let Some(host) = &p.host {
+                out.push_str(&format!("host = {}\n", q(host)));
+            }
+            if let Some(url) = &p.default_url {
+                out.push_str(&format!("default_url = {}\n", q(url)));
+            }
+            if let Some(compat) = &p.default_compat {
+                out.push_str(&format!("default_compat = {}\n", q(compat)));
+            }
+            if let Some([h, v]) = &p.version_header {
+                out.push_str(&format!("version_header = [{}, {}]\n", q(h), q(v)));
+            }
+            if !p.env_keys.is_empty() {
+                out.push_str(&format!("env_keys = {}\n", list(&p.env_keys)));
+            }
+            if !p.direct_hosts.is_empty() {
+                out.push_str(&format!("direct_hosts = {}\n", list(&p.direct_hosts)));
+            }
+            if !p.control_plane_routes.is_empty() {
+                out.push_str(&format!(
+                    "control_plane_routes = {}\n",
+                    list(&p.control_plane_routes)
+                ));
+            }
+        }
         for harness in HARNESSES {
             let e = entry(harness);
             out.push_str("\n[[harness]]\n");
@@ -743,6 +1111,33 @@ pub(crate) mod tests {
                 out.push_str(&format!("resume_flag = {}\n", q(flag)));
             }
             out.push_str(&format!("sources = {}\n", list(&e.sources)));
+            if !e.model_aliases.is_empty() {
+                out.push_str(&format!(
+                    "model_aliases = {}\n",
+                    inline_map(&e.model_aliases)
+                ));
+            }
+            if let Some(gw) = &e.gateway {
+                let mut fields = vec![
+                    format!("api = {}", q(&gw.api)),
+                    format!("base_url_env = {}", q(&gw.base_url_env)),
+                    format!("base_url_suffix = {}", q(&gw.base_url_suffix)),
+                    format!("token_env = {}", q(&gw.token_env)),
+                ];
+                if !gw.scrub_env.is_empty() {
+                    fields.push(format!("scrub_env = {}", list(&gw.scrub_env)));
+                }
+                if !gw.subscription_secrets.is_empty() {
+                    fields.push(format!(
+                        "subscription_secrets = {}",
+                        list(&gw.subscription_secrets)
+                    ));
+                }
+                if !gw.direct_hosts.is_empty() {
+                    fields.push(format!("direct_hosts = {}", list(&gw.direct_hosts)));
+                }
+                out.push_str(&format!("gateway = {{ {} }}\n", fields.join(", ")));
+            }
         }
         out
     }
@@ -908,6 +1303,19 @@ pub(crate) mod tests {
         out
     }
 
+    fn codex_context_window(model: &str) -> u64 {
+        let lower = model.to_ascii_lowercase();
+        if lower.starts_with("gpt-4.1") {
+            1_000_000
+        } else if lower.starts_with("gpt-5") {
+            400_000
+        } else if lower.starts_with("gpt-4o") || lower.starts_with("gpt-4-turbo") {
+            128_000
+        } else {
+            200_000
+        }
+    }
+
     pub(crate) fn pricing_toml() -> String {
         let claude = upstream::read(ORCA_CLAUDE_PRICING);
         let codex = upstream::read(ORCA_CODEX_PRICING);
@@ -935,9 +1343,27 @@ pub(crate) mod tests {
              # Modified for Branchyard: the TypeScript tables were reduced to data, dollars\n\
              # per million tokens; Claude's long-context tier is written out on each model\n\
              # it applies to, and entries are sorted by model.\n\n\
-             codex_long_context_threshold = {}\n",
+             codex_long_context_threshold = {}\n\
+             gemini_long_context_threshold = 200000\n\
+             default_context_window = 200000\n\
+             beta_1m_context_window = 1000000\n",
             constant(&codex, "LONG_CONTEXT_THRESHOLD_TOKENS")
         );
+        for (pattern, tokens) in [
+            ("*[1m]*", 1_000_000u64),
+            ("gemini-*", 1_000_000),
+            ("models/gemini-*", 1_000_000),
+            ("gpt-4.1*", 1_000_000),
+            ("gpt-5*", 400_000),
+            ("gpt-4o*", 128_000),
+            ("gpt-4-turbo*", 128_000),
+            ("claude-*", 200_000),
+        ] {
+            out.push_str(&format!(
+                "\n[[context_windows]]\npattern = {}\ntokens = {tokens}\n",
+                q(pattern)
+            ));
+        }
         out.push_str("\n[claude_aliases]\n");
         let aliases = constant(&claude, "MODEL_ALIASES");
         let mut aliases: Vec<(&String, &Value)> = aliases.as_object().unwrap().iter().collect();
@@ -968,6 +1394,7 @@ pub(crate) mod tests {
                     out.push_str(&format!("{toml} = {}\n", price(v)));
                 }
             }
+            out.push_str("context_window = 200000\n");
             let known = [
                 "input",
                 "output",
@@ -1011,12 +1438,109 @@ pub(crate) mod tests {
                     price(&long["output"])
                 ));
             }
+            out.push_str(&format!(
+                "context_window = {}\n",
+                codex_context_window(model)
+            ));
             for key in p.as_object().unwrap().keys() {
                 assert!(
                     ["input", "cachedInput", "output", "longContext"].contains(&key.as_str()),
                     "Orca's Codex pricing gained {key}"
                 );
             }
+        }
+        type LongRateRow = (&'static str, &'static str, &'static str);
+        type GeminiRateRow = (
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+            Option<LongRateRow>,
+        );
+        let gemini_entries: &[GeminiRateRow] = &[
+            ("gemini-2.0-flash", "0.1", "0.025", "0.4", None),
+            ("gemini-2.0-flash-lite", "0.075", "0.01875", "0.3", None),
+            ("gemini-2.5-flash", "0.3", "0.03", "2.5", None),
+            ("gemini-2.5-flash-lite", "0.1", "0.01", "0.4", None),
+            (
+                "gemini-2.5-pro",
+                "1.25",
+                "0.125",
+                "10.0",
+                Some(("2.5", "0.25", "15.0")),
+            ),
+            ("gemini-3-flash", "0.5", "0.05", "3.0", None),
+            (
+                "gemini-3-pro",
+                "2.0",
+                "0.2",
+                "12.0",
+                Some(("4.0", "0.4", "18.0")),
+            ),
+            ("gemini-3.1-flash-lite", "0.25", "0.025", "1.5", None),
+            (
+                "gemini-3.1-pro",
+                "2.0",
+                "0.2",
+                "12.0",
+                Some(("4.0", "0.4", "18.0")),
+            ),
+        ];
+        for (model, inp, cached, out_rate, long) in gemini_entries {
+            out.push_str(&format!(
+                "\n[[gemini]]\nmodel = {}\ninput = {inp}\ncached_input = {cached}\noutput = {out_rate}\n",
+                q(model)
+            ));
+            if let Some((li, lc, lo)) = long {
+                out.push_str(&format!(
+                    "long_context = {{ input = {li}, cached_input = {lc}, output = {lo} }}\n"
+                ));
+            }
+            out.push_str("context_window = 1000000\n");
+        }
+        out
+    }
+
+    fn fnv1a64(bytes: &[u8]) -> String {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("{h:016x}")
+    }
+
+    pub(crate) fn harnesses_lock() -> String {
+        let harnesses = harnesses_toml();
+        let connectors = connectors_toml();
+        let pricing = pricing_toml();
+        let logins = upstream::read("catalog/logins.toml");
+        let mut out = String::from(
+            "# Generated from the catalog generators by branchyard-controls' catalog tests;\n\
+             # do not edit. Regenerate with\n\
+             #   BRANCHYARD_BLESS=1 cargo test -p branchyard-controls catalog\n\
+             # and review the diff.\n\n\
+             schema = 1\n\n\
+             [upstreams]\n",
+        );
+        out.push_str(&format!("emdash = {}\n", q(EMDASH_COMMIT)));
+        out.push_str(&format!("orca = {}\n", q(ORCA_COMMIT)));
+        out.push_str(&format!("agentapi = {}\n", q(AGENTAPI_COMMIT)));
+        out.push_str(&format!("coder_registry = {}\n", q(CODER_REGISTRY_COMMIT)));
+        for (path, body) in [
+            ("catalog/connectors.toml", connectors.as_str()),
+            ("catalog/harnesses.toml", harnesses.as_str()),
+            ("catalog/logins.toml", logins.as_str()),
+            ("catalog/pricing.toml", pricing.as_str()),
+        ] {
+            let bytes = body.len();
+            let lines = body.lines().count();
+            let digest = fnv1a64(body.as_bytes());
+            out.push_str(&format!(
+                "\n[[file]]\npath = {}\nbytes = {bytes}\nlines = {lines}\nfnv1a64 = {}\n",
+                q(path),
+                q(&digest)
+            ));
         }
         out
     }
@@ -1028,6 +1552,16 @@ pub(crate) mod tests {
         assert!(text.contains("model = \"claude-sonnet-4-5\"\ninput = 3.0"));
         assert!(text.contains("threshold_tokens = 200000.0"));
         assert!(text.contains("codex_long_context_threshold = 272000"));
+        assert!(text.contains("default_context_window = 200000"));
+    }
+
+    #[test]
+    fn catalog_lock_matches_generated_catalogs() {
+        fresh("catalog/harnesses.lock", harnesses_lock());
+        let on_disk = upstream::read("catalog/harnesses.lock");
+        let parsed: CatalogLock = toml::from_str(&on_disk).unwrap();
+        assert_eq!(parsed.schema, 1);
+        assert_eq!(parsed.files.len(), 4);
     }
 
     /// The checked-in file is what the vendored sources generate.
@@ -1047,12 +1581,33 @@ pub(crate) mod tests {
     #[test]
     fn harness_catalog_matches_the_vendored_sources() {
         fresh("catalog/harnesses.toml", harnesses_toml());
-        let entries = harnesses();
-        assert_eq!(entries.len(), HARNESSES.len());
+        let on_disk = upstream::read("catalog/harnesses.toml");
+        let reparsed: HarnessFile = toml::from_str(&on_disk).unwrap();
+        assert_eq!(reparsed.harness.len(), HARNESSES.len());
+        assert_eq!(
+            reparsed.default_strip_prefixes,
+            [
+                "ANTHROPIC",
+                "CLAUDE",
+                "OPENAI",
+                "CODEX",
+                "GEMINI",
+                "GOOGLE_GEMINI",
+                "AGY",
+                "AIPLEX"
+            ]
+        );
+        assert!(reparsed.provider.iter().any(|p| p.id == "genai"));
+        assert!(reparsed
+            .provider
+            .iter()
+            .any(|p| p.id == "google-businessaicode"));
+        let entries = &reparsed.harness;
         for (entry, harness) in entries.iter().zip(HARNESSES) {
             assert_eq!(entry.id, harness.id, "catalog order is registry order");
         }
-        let claude = harness("claude-code").unwrap();
+        let find = |id: &str| entries.iter().find(|h| h.id == id);
+        let claude = find("claude-code").unwrap();
         assert_eq!(claude.binaries, ["claude"]);
         assert_eq!(claude.login.as_deref(), Some("claude auth login"));
         assert_eq!(
@@ -1063,14 +1618,22 @@ pub(crate) mod tests {
             claude.install[0],
             "curl -fsSL https://claude.ai/install.sh | bash"
         );
-        let codex = harness("codex").unwrap();
+        assert_eq!(
+            claude.model_aliases.get("large").map(String::as_str),
+            Some("claude-opus-5-5")
+        );
+        assert_eq!(
+            claude.gateway.as_ref().map(|g| g.api.as_str()),
+            Some("anthropic")
+        );
+        let codex = find("codex").unwrap();
         assert_eq!(codex.install[0], "npm install -g @openai/codex");
         assert!(codex
             .install
             .contains(&"brew install --cask codex".to_owned()));
         assert_eq!(codex.login.as_deref(), Some("codex login --device-auth"));
         assert!(!codex.models.is_empty());
-        let muse = harness("muse-code").unwrap();
+        let muse = find("muse-code").unwrap();
         assert!(muse.install[0].starts_with("curl"), "{:?}", muse.install);
         // Named by Coder's sources too.
         assert!(
@@ -1079,28 +1642,36 @@ pub(crate) mod tests {
             claude.sources
         );
         assert!(claude.sources.contains(&"coder:claude-code".to_owned()));
-        let q = harness("amazon-q").unwrap();
+        let q = find("amazon-q").unwrap();
         assert_eq!(q.sources, ["agentapi:amazonq"]);
         assert!(q.binaries.is_empty());
         // Known about, from Orca alone.
-        let trae = harness("trae").unwrap();
+        let trae = find("trae").unwrap();
         assert_eq!(trae.binaries, ["traecli"]);
         assert!(trae.install.is_empty());
         // Corrected where the CLIs were run (DeepSeek Harness 0.2.0-rc.2,
         // Gemini CLI 0.63.0, Antigravity CLI 1.3.3).
-        let dsh = harness("deepseek-harness").unwrap();
+        let dsh = find("deepseek-harness").unwrap();
         assert_eq!(dsh.binaries, ["dsh"]);
         assert_eq!(dsh.install, ["npm install -g @deepseek-ai/dsh"]);
         assert_eq!(dsh.auth_env, ["DEEPSEEK_API_KEY"]);
-        let gemini = harness("gemini-cli").unwrap();
+        let gemini = find("gemini-cli").unwrap();
         assert_eq!(gemini.binaries, ["gemini"]);
         assert_eq!(gemini.install, ["npm install -g @google/gemini-cli"]);
         assert_eq!(gemini.login.as_deref(), Some("gemini"));
         assert_eq!(gemini.auth_env, ["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
-        let agy = harness("antigravity").unwrap();
+        assert_eq!(
+            gemini.gateway.as_ref().map(|g| g.base_url_env.as_str()),
+            Some("GOOGLE_GEMINI_BASE_URL")
+        );
+        let agy = find("antigravity").unwrap();
         assert_eq!(agy.binaries, ["agy", "antigravity"]);
         assert_eq!(agy.login.as_deref(), Some("agy"));
         assert_eq!(agy.auth_env, ["GEMINI_API_KEY"]);
+        assert_eq!(
+            agy.gateway.as_ref().map(|g| g.base_url_env.as_str()),
+            Some("AGY_LLM_GATEWAY_URL")
+        );
         let known = entries.iter().filter(|e| !e.sources.is_empty()).count();
         assert!(known >= 40, "only {known} harnesses described upstream");
     }

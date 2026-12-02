@@ -49,12 +49,15 @@ pub struct Tokens {
 impl Tokens {
     /// Every input token, cached or not.
     pub fn input_total(&self) -> u64 {
-        self.input + self.cache_read + self.cache_write + self.cache_write_1h
+        self.input
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write)
+            .saturating_add(self.cache_write_1h)
     }
 
     /// Every token.
     pub fn total(&self) -> u64 {
-        self.input_total() + self.output
+        self.input_total().saturating_add(self.output)
     }
 }
 
@@ -112,6 +115,137 @@ pub fn from_usage(api: Api, usage: &Value) -> Option<Tokens> {
         cache_write: created - one_hour,
         cache_write_1h: one_hour,
     })
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct GeminiStreamUsage {
+    prompt: Option<u64>,
+    tool_prompt: Option<u64>,
+    cached: Option<u64>,
+    candidates: Option<u64>,
+    thoughts: Option<u64>,
+    total: Option<u64>,
+}
+
+impl GeminiStreamUsage {
+    fn update(&mut self, usage: &Value) -> Option<Tokens> {
+        if !usage.is_object() {
+            return None;
+        }
+        let either =
+            |camel: &str, snake: &str| number(usage, &[camel]).or_else(|| number(usage, &[snake]));
+        let prompt = either("promptTokenCount", "prompt_token_count");
+        let candidates = either("candidatesTokenCount", "candidates_token_count");
+        let thoughts = either("thoughtsTokenCount", "thoughts_token_count");
+        let cached = either("cachedContentTokenCount", "cached_content_token_count");
+        let tool_prompt = either("toolUsePromptTokenCount", "tool_use_prompt_token_count");
+        let total = either("totalTokenCount", "total_token_count");
+        if prompt.is_none()
+            && candidates.is_none()
+            && thoughts.is_none()
+            && cached.is_none()
+            && tool_prompt.is_none()
+            && total.is_none()
+        {
+            return None;
+        }
+        if let Some(v) = prompt {
+            self.prompt = Some(v);
+        }
+        if let Some(v) = candidates {
+            self.candidates = Some(v);
+        }
+        if let Some(v) = thoughts {
+            self.thoughts = Some(v);
+        }
+        if let Some(v) = cached {
+            self.cached = Some(v);
+        }
+        if let Some(v) = tool_prompt {
+            self.tool_prompt = Some(v);
+        }
+        if let Some(v) = total {
+            self.total = Some(v);
+        }
+        self.to_tokens()
+    }
+
+    fn to_tokens(self) -> Option<Tokens> {
+        if self.prompt.is_none()
+            && self.candidates.is_none()
+            && self.thoughts.is_none()
+            && self.cached.is_none()
+            && self.tool_prompt.is_none()
+            && self.total.is_none()
+        {
+            return None;
+        }
+        let has_breakdown = self.prompt.is_some()
+            || self.candidates.is_some()
+            || self.thoughts.is_some()
+            || self.cached.is_some()
+            || self.tool_prompt.is_some();
+        if !has_breakdown {
+            return Some(Tokens {
+                input: self.total.unwrap_or(0),
+                ..Tokens::default()
+            });
+        }
+        let raw_input = self
+            .prompt
+            .unwrap_or(0)
+            .saturating_add(self.tool_prompt.unwrap_or(0));
+        let cache_read = self.cached.unwrap_or(0).min(raw_input);
+        Some(Tokens {
+            input: raw_input.saturating_sub(cache_read),
+            output: self
+                .candidates
+                .unwrap_or(0)
+                .saturating_add(self.thoughts.unwrap_or(0)),
+            cache_read,
+            ..Tokens::default()
+        })
+    }
+}
+
+/// Tokens from a Gemini / Business AI Code `usageMetadata` object; `None` when
+/// none of the Gemini token fields is present (never coercing unknown to `0`).
+pub fn from_gemini_usage(usage: &Value) -> Option<Tokens> {
+    let mut state = GeminiStreamUsage::default();
+    state.update(usage)
+}
+
+/// Unwrap Business AI Code's `{"response": {...}}` envelope when present.
+fn gemini_payload(value: &Value) -> &Value {
+    match value.get("response") {
+        Some(inner)
+            if inner.is_object()
+                && value.get("usageMetadata").is_none_or(Value::is_null)
+                && value.get("usage_metadata").is_none_or(Value::is_null)
+                && value.get("candidates").is_none_or(Value::is_null) =>
+        {
+            inner
+        }
+        _ => value,
+    }
+}
+
+fn gemini_usage(value: &Value) -> Option<Tokens> {
+    let payload = gemini_payload(value);
+    payload
+        .get("usageMetadata")
+        .or_else(|| payload.get("usage_metadata"))
+        .and_then(from_gemini_usage)
+}
+
+fn gemini_model_version(value: &Value) -> Option<String> {
+    let payload = gemini_payload(value);
+    payload
+        .get("modelVersion")
+        .or_else(|| payload.get("model_version"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|m| m.strip_prefix("models/").unwrap_or(m).to_owned())
 }
 
 /// The largest body kept to read a non-streamed response's usage from.
@@ -182,6 +316,7 @@ pub struct Meter {
     overflow: bool,
     events: Events,
     tokens: Option<Tokens>,
+    gemini_stream: GeminiStreamUsage,
     model: Option<String>,
 }
 
@@ -194,6 +329,7 @@ impl Meter {
             overflow: false,
             events: Events::default(),
             tokens: None,
+            gemini_stream: GeminiStreamUsage::default(),
             model: None,
         }
     }
@@ -211,6 +347,14 @@ impl Meter {
         for data in self.events.feed(bytes) {
             self.event(&data);
         }
+    }
+
+    fn merge_gemini_value(&mut self, value: &Value) -> Option<Tokens> {
+        let payload = gemini_payload(value);
+        payload
+            .get("usageMetadata")
+            .or_else(|| payload.get("usage_metadata"))
+            .and_then(|u| self.gemini_stream.update(u))
     }
 
     /// One server-sent event's data.
@@ -257,10 +401,14 @@ impl Meter {
                     self.tokens = Some(tokens);
                 }
             }
-            // OpenAI chat completions: the chunk that carries usage.
+            // OpenAI chat completions and Google GenAI / Business AI Code SSE chunks.
             _ => {
                 self.note_model(&value);
-                if let Some(tokens) = value.get("usage").and_then(|u| from_usage(self.api, u)) {
+                if let Some(tokens) = value
+                    .get("usage")
+                    .and_then(|u| from_usage(self.api, u))
+                    .or_else(|| self.merge_gemini_value(&value))
+                {
                     self.tokens = Some(tokens);
                 }
             }
@@ -268,8 +416,13 @@ impl Meter {
     }
 
     fn note_model(&mut self, value: &Value) {
-        if let Some(model) = value.get("model").and_then(Value::as_str) {
-            self.model = Some(model.to_owned());
+        if let Some(model) = value
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| gemini_model_version(value))
+        {
+            self.model = Some(model);
         }
     }
 
@@ -287,13 +440,31 @@ impl Meter {
         let Ok(value) = serde_json::from_slice::<Value>(&self.body) else {
             return (None, None);
         };
+        if let Value::Array(items) = &value {
+            for item in items {
+                self.note_model(item);
+                if let Some(tokens) = item
+                    .get("usage")
+                    .and_then(|u| from_usage(self.api, u))
+                    .or_else(|| self.merge_gemini_value(item))
+                {
+                    self.tokens = Some(tokens);
+                }
+            }
+            return (self.tokens, self.model);
+        }
         // A responses object nests nothing; a chat completion and a
-        // message carry `usage` at the top.
-        let tokens = value.get("usage").and_then(|u| from_usage(self.api, u));
+        // message carry `usage` at the top; GenAI and Business AI Code
+        // carry `usageMetadata` (top-level or under `response`).
+        let tokens = value
+            .get("usage")
+            .and_then(|u| from_usage(self.api, u))
+            .or_else(|| gemini_usage(&value));
         let model = value
             .get("model")
             .and_then(Value::as_str)
-            .map(str::to_owned);
+            .map(str::to_owned)
+            .or_else(|| gemini_model_version(&value));
         (tokens, model)
     }
 }
@@ -305,8 +476,8 @@ pub(crate) struct Asked {
     pub bytes: u64,
     /// Lowercase hex of the BLAKE3 hash of the body's bytes.
     pub digest: String,
-    /// `messages` (Anthropic and OpenAI chat) or `input` items (OpenAI
-    /// responses) in the body.
+    /// `messages` (Anthropic and OpenAI chat), `input` items (OpenAI
+    /// responses), or `contents` items (GenAI and Business AI Code) in the body.
     pub messages: u32,
     /// The names in the body's `tools`.
     pub tools_offered: Vec<String>,
@@ -331,32 +502,54 @@ fn text(value: &Value) -> Option<String> {
     value.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
-/// The items of a request: its `messages`, else its `input` (a string is
-/// one item).
+/// The items of a request: its `messages`, its `input` (a string is one
+/// item), or its GenAI / Business AI Code `contents`.
 fn messages(request: &Value) -> u32 {
-    let count = match (&request["messages"], &request["input"]) {
-        (Value::Array(items), _) | (_, Value::Array(items)) => items.len(),
-        (_, Value::String(_)) => 1,
+    let contents = request
+        .get("contents")
+        .or_else(|| request.get("request").and_then(|r| r.get("contents")));
+    let count = match (&request["messages"], &request["input"], contents) {
+        (Value::Array(items), _, _)
+        | (_, Value::Array(items), _)
+        | (_, _, Some(Value::Array(items))) => items.len(),
+        (_, Value::String(_), _) => 1,
         _ => 0,
     };
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 /// The names of a request's `tools`, in order: Anthropic's `name`, OpenAI
-/// chat's `function.name`, the responses API's `name`; a tool with none
-/// (OpenAI's built-in `web_search_preview`) is named by its `type`.
+/// chat's `function.name`, the responses API's `name`, GenAI's
+/// `functionDeclarations[].name`; a tool with none (OpenAI's built-in
+/// `web_search_preview`) is named by its `type`.
 fn offered(request: &Value) -> Vec<String> {
-    let Some(tools) = request["tools"].as_array() else {
+    let tools = request.get("tools").and_then(Value::as_array).or_else(|| {
+        request
+            .get("request")
+            .and_then(|r| r.get("tools"))
+            .and_then(Value::as_array)
+    });
+    let Some(tools) = tools else {
         return Vec::new();
     };
-    tools
-        .iter()
-        .filter_map(|tool| {
-            text(&tool["name"])
-                .or_else(|| text(&tool["function"]["name"]))
-                .or_else(|| text(&tool["type"]))
-        })
-        .collect()
+    let mut names = Vec::new();
+    for tool in tools {
+        if let Some(decls) = tool
+            .get("functionDeclarations")
+            .or_else(|| tool.get("function_declarations"))
+            .and_then(Value::as_array)
+        {
+            names.extend(decls.iter().filter_map(|d| text(&d["name"])));
+            continue;
+        }
+        if let Some(name) = text(&tool["name"])
+            .or_else(|| text(&tool["function"]["name"]))
+            .or_else(|| text(&tool["type"]))
+        {
+            names.push(name);
+        }
+    }
+    names
 }
 
 /// What a response did, besides its tokens.
@@ -463,6 +656,15 @@ impl Collector {
     }
 
     fn chunk(&mut self, chunk: &Value) {
+        let payload = gemini_payload(chunk);
+        if let Some(candidates) = payload["candidates"].as_array() {
+            let (calls, stop) = gemini_candidates(candidates);
+            self.tool_uses.extend(calls);
+            if let Some(reason) = stop {
+                self.stop_reason = Some(reason);
+            }
+            return;
+        }
         let Some(choices) = chunk["choices"].as_array() else {
             return;
         };
@@ -528,8 +730,40 @@ fn called(item: &Value) -> Option<String> {
     }
 }
 
+fn gemini_candidates(candidates: &[Value]) -> (Vec<String>, Option<String>) {
+    let mut tools = Vec::new();
+    for candidate in candidates {
+        if let Some(parts) = candidate["content"]["parts"].as_array() {
+            for part in parts {
+                let fc = part
+                    .get("functionCall")
+                    .or_else(|| part.get("function_call"));
+                if let Some(fc) = fc {
+                    tools.extend(text(&fc["name"]));
+                }
+            }
+        }
+    }
+    let stop = candidates
+        .first()
+        .and_then(|c| text(&c["finishReason"]).or_else(|| text(&c["finish_reason"])));
+    (tools, stop)
+}
+
 /// The tools a whole response called, in order, and why it stopped.
 fn from_body(response: &Value) -> (Vec<String>, Option<String>) {
+    if let Value::Array(items) = response {
+        let mut tools = Vec::new();
+        let mut stop = None;
+        for item in items {
+            let (item_tools, item_stop) = from_body(item);
+            tools.extend(item_tools);
+            if item_stop.is_some() {
+                stop = item_stop;
+            }
+        }
+        return (tools, stop);
+    }
     let mut tools = Vec::new();
     // Anthropic's message.
     if let Some(blocks) = response["content"].as_array() {
@@ -550,9 +784,18 @@ fn from_body(response: &Value) -> (Vec<String>, Option<String>) {
     if let Some(items) = responses {
         tools.extend(items.iter().filter_map(called));
     }
+    // Google GenAI and Business AI Code (`candidates` top-level or under `response`).
+    let payload = gemini_payload(response);
+    let mut gemini_stop = None;
+    if let Some(candidates) = payload["candidates"].as_array() {
+        let (g_tools, g_stop) = gemini_candidates(candidates);
+        tools.extend(g_tools);
+        gemini_stop = g_stop;
+    }
     let stop = text(&response["stop_reason"])
         .or_else(|| text(&response["choices"][0]["finish_reason"]))
-        .or_else(|| responses.and_then(|_| text(&response["status"])));
+        .or_else(|| responses.and_then(|_| text(&response["status"])))
+        .or(gemini_stop);
     (tools, stop)
 }
 
@@ -923,5 +1166,84 @@ mod tests {
             Asked::new(b"", None).digest,
             "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
         );
+    }
+
+    #[test]
+    fn gemini_and_business_ai_code_usage_metadata_meter_across_envelopes_and_streams() {
+        // Plain GenAI response with prompt, candidates, thoughts, cached, and toolUsePrompt tokens.
+        let genai = r#"{"modelVersion":"models/gemini-2.5-pro","candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file"}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":30,"thoughtsTokenCount":15,"cachedContentTokenCount":20,"toolUsePromptTokenCount":5,"totalTokenCount":170}}"#;
+        let (tokens, model) = feed(Api::Genai, false, &[genai]);
+        assert_eq!(
+            tokens,
+            Some(Tokens {
+                input: 105,
+                output: 45,
+                cache_read: 20,
+                cache_write: 0,
+                cache_write_1h: 0,
+            })
+        );
+        assert_eq!(model.as_deref(), Some("gemini-2.5-pro"));
+        let seen = observe(false, &[genai.as_bytes()]);
+        assert_eq!(seen.tool_uses, ["read_file"]);
+        assert_eq!(seen.stop_reason.as_deref(), Some("STOP"));
+
+        // Business AI Code wrapped `{"response": {...}}` envelope + proto3 zero omission.
+        let baic = r#"{"response":{"modelVersion":"gemini-2.5-flash","candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":42}}}"#;
+        let (tokens, model) = feed(Api::BusinessAiCode, false, &[baic]);
+        assert_eq!(
+            tokens,
+            Some(Tokens {
+                input: 42,
+                output: 0,
+                ..Tokens::default()
+            })
+        );
+        assert_eq!(model.as_deref(), Some("gemini-2.5-flash"));
+        let seen_baic = observe(false, &[baic.as_bytes()]);
+        assert_eq!(seen_baic.stop_reason.as_deref(), Some("MAX_TOKENS"));
+
+        // SSE stream and non-SSE JSON array stream.
+        let sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"grep\"}}]}}],\"usageMetadata\":{\"promptTokenCount\":50}}\n\n\
+                   data: {\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"done\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":50,\"candidatesTokenCount\":12,\"thoughtsTokenCount\":8,\"cachedContentTokenCount\":10}}\n\n";
+        let (tokens, model) = feed(Api::Genai, true, &[sse]);
+        assert_eq!(
+            tokens,
+            Some(Tokens {
+                input: 40,
+                output: 20,
+                cache_read: 10,
+                ..Tokens::default()
+            })
+        );
+        assert_eq!(model.as_deref(), Some("gemini-2.5-pro"));
+        let seen_sse = observe(true, &[sse.as_bytes()]);
+        assert_eq!(seen_sse.tool_uses, ["grep"]);
+        assert_eq!(seen_sse.stop_reason.as_deref(), Some("STOP"));
+
+        let array_stream = r#"[{"candidates":[{"content":{"parts":[{"functionCall":{"name":"ls"}}]}}],"usageMetadata":{"promptTokenCount":10}},{"response":{"modelVersion":"gemini-2.5-flash","candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4}}}]"#;
+        let (tokens, model) = feed(Api::Genai, false, &[array_stream]);
+        assert_eq!(tokens.map(|t| (t.input, t.output)), Some((10, 4)));
+        assert_eq!(model.as_deref(), Some("gemini-2.5-flash"));
+        let seen_arr = observe(false, &[array_stream.as_bytes()]);
+        assert_eq!(seen_arr.tool_uses, ["ls"]);
+        assert_eq!(seen_arr.stop_reason.as_deref(), Some("STOP"));
+
+        // Absent or empty `usageMetadata` stays `None` (never coerced to 0).
+        assert_eq!(feed(Api::Genai, false, &[r#"{"candidates":[]}"#]).0, None);
+        assert_eq!(
+            feed(Api::Genai, false, &[r#"{"usageMetadata":{}}"#]).0,
+            None
+        );
+
+        // Request `contents` and `functionDeclarations` counting.
+        let req = serde_json::json!({
+            "contents": [{"role": "user", "parts": [{"text": "a"}]}, {"role": "model", "parts": [{"text": "b"}]}],
+            "tools": [{"functionDeclarations": [{"name": "read_file"}, {"name": "write_file"}]}]
+        });
+        let raw = req.to_string();
+        let asked = Asked::new(raw.as_bytes(), Some(&req));
+        assert_eq!(asked.messages, 2);
+        assert_eq!(asked.tools_offered, ["read_file", "write_file"]);
     }
 }

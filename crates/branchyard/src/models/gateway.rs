@@ -142,11 +142,14 @@ impl SignedTokens {
 }
 
 /// Who a signed token speaks for: the turn's issuer, tenant, branch (as
-/// usage names it), turn and deadline.
+/// usage names it), optional delegation DAG root, acting subject, turn and
+/// deadline.
 pub(crate) struct Signing<'a> {
     pub issuer: &'a str,
     pub tenant: &'a str,
     pub by_branch: &'a str,
+    pub by_dag: Option<&'a str>,
+    pub subject: &'a str,
     pub turn: u32,
     pub deadline_ms: Option<u64>,
 }
@@ -176,6 +179,19 @@ pub(crate) fn signed_claims(
         }
         exp = exp.min(deadline);
     }
+    let actor_sub = {
+        let trimmed = turn.subject.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    };
+    let act = actor_sub
+        .as_ref()
+        .map(|sub| keys::ActorClaim { sub: sub.clone() });
+    let by_dag = turn
+        .by_dag
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(fit_tag_name)
+        .filter(|s| tag_value_ok(s));
     Ok(keys::Claims {
         iss: turn.issuer.to_owned(),
         aud: audience.to_owned(),
@@ -185,6 +201,9 @@ pub(crate) fn signed_claims(
         jti: keys::random_id().map_err(|e| e.to_string())?,
         by_tenant: turn.tenant.to_owned(),
         by_branch: turn.by_branch.to_owned(),
+        by_dag,
+        by_actor: actor_sub,
+        act,
         by_turn: turn.turn.to_string(),
         by_grants: Vec::new(),
         by_purpose: Some(super::AIPLEX_PURPOSE.to_owned()),
@@ -205,6 +224,8 @@ impl TurnState {
                 issuer: &self.issuer,
                 tenant: &self.tenant,
                 by_branch: &self.by_branch,
+                by_dag: self.by_dag.as_deref(),
+                subject: &self.subject,
                 turn: self.turn,
                 deadline_ms: self.deadline_ms,
             };
@@ -399,6 +420,15 @@ fn route(target: &str) -> Option<(Api, String, Option<String>)> {
     if let Some(rest) = target.strip_prefix("/openai") {
         return Some((Api::Openai, rest_of(rest)?, None));
     }
+    if let Some(rest) = target.strip_prefix("/genai") {
+        return Some((Api::Genai, rest_of(rest)?, None));
+    }
+    if let Some(rest) = target
+        .strip_prefix("/google-businessaicode")
+        .or_else(|| target.strip_prefix("/businessaicode"))
+    {
+        return Some((Api::BusinessAiCode, rest_of(rest)?, None));
+    }
     let rest = target.strip_prefix("/backends/")?;
     let (name, path) = match rest.find(['/', '?']) {
         Some(i) => (&rest[..i], &rest[i..]),
@@ -407,17 +437,102 @@ fn route(target: &str) -> Option<(Api, String, Option<String>)> {
     (!name.is_empty()).then(|| (Api::Generic, path.to_owned(), Some(name.to_owned())))
 }
 
-/// The token the harness presented: `x-api-key`, or a bearer token.
+/// Extract OTLP signal name (`"traces"`, `"metrics"`, or `"logs"`) when
+/// `target` addresses the loopback `/otlp/v1/*` receiver.
+fn otlp_signal(target: &str) -> Option<&'static str> {
+    let path = target.split_once('?').map_or(target, |(p, _)| p);
+    match path {
+        "/otlp/v1/traces" => Some("traces"),
+        "/otlp/v1/metrics" => Some("metrics"),
+        "/otlp/v1/logs" => Some("logs"),
+        _ => None,
+    }
+}
+
+fn percent_decode_query(raw: &str, decode_plus: bool) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        } else if decode_plus && bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Extract an optional `?key=<token>` query parameter (matching parameter name
+/// `"key"` ASCII case-insensitively after percent-decoding) and return the
+/// path with all `"key"` segments stripped while preserving remaining raw
+/// query segments byte-for-byte.
+fn strip_and_extract_query_key(raw: &str) -> Result<(String, Option<String>), String> {
+    let Some((base, query)) = raw.split_once('?') else {
+        return Ok((raw.to_owned(), None));
+    };
+    if query.is_empty() {
+        return Ok((raw.to_owned(), None));
+    }
+    let mut found: Option<String> = None;
+    let mut kept: Vec<&str> = Vec::new();
+    for seg in query.split('&') {
+        let (raw_name, raw_val) = match seg.split_once('=') {
+            Some((k, v)) => (k, Some(v)),
+            None => (seg, None),
+        };
+        let decoded_name = percent_decode_query(raw_name, true);
+        if decoded_name.trim().eq_ignore_ascii_case("key") {
+            let val = percent_decode_query(raw_val.unwrap_or(""), false);
+            let trimmed = val.trim();
+            if trimmed.is_empty() {
+                return Err("the key query parameter is empty".into());
+            }
+            if let Some(prev) = &found {
+                if !same(prev, trimmed) {
+                    return Err("conflicting key query parameters were sent".into());
+                }
+            } else {
+                found = Some(trimmed.to_owned());
+            }
+        } else {
+            kept.push(seg);
+        }
+    }
+    let stripped = if kept.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base}?{}", kept.join("&"))
+    };
+    Ok((stripped, found))
+}
+
+/// The token the harness presented: `x-api-key`, a bearer token, or
+/// `x-goog-api-key`.
 pub(crate) fn presented(request: &Request) -> Option<&str> {
-    request.header("x-api-key").or_else(|| {
-        request
-            .header("authorization")
-            .and_then(|v| {
-                v.strip_prefix("Bearer ")
-                    .or_else(|| v.strip_prefix("bearer "))
-            })
-            .map(str::trim)
-    })
+    request
+        .header("x-api-key")
+        .or_else(|| {
+            request
+                .header("authorization")
+                .and_then(|v| {
+                    v.strip_prefix("Bearer ")
+                        .or_else(|| v.strip_prefix("bearer "))
+                })
+                .map(str::trim)
+        })
+        .or_else(|| request.header("x-goog-api-key"))
 }
 
 pub(crate) fn same(a: &str, b: &str) -> bool {
@@ -464,6 +579,17 @@ fn error_body(api: Api, status: u16, message: &str) -> String {
     };
     match api {
         Api::Anthropic => json!({"type": "error", "error": {"type": kind, "message": message}}),
+        Api::Genai | Api::BusinessAiCode => {
+            let g_status = match status {
+                400 => "INVALID_ARGUMENT",
+                401 => "UNAUTHENTICATED",
+                403 => "PERMISSION_DENIED",
+                404 => "NOT_FOUND",
+                429 => "RESOURCE_EXHAUSTED",
+                _ => "INTERNAL",
+            };
+            json!({"error": {"code": status, "message": message, "status": g_status}})
+        }
         Api::Openai | Api::Generic => {
             json!({"error": {"message": message, "type": kind, "code": kind}})
         }
@@ -477,6 +603,7 @@ fn reason_phrase(status: u16) -> &'static str {
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        405 => "Method Not Allowed",
         429 => "Too Many Requests",
         500 => "Internal Server Error",
         502 => "Bad Gateway",
@@ -525,41 +652,163 @@ fn dropped(name: &str) -> bool {
             | "expect"
             | "authorization"
             | "x-api-key"
+            | "x-goog-api-key"
             | "api-key"
             | "accept-encoding"
     ) || name.starts_with("proxy-")
         || name.starts_with("x-branchyard-")
 }
 
-/// The routes the gateway serves while a control plane is configured, by
-/// the API the harness speaks: the integration contract's transport table,
-/// by method and exact path, for both kinds of backend.
-///
-/// An access point serves more under its URL (its other wires, whose paths
-/// name the model; embeddings and media; its tools at `/mcp`; its
-/// registries), and the harness's path would take the backend's credential
-/// to any of it. And a plain backend beside a control plane is sent only
-/// what a route names for it: on another path the gateway reads no model,
-/// so no route could name it (`docs/model-gateway.md`, "What is sent").
-pub(crate) const LISTED_ROUTES: &[(Api, &str, &str)] = &[
-    (Api::Anthropic, "POST", "/v1/messages"),
-    (Api::Anthropic, "POST", "/v1/messages/count_tokens"),
-    (Api::Anthropic, "GET", "/v1/models"),
-    (Api::Openai, "POST", "/v1/chat/completions"),
-    (Api::Openai, "POST", "/v1/responses"),
-    (Api::Openai, "GET", "/v1/models"),
+const FALLBACK_ANTHROPIC_ROUTES: &[&str] = &[
+    "POST /v1/messages",
+    "POST /v1/messages/count_tokens",
+    "GET /v1/models",
+];
+const FALLBACK_OPENAI_ROUTES: &[&str] = &[
+    "POST /v1/chat/completions",
+    "POST /v1/responses",
+    "GET /v1/models",
+];
+const FALLBACK_GENAI_ROUTES: &[&str] = &[
+    "GET /v1beta/models",
+    "POST /v1beta/models/*:*",
+    "POST /v1beta1/projects/*/locations/*/publishers/*/models/*:*",
+    "POST /v1/projects/*/locations/*/publishers/*/models/*:*",
+    "POST /v*/projects/*/locations/*:*",
+    "GET /v*/projects/*/locations/*:*",
+    "GET /v*:fetchLicenses",
+    "POST /v*:*",
 ];
 
-/// Whether `method path` is one of [`LISTED_ROUTES`] for `api`: the method
-/// and the path before any query, byte for byte. A query is the API's own
-/// and passes; a path is not normalized, so `/v1/messages/` and
-/// `/v1/messages/../mcp` are not routes, and neither is anything on the
-/// pass-through path.
+/// Declarative control-plane routes for `api`, sourced from
+/// `catalog/harnesses.toml` (`provider.control_plane_routes`).
+fn catalog_routes(api: Api) -> Vec<&'static str> {
+    if let Some(provider) = branchyard_harness::catalog::provider(api.as_str()) {
+        if !provider.control_plane_routes.is_empty() {
+            return provider
+                .control_plane_routes
+                .iter()
+                .map(String::as_str)
+                .collect();
+        }
+    }
+    match api {
+        Api::Anthropic => FALLBACK_ANTHROPIC_ROUTES.to_vec(),
+        Api::Openai => FALLBACK_OPENAI_ROUTES.to_vec(),
+        Api::Genai | Api::BusinessAiCode => FALLBACK_GENAI_ROUTES.to_vec(),
+        Api::Generic => Vec::new(),
+    }
+}
+
+/// Match one segment pattern (such as `"*"` or `"v*"`) against a non-empty,
+/// unnormalized URL path segment.
+fn segment_glob_matches(pat: &str, seg: &str) -> bool {
+    if seg.is_empty() {
+        return false;
+    }
+    if pat == "*" {
+        return true;
+    }
+    if pat == "v*" {
+        let mut bytes = seg.bytes();
+        return bytes.next() == Some(b'v')
+            && bytes.next().is_some_and(|b| (b'1'..=b'9').contains(&b))
+            && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    }
+    if !pat.contains('*') {
+        return pat == seg;
+    }
+    branchyard_provision::connectors::glob_match(pat, seg)
+}
+
+/// Match `"METHOD /path/pattern"` strictly against `(method, raw_path)`
+/// without path normalization (trailing slashes, empty segments, `.`/`..`,
+/// percent-escapes, `#`, `;`, and backslashes are rejected).
+pub(crate) fn route_pattern_matches(pattern: &str, method: &str, raw_path: &str) -> bool {
+    let Some((pat_method, pat_path)) = pattern.split_once(' ') else {
+        return false;
+    };
+    if pat_method != "*" && pat_method != method {
+        return false;
+    }
+    let path = raw_path.split_once('?').map_or(raw_path, |(p, _)| p);
+    if !path.starts_with('/')
+        || path.len() < 2
+        || path.ends_with('/')
+        || !path
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'%' | b'#' | b';' | b'\\'))
+    {
+        return false;
+    }
+    let segs: Vec<&str> = path[1..].split('/').collect();
+    if segs.iter().any(|s| s.is_empty() || *s == "." || *s == "..") {
+        return false;
+    }
+    if !pat_path.starts_with('/') || pat_path.len() < 2 {
+        return false;
+    }
+    let pat_segs: Vec<&str> = pat_path[1..].split('/').collect();
+    if pat_segs.len() != segs.len() {
+        return false;
+    }
+    for (pat_seg, seg) in pat_segs.into_iter().zip(segs) {
+        if let Some((left_pat, right_pat)) = pat_seg.split_once(':') {
+            let Some((left, right)) = seg.split_once(':') else {
+                return false;
+            };
+            if !segment_glob_matches(left_pat, left) || !segment_glob_matches(right_pat, right) {
+                return false;
+            }
+        } else if !segment_glob_matches(pat_seg, seg) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `method path` is one of the catalog's default control-plane routes
+/// for `api`.
 fn listed_route(api: Api, method: &str, path: &str) -> bool {
-    let path = path.split_once('?').map_or(path, |(path, _)| path);
-    LISTED_ROUTES
-        .iter()
-        .any(|(a, m, p)| *a == api && *m == method && *p == path)
+    catalog_routes(api)
+        .into_iter()
+        .any(|pat| route_pattern_matches(pat, method, path))
+}
+
+/// Whether `gateway` serves `(api, method, path)` when a control plane is
+/// configured: either a catalog route for `api`, or an explicit
+/// `allowed_routes` pattern on a backend compatible with `api`.
+fn gateway_allows_route(gateway: &Gateway, api: Api, method: &str, path: &str) -> bool {
+    listed_route(api, method, path)
+        || gateway.backends.iter().any(|b| {
+            !b.allowed_routes.is_empty()
+                && (api.accepts_from(b.api, b.control_plane.is_some()) || api.translates_to(b.api))
+                && b.allowed_routes
+                    .iter()
+                    .any(|pat| route_pattern_matches(pat, method, path))
+        })
+}
+
+/// Whether `backend` accepts `(api, method, path)` under its per-backend
+/// `allowed_routes` (or the catalog's default routes when `allowed_routes`
+/// is empty beside a control plane).
+fn backend_allows_route(
+    gateway: &Gateway,
+    backend: &Backend,
+    api: Api,
+    method: &str,
+    path: &str,
+) -> bool {
+    if !backend.allowed_routes.is_empty() {
+        return backend
+            .allowed_routes
+            .iter()
+            .any(|pat| route_pattern_matches(pat, method, path));
+    }
+    if gateway.has_control_plane() {
+        return listed_route(api, method, path);
+    }
+    true
 }
 
 /// Why `method path` is not served for `api` while a control plane is
@@ -568,15 +817,133 @@ fn listed_route(api: Api, method: &str, path: &str) -> bool {
 /// printable.
 fn not_a_listed_route(api: Api, method: &str, path: &str) -> String {
     let asked = shown_request(method, path);
-    let routes: Vec<String> = LISTED_ROUTES
-        .iter()
-        .filter(|(a, _, _)| *a == api)
-        .map(|(_, m, p)| format!("{m} {p}"))
-        .collect();
+    let routes = catalog_routes(api);
     format!(
         "{asked} is not a route the gateway serves while a control plane is configured ({})",
         routes.join(", ")
     )
+}
+
+/// Extract `(optional_model, verb)` from a GenAI / Business AI Code `:verb`
+/// path (`.../models/<model>:<verb>` or `...:<verb>`).
+fn genai_path_model_and_verb(raw_path: &str) -> Option<(Option<&str>, &str)> {
+    let path = raw_path.split_once('?').map_or(raw_path, |(p, _)| p);
+    let segs: Vec<&str> = path.strip_prefix('/')?.split('/').collect();
+    let last = *segs.last()?;
+    let (left, verb) = last.split_once(':')?;
+    if left.is_empty() || verb.is_empty() {
+        return None;
+    }
+    if segs.len() >= 2 && segs[segs.len() - 2] == "models" {
+        Some((Some(left), verb))
+    } else {
+        Some((None, verb))
+    }
+}
+
+fn strip_models_prefix(model: &str) -> &str {
+    model.strip_prefix("models/").unwrap_or(model)
+}
+
+fn clean_genai_model(raw: &str) -> &str {
+    strip_models_prefix(raw.trim()).trim()
+}
+
+/// Extract the requested model from `json` or `path` for `api`.
+fn extract_request_model(api: Api, path: &str, json: Option<&Value>) -> String {
+    if !matches!(api, Api::Genai | Api::BusinessAiCode) {
+        return json
+            .and_then(|j| j.get("model"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_default();
+    }
+    if let Some((Some(path_model), _)) = genai_path_model_and_verb(path) {
+        let cleaned = clean_genai_model(path_model);
+        if !cleaned.is_empty() {
+            return cleaned.to_owned();
+        }
+    }
+    if let Some(j) = json {
+        let candidates = [
+            j.get("model").and_then(Value::as_str),
+            j.get("request")
+                .and_then(|r| r.get("model"))
+                .and_then(Value::as_str),
+            j.get("aicode")
+                .and_then(|a| a.get("experience"))
+                .and_then(Value::as_str),
+            j.get("metadata")
+                .and_then(|m| m.get("aicode"))
+                .and_then(|a| a.get("experience"))
+                .and_then(Value::as_str),
+            j.get("experience").and_then(Value::as_str),
+            j.get("requests")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|item| item.get("model"))
+                .and_then(Value::as_str),
+        ];
+        for cand in candidates.into_iter().flatten() {
+            let cleaned = clean_genai_model(cand);
+            if !cleaned.is_empty() {
+                return cleaned.to_owned();
+            }
+        }
+    }
+    String::new()
+}
+
+fn is_genai_generation_verb(verb: &str) -> bool {
+    matches!(
+        verb,
+        "generateContent"
+            | "streamGenerateContent"
+            | "batchGenerateContent"
+            | "countTokens"
+            | "embedContent"
+            | "batchEmbedContents"
+            | "predict"
+            | "streamRawPredict"
+            | "completeCode"
+            | "generateCode"
+            | "generateChat"
+    )
+}
+
+/// Whether `(api, method, path)` is a model-list discovery route (`GET /v1/models`
+/// or `GET /v1beta/models`).
+fn is_model_listing(api: Api, method: &str, path: &str) -> bool {
+    if method != "GET" {
+        return false;
+    }
+    let clean = path.split_once('?').map_or(path, |(p, _)| p);
+    match api {
+        Api::Anthropic | Api::Openai | Api::Generic => clean == "/v1/models",
+        Api::Genai | Api::BusinessAiCode => clean == "/v1beta/models",
+    }
+}
+
+/// Whether `(api, method, path)` is an explicitly allowlisted model-less
+/// control-plane or telemetry RPC on `Genai` / `BusinessAiCode`
+/// (`:fetchLicenses`, `:recordTelemetry`, `:loadCodeAssist`, `:onboardUser`, or
+/// listed `GET` routes).
+fn is_model_less_control_rpc(api: Api, method: &str, path: &str) -> bool {
+    if !matches!(api, Api::Genai | Api::BusinessAiCode) {
+        return false;
+    }
+    if method == "GET" {
+        return listed_route(api, method, path);
+    }
+    if method == "POST" {
+        if let Some((None, verb)) = genai_path_model_and_verb(path) {
+            return matches!(
+                verb,
+                "fetchLicenses" | "recordTelemetry" | "loadCodeAssist" | "onboardUser"
+            );
+        }
+    }
+    false
 }
 
 /// What follows a plain backend's name in the reason it was not sent a
@@ -587,12 +954,23 @@ const HOLDS_A_TOKEN: &str = ": its key holds the token of the control-plane back
 
 /// The routes whose body is JSON by their API's definition, with the model
 /// in it: what the gateway reads before it routes.
+#[cfg_attr(not(test), allow(dead_code))]
 const JSON_ROUTES: [&str; 4] = [
     "/v1/messages",
     "/v1/messages/count_tokens",
     "/v1/chat/completions",
     "/v1/responses",
 ];
+
+fn is_json_route(method: &str, route: &str) -> bool {
+    if method != "POST" {
+        return false;
+    }
+    if JSON_ROUTES.contains(&route) {
+        return true;
+    }
+    genai_path_model_and_verb(route).is_some_and(|(_, verb)| is_genai_generation_verb(verb))
+}
 
 /// How many top-level members of the JSON object `body` are named `model`:
 /// spelled exactly so, and in another letter case (`Model`, `MODEL`). A
@@ -628,6 +1006,284 @@ fn model_members(body: &[u8]) -> (usize, usize) {
     serde::Deserializer::deserialize_map(&mut body, Count).unwrap_or((0, 0))
 }
 
+/// Inspect raw JSON bytes on `Genai` / `BusinessAiCode` requests for duplicate
+/// or non-lowercase envelope keys (`model`, `experience`, `request`, `requests`,
+/// `aicode`, `metadata`, and their nested `model` / `experience` / `aicode`
+/// children) before `serde_json::Value` collapses duplicate map keys.
+fn genai_envelope_hazard(body: &[u8]) -> Option<&'static str> {
+    use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
+    #[derive(Clone, Copy)]
+    enum Scope {
+        Root,
+        ModelOnly,
+        ExperienceOnly,
+        Metadata,
+        RequestsSeq,
+    }
+
+    impl Scope {
+        fn watched(self) -> &'static [&'static str] {
+            match self {
+                Scope::Root => &[
+                    "model",
+                    "experience",
+                    "request",
+                    "requests",
+                    "aicode",
+                    "metadata",
+                ],
+                Scope::ModelOnly => &["model"],
+                Scope::ExperienceOnly => &["experience"],
+                Scope::Metadata => &["aicode"],
+                Scope::RequestsSeq => &[],
+            }
+        }
+    }
+
+    struct Check(Scope);
+
+    impl<'de> DeserializeSeed<'de> for Check {
+        type Value = Option<&'static str>;
+
+        fn deserialize<D: serde::Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            deserializer.deserialize_any(self)
+        }
+    }
+
+    impl<'de> Visitor<'de> for Check {
+        type Value = Option<&'static str>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("any JSON value")
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut found = None;
+            while let Some(res) = match self.0 {
+                Scope::RequestsSeq => seq.next_element_seed(Check(Scope::ModelOnly))?,
+                _ => seq.next_element::<IgnoredAny>()?.map(|_| None),
+            } {
+                if found.is_none() {
+                    found = res;
+                }
+            }
+            Ok(found)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut seen: Vec<&'static str> = Vec::new();
+            let mut found: Option<&'static str> = None;
+            while let Some(key) = map.next_key::<String>()? {
+                let mut matched_target: Option<&'static str> = None;
+                for &target in self.0.watched() {
+                    if key.eq_ignore_ascii_case(target) {
+                        if key != target && found.is_none() {
+                            found = Some(
+                                "has a model or experience envelope field in another letter case",
+                            );
+                        }
+                        if seen.contains(&target) && found.is_none() {
+                            found =
+                                Some("names a model or experience envelope field more than once");
+                        }
+                        seen.push(target);
+                        matched_target = Some(target);
+                        break;
+                    }
+                }
+                let child_scope = match (self.0, matched_target) {
+                    (Scope::Root, Some("request")) => Some(Scope::ModelOnly),
+                    (Scope::Root, Some("aicode")) => Some(Scope::ExperienceOnly),
+                    (Scope::Root, Some("metadata")) => Some(Scope::Metadata),
+                    (Scope::Root, Some("requests")) => Some(Scope::RequestsSeq),
+                    (Scope::Metadata, Some("aicode")) => Some(Scope::ExperienceOnly),
+                    _ => None,
+                };
+                if let Some(sub) = child_scope {
+                    let sub_res = map.next_value_seed(Check(sub))?;
+                    if found.is_none() {
+                        found = sub_res;
+                    }
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(found)
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_slice(body);
+    Check(Scope::Root).deserialize(&mut de).ok().flatten()
+}
+
+/// Validate `Genai` and `BusinessAiCode` request bodies and path models on both
+/// control-plane and plain backends so empty, bare `"models/"`, non-string,
+/// duplicate, wrong-cased, or conflicting model/experience fields never bypass
+/// `ModelAccess` or route confinement.
+fn unread_genai_body(
+    api: Api,
+    request: &Request,
+    path: &str,
+    json: Option<&Value>,
+) -> Option<String> {
+    if !matches!(api, Api::Genai | Api::BusinessAiCode) {
+        return None;
+    }
+    let route = path.split_once('?').map_or(path, |(route, _)| route);
+    let what = shown_request(&request.method, route);
+    let refused = |why: &str| Some(format!("the body of {what} {why}"));
+    let model_less = is_model_less_control_rpc(api, &request.method, route);
+
+    if request.method == "POST" && !model_less {
+        if let Some(coding) = encoded(&request.headers) {
+            return refused(&format!("is encoded ({coding})"));
+        }
+        if json.is_none() {
+            return refused("is not valid JSON");
+        }
+        if json.is_some_and(|j| !j.is_object()) {
+            return refused("is not a JSON object");
+        }
+    }
+
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some((Some(pm), _)) = genai_path_model_and_verb(route) {
+        let cleaned = clean_genai_model(pm);
+        if cleaned.is_empty() {
+            return refused("names an empty model in its path");
+        }
+        candidates.push(cleaned.to_owned());
+    }
+
+    if let Some(object) = json.and_then(Value::as_object) {
+        if let Some(hazard) = genai_envelope_hazard(&request.body) {
+            return refused(hazard);
+        }
+        let check_model_val = |val: &Value, label: &str| -> Result<String, String> {
+            let Some(s) = val.as_str() else {
+                return Err(format!("names a {label} that is not a string"));
+            };
+            let cleaned = clean_genai_model(s);
+            if cleaned.is_empty() {
+                return Err(format!("names an empty {label}"));
+            }
+            Ok(cleaned.to_owned())
+        };
+        if let Some(v) = object.get("model") {
+            match check_model_val(v, "model") {
+                Ok(c) => candidates.push(c),
+                Err(why) => return refused(&why),
+            }
+        }
+        if let Some(v) = object.get("experience") {
+            match check_model_val(v, "experience") {
+                Ok(c) => candidates.push(c),
+                Err(why) => return refused(&why),
+            }
+        }
+        if let Some(req_val) = object.get("request") {
+            if !req_val.is_null() {
+                let Some(req_obj) = req_val.as_object() else {
+                    return refused("has a non-object request field");
+                };
+                if let Some(v) = req_obj.get("model") {
+                    match check_model_val(v, "request.model") {
+                        Ok(c) => candidates.push(c),
+                        Err(why) => return refused(&why),
+                    }
+                }
+            }
+        }
+        if let Some(ac_val) = object.get("aicode") {
+            if !ac_val.is_null() {
+                let Some(ac_obj) = ac_val.as_object() else {
+                    return refused("has a non-object aicode field");
+                };
+                if let Some(v) = ac_obj.get("experience") {
+                    match check_model_val(v, "aicode.experience") {
+                        Ok(c) => candidates.push(c),
+                        Err(why) => return refused(&why),
+                    }
+                }
+            }
+        }
+        if let Some(meta_val) = object.get("metadata") {
+            if let Some(meta_obj) = meta_val.as_object() {
+                if let Some(ac_val) = meta_obj.get("aicode") {
+                    if !ac_val.is_null() {
+                        let Some(ac_obj) = ac_val.as_object() else {
+                            return refused("has a non-object metadata.aicode field");
+                        };
+                        if let Some(v) = ac_obj.get("experience") {
+                            match check_model_val(v, "metadata.aicode.experience") {
+                                Ok(c) => candidates.push(c),
+                                Err(why) => return refused(&why),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(reqs_val) = object.get("requests") {
+            if !reqs_val.is_null() {
+                let Some(arr) = reqs_val.as_array() else {
+                    return refused("has a non-array requests field");
+                };
+                let is_batch = genai_path_model_and_verb(route).is_some_and(|(_, verb)| {
+                    matches!(verb, "batchGenerateContent" | "batchEmbedContents")
+                });
+                if is_batch && arr.is_empty() {
+                    return refused("has an empty requests array");
+                }
+                for item in arr {
+                    let Some(item_obj) = item.as_object() else {
+                        return refused("has a non-object item in requests");
+                    };
+                    if let Some(v) = item_obj.get("model") {
+                        match check_model_val(v, "requests[].model") {
+                            Ok(c) => candidates.push(c),
+                            Err(why) => return refused(&why),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(first) = candidates.first() {
+        if candidates.iter().any(|c| c != first) {
+            return refused("names conflicting models or experiences across its path and body");
+        }
+    } else if request.method == "POST" && !model_less {
+        return refused("names no model or experience");
+    }
+
+    None
+}
+
 /// `method path` as a message may show them, the path before any query: the
 /// harness chose both, so only when short and printable.
 fn shown_request(method: &str, path: &str) -> String {
@@ -643,21 +1299,9 @@ fn shown_request(method: &str, path: &str) -> String {
 
 /// Why `request` is not routed by a gateway that has a control plane: the
 /// gateway did not read its model as a backend will.
-///
-/// A `POST` to one of [`JSON_ROUTES`] must have a body the gateway read:
-/// not encoded, JSON as the gateway's parser reads it (it refuses bytes
-/// that are not UTF-8, a lone surrogate, nesting past its limit), and an
-/// object. And every JSON object the gateway parsed, on any path, names its
-/// model one way: a `model` that is a string, once, with no member named
-/// `model` in another letter case. Otherwise the gateway would route by one
-/// reading and a backend take another. `None` for a request that passes;
-/// one without a `model` member names no model, and is the control plane's
-/// or nobody's ([`Gateway::plan`]). (`handle` asks this only of a listed
-/// route, [`listed_route`]: a request on any other path was refused before
-/// it.)
 fn unread_body(request: &Request, path: &str, json: Option<&Value>) -> Option<String> {
     let route = path.split_once('?').map_or(path, |(route, _)| route);
-    let json_route = request.method == "POST" && JSON_ROUTES.contains(&route);
+    let json_route = is_json_route(&request.method, route);
     let what = shown_request(&request.method, route);
     let refused = |why: &str| {
         Some(format!(
@@ -682,6 +1326,15 @@ fn unread_body(request: &Request, path: &str, json: Option<&Value>) -> Option<St
     let object = json.and_then(Value::as_object)?;
     if object.get("model").is_some_and(|model| !model.is_string()) {
         return refused("names a model that is not a string");
+    }
+    if let (Some((Some(path_model), _)), Some(body_model)) = (
+        genai_path_model_and_verb(route),
+        object.get("model").and_then(Value::as_str),
+    ) {
+        let body_clean = strip_models_prefix(body_model);
+        if !body_clean.is_empty() && body_clean != path_model {
+            return refused("names a different model in its body than in its path");
+        }
     }
     match model_members(&request.body) {
         (0 | 1, 0) => None,
@@ -786,15 +1439,25 @@ impl Attribution {
         }
         Ok(Attribution {
             client_request_id: id,
-            tags: tags_with_dag(
-                &state.by_branch,
-                state.turn,
-                &state.harness,
-                state.by_dag.as_deref(),
-            ),
+            tags: turn_tags(state),
             traceparent: state.trace_parent.clone().filter(|t| traceparent_ok(t)),
         })
     }
+}
+
+/// Build `X-AIPlex-Tags` for `state`, merging `by_branch`, `by_turn`,
+/// `by_harness`, optional `by_dag`, optional Straitjacket `sj_run`, and
+/// configured `[models] tags` (with built-in `by_*` and `sj_run` keys winning).
+fn turn_tags(state: &TurnState) -> Option<String> {
+    let sj_run = crate::context_sidecar::active_run_id();
+    tags_full(
+        &state.by_branch,
+        state.turn,
+        &state.harness,
+        state.by_dag.as_deref(),
+        sj_run.as_deref(),
+        &state.gateway.tags,
+    )
 }
 
 /// Whether `id` is a request id both sides keep: 1 to 128 of
@@ -848,20 +1511,26 @@ fn fit_tag_name(value: &str) -> String {
     format!("{prefix}-{suffix}")
 }
 
-/// `by_branch=<branch>,by_turn=<turn>,by_harness=<harness>` (plus optional
-/// `by_dag=<root>`): branch/dag names longer than 64 bytes are safely
-/// shortened with a deterministic hash suffix; invalid or whitespace-only
-/// values are omitted with their key, and keys are dropped from the end until
-/// the whole is at most 512 bytes. `None` when no tag is left.
-pub(crate) fn tags_with_dag(
+/// Full `X-AIPlex-Tags` formatter including `by_dag`, `sj_run`, and custom
+/// `[models] tags`.
+pub(crate) fn tags_full(
     branch: &str,
     turn: u32,
     harness: &str,
     dag: Option<&str>,
+    sj_run: Option<&str>,
+    extra: &std::collections::BTreeMap<String, String>,
 ) -> Option<String> {
     let branch = fit_tag_name(branch);
     let turn = turn.to_string();
-    let dag = dag.map(fit_tag_name);
+    let dag = dag
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(fit_tag_name);
+    let sj = sj_run
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(fit_tag_name);
     let mut pairs: Vec<(&str, &str)> = vec![
         ("by_branch", branch.as_str()),
         ("by_turn", turn.as_str()),
@@ -870,7 +1539,37 @@ pub(crate) fn tags_with_dag(
     if let Some(dag) = dag.as_deref() {
         pairs.push(("by_dag", dag));
     }
+    if let Some(sj) = sj.as_deref() {
+        pairs.push(("sj_run", sj));
+    }
+    for (k, v) in extra {
+        if !k.starts_with("by_") && k != "sj_run" {
+            pairs.push((k.as_str(), v.as_str()));
+        }
+    }
     fit_tags(&pairs)
+}
+
+/// `by_branch=<branch>,by_turn=<turn>,by_harness=<harness>` (plus optional
+/// `by_dag=<root>`): branch/dag names longer than 64 bytes are safely
+/// shortened with a deterministic hash suffix; invalid or whitespace-only
+/// values are omitted with their key, and keys are dropped from the end until
+/// the whole is at most 512 bytes. `None` when no tag is left.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn tags_with_dag(
+    branch: &str,
+    turn: u32,
+    harness: &str,
+    dag: Option<&str>,
+) -> Option<String> {
+    tags_full(
+        branch,
+        turn,
+        harness,
+        dag,
+        None,
+        &std::collections::BTreeMap::new(),
+    )
 }
 
 #[cfg(test)]
@@ -919,7 +1618,8 @@ pub(crate) fn traceparent_ok(value: &str) -> bool {
 /// `Accept-Encoding: identity` and the backend's key. A control-plane
 /// backend is sent only the harness's headers that
 /// [`CONTROL_PLANE_REQUEST_HEADERS`] names, takes its key as a bearer token
-/// whatever its API, and is sent `attribution`.
+/// whatever its API (except `auth = "token-proxy"`, where the loopback
+/// token-proxy injects the upstream bearer itself), and is sent `attribution`.
 fn upstream_headers(
     request: &Request,
     backend: &Backend,
@@ -939,12 +1639,17 @@ fn upstream_headers(
     // Plain bytes, so usage can be read from them.
     headers.push(("Accept-Encoding".into(), "identity".into()));
     let bearer = ("Authorization".to_owned(), format!("Bearer {key}"));
-    match (backend.api, backend.header.as_deref()) {
-        _ if governed => headers.push(bearer),
-        (Api::Anthropic, _) => headers.push(("x-api-key".into(), key.to_owned())),
-        (_, None) => headers.push(bearer),
-        (_, Some(header)) if header.eq_ignore_ascii_case("authorization") => headers.push(bearer),
-        (_, Some(header)) => headers.push((header.to_owned(), key.to_owned())),
+    if backend.auth != Some(super::BackendAuth::TokenProxy) {
+        match (backend.api, backend.header.as_deref()) {
+            _ if governed => headers.push(bearer),
+            (Api::Anthropic, _) => headers.push(("x-api-key".into(), key.to_owned())),
+            (Api::Genai, _) => headers.push(("x-goog-api-key".into(), key.to_owned())),
+            (_, None) => headers.push(bearer),
+            (_, Some(header)) if header.eq_ignore_ascii_case("authorization") => {
+                headers.push(bearer)
+            }
+            (_, Some(header)) => headers.push((header.to_owned(), key.to_owned())),
+        }
     }
     if governed {
         headers.push((
@@ -963,7 +1668,7 @@ fn upstream_headers(
 
 /// The last backend that failed a call: its answer, the body kept of it,
 /// the backend, the model it was asked for when translated, its verdict,
-/// and, for a control-plane backend, why its answer is withheld if it is.
+/// why its answer is withheld if it is, and the key it was sent.
 type Failed<'a> = (
     upstream::Response,
     Vec<u8>,
@@ -971,6 +1676,7 @@ type Failed<'a> = (
     Option<String>,
     Verdict,
     Option<String>,
+    String,
 );
 
 /// The backend that answered a call: its answer, the backend, the model it
@@ -1076,6 +1782,324 @@ fn take_request(reader: &mut BufReader<TcpStream>, out: &mut TcpStream) -> Optio
     }
 }
 
+fn origin_of_url(raw: &str) -> Result<String, String> {
+    let parsed = Target::parse(raw)?;
+    let host = if parsed.host.contains(':') {
+        format!("[{}]", parsed.host)
+    } else {
+        parsed.host
+    };
+    let scheme = if parsed.tls { "https" } else { "http" };
+    Ok(format!("{scheme}://{host}:{}", parsed.port))
+}
+
+fn handle_otlp(out: &mut TcpStream, state: &TurnState, request: Request, signal: &str) {
+    let Some(tel) = &state.gateway.telemetry else {
+        refuse(
+            out,
+            Api::Generic,
+            404,
+            "not_found",
+            "Branchyard's model gateway has no [models.telemetry] receiver configured",
+            &[],
+        );
+        return;
+    };
+    if request.method != "POST" {
+        refuse(
+            out,
+            Api::Generic,
+            405,
+            "bad_request",
+            "Branchyard's model gateway: /otlp/v1/* accepts POST only",
+            &[],
+        );
+        return;
+    }
+    let (stripped_target, query_key) = match strip_and_extract_query_key(&request.target) {
+        Ok(pair) => pair,
+        Err(why) => {
+            refuse(
+                out,
+                Api::Generic,
+                401,
+                "unauthorized",
+                &format!("Branchyard's model gateway: {why}"),
+                &[],
+            );
+            return;
+        }
+    };
+    let hdr_tok = presented(&request);
+    if let (Some(h), Some(q)) = (hdr_tok, query_key.as_deref()) {
+        if !same(h, q) {
+            refuse(
+                out,
+                Api::Generic,
+                401,
+                "unauthorized",
+                "Branchyard's model gateway: conflicting credentials in header and query",
+                &[],
+            );
+            return;
+        }
+    }
+    if let Err(why) = authorize(state, hdr_tok) {
+        refuse(
+            out,
+            Api::Generic,
+            401,
+            "unauthorized",
+            &format!("Branchyard's model gateway: {why}"),
+            &[],
+        );
+        return;
+    }
+    let backend = if tel.endpoint.is_none() {
+        tel.backend
+            .as_deref()
+            .and_then(|name| state.gateway.backend(name))
+    } else {
+        None
+    };
+    let (origin, mut key) = match backend {
+        Some(b) if b.auth == Some(super::BackendAuth::TokenProxy) => {
+            match state.gateway.resolve_token_proxy(b) {
+                Ok((orig, _)) => (orig, None),
+                Err(why) => {
+                    refuse(
+                        out,
+                        Api::Generic,
+                        502,
+                        "failed",
+                        &format!("Branchyard's model gateway: {why}"),
+                        &[],
+                    );
+                    return;
+                }
+            }
+        }
+        Some(b) => {
+            let orig = match origin_of_url(&b.url) {
+                Ok(orig) => orig,
+                Err(why) => {
+                    refuse(
+                        out,
+                        Api::Generic,
+                        502,
+                        "failed",
+                        &format!("Branchyard's model gateway: {}: {why}", b.name),
+                        &[],
+                    );
+                    return;
+                }
+            };
+            let resolved_key = match &b.audience {
+                Some(aud) => state.signed_token(aud),
+                None => state.gateway.read_backend_key(b),
+            };
+            match resolved_key {
+                Ok(tok) => {
+                    if b.control_plane.is_none() && state.gateway.token_held_by(&tok).is_some() {
+                        refuse(
+                            out,
+                            Api::Generic,
+                            502,
+                            "failed",
+                            &format!(
+                                "Branchyard's model gateway: {}: its key is not one it may be sent",
+                                b.name
+                            ),
+                            &[],
+                        );
+                        return;
+                    }
+                    if b.control_plane.is_some() && tok.chars().count() < MIN_CONTROL_PLANE_KEY {
+                        refuse(
+                            out,
+                            Api::Generic,
+                            502,
+                            "failed",
+                            &format!(
+                                "Branchyard's model gateway: {}: its key is shorter than \
+                                 {MIN_CONTROL_PLANE_KEY} characters",
+                                b.name
+                            ),
+                            &[],
+                        );
+                        return;
+                    }
+                    (orig, Some(tok))
+                }
+                Err(why) => {
+                    refuse(
+                        out,
+                        Api::Generic,
+                        502,
+                        "failed",
+                        &format!("Branchyard's model gateway: {}: {why}", b.name),
+                        &[],
+                    );
+                    return;
+                }
+            }
+        }
+        None => (String::new(), None),
+    };
+    let base_raw = tel
+        .endpoint
+        .as_deref()
+        .unwrap_or(origin.as_str())
+        .trim_end_matches('/');
+    let target = match Target::parse(base_raw) {
+        Ok(t) => t,
+        Err(why) => {
+            refuse(
+                out,
+                Api::Generic,
+                502,
+                "failed",
+                &format!("Branchyard's model gateway: invalid telemetry endpoint: {why}"),
+                &[],
+            );
+            return;
+        }
+    };
+    let query_suffix = stripped_target
+        .split_once('?')
+        .map_or(String::new(), |(_, q)| format!("?{q}"));
+    let send_path = if tel.endpoint.is_some() {
+        if target.prefix.ends_with("/v1") {
+            format!("/{signal}{query_suffix}")
+        } else {
+            format!("/v1/{signal}{query_suffix}")
+        }
+    } else {
+        format!("/otlp/v1/{signal}{query_suffix}")
+    };
+    let attach_bearer = tel.endpoint.is_none();
+    let build_otlp_headers = |bearer_key: Option<&str>| -> Vec<(String, String)> {
+        let mut h: Vec<(String, String)> = request
+            .headers
+            .iter()
+            .filter(|(n, v)| {
+                v.len() <= MAX_RELAYED_VALUE
+                    && matches!(
+                        n.to_ascii_lowercase().as_str(),
+                        "content-type" | "content-encoding" | "user-agent" | "accept"
+                    )
+            })
+            .cloned()
+            .collect();
+        h.push(("Accept-Encoding".into(), "identity".into()));
+        if attach_bearer {
+            if let Some(k) = bearer_key {
+                h.push(("Authorization".into(), format!("Bearer {k}")));
+            }
+        }
+        if let Some(tags) = turn_tags(state) {
+            h.push((TAGS.to_owned(), tags));
+        }
+        let tp = request
+            .header("traceparent")
+            .filter(|t| traceparent_ok(t))
+            .map(str::to_owned)
+            .or_else(|| state.trace_parent.clone().filter(|t| traceparent_ok(t)));
+        if let Some(tp) = tp {
+            h.push((TRACEPARENT.to_owned(), tp));
+        }
+        h
+    };
+    let headers = build_otlp_headers(key.as_deref());
+    let mut sent =
+        state
+            .gateway
+            .transport
+            .send(&target, "POST", &send_path, &headers, &request.body);
+    if matches!(&sent, Ok(resp) if resp.status == 401) {
+        if let Some(b) = backend.filter(|b| matches!(b.key, Some(super::KeySource::Command(_)))) {
+            state.gateway.invalidate_backend_key(&b.name);
+            if let Ok(fresh) = state.gateway.read_backend_key(b) {
+                let leak =
+                    b.control_plane.is_none() && state.gateway.token_held_by(&fresh).is_some();
+                if !leak
+                    && (b.control_plane.is_none() || fresh.chars().count() >= MIN_CONTROL_PLANE_KEY)
+                {
+                    let retry_headers = build_otlp_headers(Some(&fresh));
+                    key = Some(fresh);
+                    sent = state.gateway.transport.send(
+                        &target,
+                        "POST",
+                        &send_path,
+                        &retry_headers,
+                        &request.body,
+                    );
+                }
+            }
+        }
+    }
+    let mut response = match sent {
+        Ok(resp) => resp,
+        Err(why) => {
+            refuse(
+                out,
+                Api::Generic,
+                502,
+                "failed",
+                &format!("Branchyard's model gateway: OTLP forward failed: {why:?}"),
+                &[],
+            );
+            return;
+        }
+    };
+    let check_key = key.as_deref().unwrap_or("");
+    let (whole, withheld) = match encoded(&response.headers) {
+        Some(coding) => (Vec::new(), Some(encoded_why(&coding))),
+        None => read_checked(&mut response, check_key, state.gateway.transport.quiet()),
+    };
+    if let Some(why) = withheld {
+        let status = if response.status < 400 {
+            502
+        } else {
+            response.status
+        };
+        refuse(
+            out,
+            Api::Generic,
+            status,
+            "failed",
+            &format!("Branchyard's model gateway: {why}"),
+            &[],
+        );
+        return;
+    }
+    let mut out_headers = Vec::new();
+    if let Some(ct) = response
+        .header("content-type")
+        .filter(|v| media_type_ok(v) && (check_key.is_empty() || !v.contains(check_key)))
+    {
+        out_headers.push(("Content-Type".to_owned(), ct.to_owned()));
+    }
+    let no_body = matches!(response.status, 204 | 304);
+    best_effort(
+        "send OTLP response head",
+        write_head_parts(
+            out,
+            response.status,
+            &response.reason,
+            &out_headers,
+            no_body,
+        ),
+    );
+    if !no_body {
+        if !whole.is_empty() {
+            best_effort("send OTLP response body", wire::write_chunk(out, &whole));
+        }
+        best_effort("end OTLP response", out.write_all(wire::LAST_CHUNK));
+    }
+    best_effort("flush OTLP response", out.flush());
+}
+
 fn handle(stream: TcpStream, state: &TurnState) {
     let started = Instant::now();
     let Ok(mut out) = stream.try_clone() else {
@@ -1089,13 +2113,19 @@ fn handle(stream: TcpStream, state: &TurnState) {
     let Some(request) = take_request(&mut reader, &mut out) else {
         return;
     };
-    let Some((api, path, named)) = route(&request.target) else {
+    if let Some(signal) = otlp_signal(&request.target) {
+        if state.gateway.telemetry.is_some() {
+            handle_otlp(&mut out, state, request, signal);
+            return;
+        }
+    }
+    let Some((api, raw_path, named)) = route(&request.target) else {
         refuse(
             &mut out,
             Api::Generic,
             404,
             "not_found",
-            "Branchyard's model gateway serves /anthropic, /openai and /backends/<name>",
+            "Branchyard's model gateway serves /anthropic, /openai, /genai, /google-businessaicode and /backends/<name>",
             &[],
         );
         return;
@@ -1116,6 +2146,39 @@ fn handle(stream: TcpStream, state: &TurnState) {
         interception: None,
         audit_file: None,
         control_plane: None,
+        retry_after: None,
+        aiplex_error_code: None,
+        aiplex_request_id: None,
+    };
+    let done = |call: &mut ModelCall, decision: &str, status: u16, reason: Option<String>| {
+        if let Some(plane) = &call.control_plane {
+            if call.aiplex_request_id.is_none() {
+                call.aiplex_request_id.clone_from(&plane.request_id);
+            }
+            if call.aiplex_error_code.is_none() {
+                call.aiplex_error_code.clone_from(&plane.error_code);
+            }
+        }
+        call.decision = decision.to_owned();
+        call.status = status;
+        call.reason = reason;
+        call.latency_ms = started.elapsed().as_millis() as u64;
+        record(state, call);
+    };
+    let (path, query_key) = match strip_and_extract_query_key(&raw_path) {
+        Ok(pair) => pair,
+        Err(why) => {
+            done(&mut call, "unauthorized", 401, Some(why.clone()));
+            refuse(
+                &mut out,
+                api,
+                401,
+                "unauthorized",
+                &format!("Branchyard's model gateway: {why}"),
+                &[],
+            );
+            return;
+        }
     };
     let mut json: Option<Value> = match request.body.is_empty() {
         true => None,
@@ -1142,21 +2205,31 @@ fn handle(stream: TcpStream, state: &TurnState) {
         );
         return;
     }
-    call.model = json
-        .as_ref()
-        .and_then(|j| j.get("model"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let done = |call: &mut ModelCall, decision: &str, status: u16, reason: Option<String>| {
-        call.decision = decision.to_owned();
-        call.status = status;
-        call.reason = reason;
-        call.latency_ms = started.elapsed().as_millis() as u64;
-        record(state, call);
-    };
+    call.model = extract_request_model(api, &path, json.as_ref());
     // The token, then its model scope.
-    let allowed = match authorize(state, presented(&request)) {
+    let hdr_tok = presented(&request);
+    if let (Some(h), Some(q)) = (hdr_tok, query_key.as_deref()) {
+        if !same(h, q) {
+            let why = "conflicting credentials in header and query".to_owned();
+            done(&mut call, "unauthorized", 401, Some(why.clone()));
+            refuse(
+                &mut out,
+                api,
+                401,
+                "unauthorized",
+                &format!("Branchyard's model gateway: {why}"),
+                &[],
+            );
+            return;
+        }
+    }
+    let q_tok = if matches!(api, Api::Genai | Api::BusinessAiCode) {
+        query_key.as_deref()
+    } else {
+        None
+    };
+    let effective_tok = hdr_tok.or(q_tok);
+    let allowed = match authorize(state, effective_tok) {
         Ok(models) => models,
         Err(why) => {
             done(&mut call, "unauthorized", 401, Some(why.clone()));
@@ -1192,13 +2265,13 @@ fn handle(stream: TcpStream, state: &TurnState) {
                 };
                 Some((404, "failed", "failed", why, format!("no backend {name}")))
             }
-            // One list of routes, for both kinds of backend.
-            None if !listed_route(api, &request.method, &path) => {
+            // One list of routes, for both kinds of backend (or an explicit
+            // `allowed_routes` extension on a backend of `api`).
+            None if !gateway_allows_route(&state.gateway, api, &request.method, &path) => {
                 let why = not_a_listed_route(api, &request.method, &path);
                 Some((403, "denied", "denied", why.clone(), why))
             }
-            // The model list is the one listed GET, and it takes no body:
-            // with one it could name a model.
+            // Listed GETs take no body: with one a GET could smuggle a model.
             None if request.method == "GET" && !request.body.is_empty() => {
                 let why = "a GET with a body is not sent on while a control plane is configured"
                     .to_owned();
@@ -1234,12 +2307,30 @@ fn handle(stream: TcpStream, state: &TurnState) {
             return;
         }
     }
-    let access = branchyard_provision::models::ModelAccess { allow: allowed };
-    if !call.model.is_empty() && !access.allows(&call.model) {
-        let why = format!(
-            "the turn may not call {} (it may call {access})",
-            call.model
+    if let Some(why) = unread_genai_body(api, &request, &path, json.as_ref()) {
+        done(&mut call, "failed", 400, Some(why.clone()));
+        refuse(
+            &mut out,
+            api,
+            400,
+            "bad_request",
+            &format!("Branchyard's model gateway: {why}"),
+            &[],
         );
+        return;
+    }
+    let route_no_query = path.split_once('?').map_or(path.as_str(), |(p, _)| p);
+    let access = branchyard_provision::models::ModelAccess { allow: allowed };
+    let model_for_access = call.model.trim();
+    if (!model_for_access.is_empty() || is_json_route(&request.method, route_no_query))
+        && !access.allows(model_for_access)
+    {
+        let shown_model = if model_for_access.is_empty() {
+            "(no model)"
+        } else {
+            &call.model
+        };
+        let why = format!("the turn may not call {shown_model} (it may call {access})");
         done(&mut call, "denied", 403, Some(why.clone()));
         refuse(
             &mut out,
@@ -1252,7 +2343,7 @@ fn handle(stream: TcpStream, state: &TurnState) {
         return;
     }
     // Budgets, before anything is spent.
-    if let Err(why) = within_budgets(state) {
+    if let Err(why) = within_budgets(state, &call.model) {
         done(&mut call, "budget", 403, Some(why.clone()));
         refuse(
             &mut out,
@@ -1266,38 +2357,43 @@ fn handle(stream: TcpStream, state: &TurnState) {
     }
     // Backends, and the route's rate limit.
     let gateway = &state.gateway;
-    // Beside a control plane, a name that is only white space is no model,
-    // as an empty one is: the name of a real model never is, so such a
-    // request is the control plane's or nobody's, not a plain `*` route's.
-    // Without one, as it always was.
     let blank = match gateway.has_control_plane() {
         true => call.model.trim().is_empty(),
         false => call.model.is_empty(),
     };
     let model = (!blank).then_some(call.model.as_str());
-    // The model list names no model and spends nothing: the one request a
-    // plain backend beside a control plane is sent without a route.
-    let listing = request.method == "GET" && path.split('?').next() == Some("/v1/models");
-    // The pass-through path names one backend. (Beside a control plane it
-    // is closed, above.)
-    let (index, order): (Option<usize>, Vec<&Backend>) = match &named {
+    let listing = is_model_listing(api, &request.method, &path);
+    let model_less_rpc = blank && is_model_less_control_rpc(api, &request.method, &path);
+    let (index, raw_order): (Option<usize>, Vec<&Backend>) = match &named {
         Some(name) => (None, gateway.backend(name).into_iter().collect()),
         None => gateway.plan(api, model, listing),
     };
-    // A model the gateway read whose route names control-plane backends
-    // goes to one of them or nowhere: not to the plain backends of a later
-    // route because the request speaks another API than those backends,
-    // and nowhere when its API has no backend at all for it. (The
-    // pass-through path, the other way past a route, is closed above.)
-    // Asked before the next check, so the event names the route that
-    // decided.
+    let had_candidates = !raw_order.is_empty();
+    let order: Vec<&Backend> = raw_order
+        .into_iter()
+        .filter(|b| backend_allows_route(gateway, b, api, &request.method, &path))
+        .collect();
+    if had_candidates && order.is_empty() {
+        let why = format!(
+            "{} is not in allowed_routes for the candidate backend(s)",
+            shown_request(&request.method, &path)
+        );
+        done(&mut call, "denied", 403, Some(why.clone()));
+        refuse(
+            &mut out,
+            api,
+            403,
+            "denied",
+            &format!("Branchyard's model gateway: {why}"),
+            &[],
+        );
+        return;
+    }
     if let Some(model) = model {
         let governed = gateway
             .governed_by(model)
             .filter(|_| !order.iter().any(|b| b.control_plane.is_some()));
         if let Some((pattern, planes)) = governed {
-            // The event names the route that decided, by its pattern, and
-            // what an operator can change.
             let why = format!(
                 "the route {pattern:?} matches {model} and names the control-plane backend{} \
                  {}, and none of them takes this request (it speaks the {api} API); it is not \
@@ -1306,7 +2402,6 @@ fn handle(stream: TcpStream, state: &TurnState) {
                 if planes.len() == 1 { "" } else { "s" },
                 planes.join(", "),
             );
-            // The harness is told no backend's name.
             let told = format!(
                 "Branchyard's model gateway: the route for {model} has no backend that takes \
                  this request, and it is not sent to another"
@@ -1319,12 +2414,6 @@ fn handle(stream: TcpStream, state: &TurnState) {
     if order.is_empty() {
         let (why, told) = match (&named, model) {
             (Some(name), _) => (format!("no backend {name}"), format!("no backend {name}")),
-            // Beside a control plane, what no route names is the control
-            // plane's, and this API has no backend of it: the request is
-            // nobody's. The event says what an operator can change; the
-            // harness is told no backend's name.
-            // A route whose pattern matches it but that has no backend this
-            // request can use is named, with the APIs it takes requests in.
             (None, Some(model)) if gateway.has_control_plane() && !listing => (
                 format!(
                     "no route that can take a request in the {api} API names {model}{}, and \
@@ -1348,7 +2437,7 @@ fn handle(stream: TcpStream, state: &TurnState) {
                      a backend no route names for it"
                 ),
             ),
-            (None, None) if gateway.has_control_plane() && !listing => (
+            (None, None) if gateway.has_control_plane() && !listing && !model_less_rpc => (
                 format!(
                     "this request names no model, so no route can name it, and beside a \
                      control plane such a request is an AIPlex backend's; the {api} API has \
@@ -1378,6 +2467,29 @@ fn handle(stream: TcpStream, state: &TurnState) {
         );
         return;
     }
+    // Filter candidate backends against backend-narrowed and USD-only budget windows.
+    let order = match filter_backends_within_budgets(
+        state,
+        api,
+        &call.model,
+        index,
+        listing || model_less_rpc,
+        order,
+    ) {
+        Ok(filtered) => filtered,
+        Err(why) => {
+            done(&mut call, "budget", 403, Some(why.clone()));
+            refuse(
+                &mut out,
+                api,
+                403,
+                "budget",
+                &format!("Branchyard's model gateway: {why}"),
+                &[],
+            );
+            return;
+        }
+    };
     if let Some(index) = index {
         if let Err(seconds) = gateway.admit(index, now_ms()) {
             let why = format!(
@@ -1385,6 +2497,7 @@ fn handle(stream: TcpStream, state: &TurnState) {
                 gateway.routes[index].model,
                 gateway.routes[index].requests_per_minute.unwrap_or(0)
             );
+            call.retry_after = Some(seconds as f64);
             done(&mut call, "rate_limited", 429, Some(why.clone()));
             refuse(
                 &mut out,
@@ -1435,41 +2548,53 @@ fn handle(stream: TcpStream, state: &TurnState) {
     let mut last: Option<Failed<'_>> = None;
     let mut answered: Option<Answered<'_>> = None;
     for backend in order {
-        let key = match (&backend.audience, &backend.key) {
-            // A token the yard signs: made, or reused, for this call; if it
-            // cannot be, the call fails here, sent nowhere.
-            (Some(audience), _) => match state.signed_token(audience) {
-                Ok(token) => token,
+        let is_token_proxy = backend.auth == Some(super::BackendAuth::TokenProxy);
+        let (mut key, effective_url) = if is_token_proxy {
+            match gateway.resolve_token_proxy(backend) {
+                Ok((_, proxy_ap_url)) => (String::new(), proxy_ap_url),
                 Err(why) => {
-                    let why = format!(
-                        "{}: could not sign the token it is called with: {why}",
-                        backend.name
-                    );
-                    done(&mut call, "failed", 502, Some(why.clone()));
-                    refuse(
-                        &mut out,
-                        api,
-                        502,
-                        "failed",
-                        &format!("Branchyard's model gateway: {why}"),
-                        &[],
-                    );
-                    return;
-                }
-            },
-            (None, Some(source)) => match source.read() {
-                Ok(key) => key,
-                Err(why) => {
-                    call.failed_over
-                        .push(format!("{}: no key ({why})", backend.name));
+                    call.failed_over.push(format!("{}: {why}", backend.name));
                     continue;
                 }
-            },
-            (None, None) => {
-                call.failed_over
-                    .push(format!("{}: no key configured", backend.name));
-                continue;
             }
+        } else {
+            let k = match (&backend.audience, &backend.key) {
+                // A token the yard signs: made, or reused, for this call; if it
+                // cannot be, the call fails here, sent nowhere.
+                (Some(audience), _) => match state.signed_token(audience) {
+                    Ok(token) => token,
+                    Err(why) => {
+                        let why = format!(
+                            "{}: could not sign the token it is called with: {why}",
+                            backend.name
+                        );
+                        done(&mut call, "failed", 502, Some(why.clone()));
+                        refuse(
+                            &mut out,
+                            api,
+                            502,
+                            "failed",
+                            &format!("Branchyard's model gateway: {why}"),
+                            &[],
+                        );
+                        return;
+                    }
+                },
+                (None, Some(_)) => match gateway.read_backend_key(backend) {
+                    Ok(key) => key,
+                    Err(why) => {
+                        call.failed_over
+                            .push(format!("{}: no key ({why})", backend.name));
+                        continue;
+                    }
+                },
+                (None, None) => {
+                    call.failed_over
+                        .push(format!("{}: no key configured", backend.name));
+                    continue;
+                }
+            };
+            (k, backend.url.clone())
         };
         if backend.control_plane.is_none() {
             // A plain backend is never sent a control plane's token: its
@@ -1486,7 +2611,7 @@ fn handle(stream: TcpStream, state: &TurnState) {
         if backend.control_plane.is_some() {
             // A key this short would be found in answers that do not hold
             // it; the message names the backend, never the value.
-            if key.chars().count() < MIN_CONTROL_PLANE_KEY {
+            if !is_token_proxy && key.chars().count() < MIN_CONTROL_PLANE_KEY {
                 call.failed_over.push(format!(
                     "{}: its key is shorter than {MIN_CONTROL_PLANE_KEY} characters, too short \
                      for a control plane's token",
@@ -1513,64 +2638,65 @@ fn handle(stream: TcpStream, state: &TurnState) {
                 return;
             }
         }
-        let target = match Target::parse(&backend.url) {
+        let target = match Target::parse(&effective_url) {
             Ok(target) => target,
             Err(why) => {
                 call.failed_over.push(format!("{}: {why}", backend.name));
                 continue;
             }
         };
-        // What this backend is sent: the request as it is, or translated
-        // for the API it speaks.
-        let (send_path, send_body, as_model) = match backend.api == api {
-            true => (path.clone(), body.clone(), None),
-            false => {
-                let bridged = backend_model
-                    .clone()
-                    .filter(|_| api.translates_to(backend.api));
-                let Some(as_model) = bridged else {
-                    call.failed_over.push(format!(
-                        "{}: speaks the {} API, which a {api} request is not translated to",
-                        backend.name, backend.api
-                    ));
-                    continue;
-                };
-                if !translate::translatable(&request.method, &path) {
-                    call.failed_over.push(format!(
-                        "{}: speaks the {} API, and {} {path} is not translated",
-                        backend.name, backend.api, request.method
-                    ));
-                    continue;
-                }
-                let translated = json
-                    .as_ref()
-                    .ok_or_else(|| "the request has no JSON body".to_owned())
-                    .and_then(|j| translate::request_to_chat(j, &as_model));
-                match translated {
-                    Ok(chat) => (
-                        translate::CHAT_PATH.to_owned(),
-                        chat.to_string().into_bytes(),
-                        Some(as_model),
-                    ),
-                    Err(why) => {
-                        let why = format!(
-                            "the request cannot be translated for {}: {why}",
-                            backend.name
-                        );
-                        done(&mut call, "failed", 400, Some(why.clone()));
-                        refuse(
-                            &mut out,
-                            api,
-                            400,
-                            "bad_request",
-                            &format!("Branchyard's model gateway: {why}"),
-                            &[],
-                        );
-                        return;
+        // What this backend is sent: the request as it is (including native
+        // GenAI over AIPlex Business AI Code), or translated for the API it speaks.
+        let (send_path, send_body, as_model) =
+            match api.accepts_from(backend.api, backend.control_plane.is_some()) {
+                true => (path.clone(), body.clone(), None),
+                false => {
+                    let bridged = backend_model
+                        .clone()
+                        .filter(|_| api.translates_to(backend.api));
+                    let Some(as_model) = bridged else {
+                        call.failed_over.push(format!(
+                            "{}: speaks the {} API, which a {api} request is not translated to",
+                            backend.name, backend.api
+                        ));
+                        continue;
+                    };
+                    if !translate::translatable(&request.method, &path) {
+                        call.failed_over.push(format!(
+                            "{}: speaks the {} API, and {} {path} is not translated",
+                            backend.name, backend.api, request.method
+                        ));
+                        continue;
+                    }
+                    let translated = json
+                        .as_ref()
+                        .ok_or_else(|| "the request has no JSON body".to_owned())
+                        .and_then(|j| translate::request_to_chat(j, &as_model));
+                    match translated {
+                        Ok(chat) => (
+                            translate::CHAT_PATH.to_owned(),
+                            chat.to_string().into_bytes(),
+                            Some(as_model),
+                        ),
+                        Err(why) => {
+                            let why = format!(
+                                "the request cannot be translated for {}: {why}",
+                                backend.name
+                            );
+                            done(&mut call, "failed", 400, Some(why.clone()));
+                            refuse(
+                                &mut out,
+                                api,
+                                400,
+                                "bad_request",
+                                &format!("Branchyard's model gateway: {why}"),
+                                &[],
+                            );
+                            return;
+                        }
                     }
                 }
-            }
-        };
+            };
         // A backend's compatibility layer: its path, and for a chat
         // completion, its body, and its answer read for what to keep.
         let chat = gemini::is_chat(&send_path);
@@ -1590,19 +2716,51 @@ fn handle(stream: TcpStream, state: &TurnState) {
             Compat::Off => (send_path, send_body),
         };
         let recording = backend.compat == Compat::Gemini && chat;
-        let mut headers = upstream_headers(&request, backend, &key, &attribution);
-        if as_model.is_some() {
-            headers.retain(|(n, _)| !n.to_ascii_lowercase().starts_with("anthropic-"));
-        }
+        let build_headers = |k: &str| {
+            let mut h = upstream_headers(&request, backend, k, &attribution);
+            if as_model.is_some() {
+                h.retain(|(n, _)| !n.to_ascii_lowercase().starts_with("anthropic-"));
+            }
+            h
+        };
+        let headers = build_headers(&key);
         // From the first control-plane backend tried, the call's event
         // names the id it was sent under, whatever comes back.
         if let (Some(plane), None) = (backend.control_plane, &call.control_plane) {
             call.control_plane = Some(Verdict::default().record(plane, &attribution));
         }
-        let sent =
+        let mut sent =
             gateway
                 .transport
                 .send(&target, &request.method, &send_path, &headers, &send_body);
+        if matches!(&sent, Ok(resp) if resp.status == 401)
+            && matches!(backend.key, Some(super::KeySource::Command(_)))
+        {
+            gateway.invalidate_backend_key(&backend.name);
+            if let Ok(fresh) = gateway.read_backend_key(backend) {
+                if backend.control_plane.is_none() {
+                    if let Some(plane) = gateway.token_held_by(&fresh) {
+                        call.failed_over.push(format!(
+                            "{}{HOLDS_A_TOKEN}{plane}, which is sent only to that backend",
+                            backend.name
+                        ));
+                        continue;
+                    }
+                }
+                if backend.control_plane.is_none() || fresh.chars().count() >= MIN_CONTROL_PLANE_KEY
+                {
+                    let retry_headers = build_headers(&fresh);
+                    key = fresh;
+                    sent = gateway.transport.send(
+                        &target,
+                        &request.method,
+                        &send_path,
+                        &retry_headers,
+                        &send_body,
+                    );
+                }
+            }
+        }
         let verdict = match &sent {
             Ok(response) => Verdict::of(backend, &response.headers),
             Err(_) => Verdict::default(),
@@ -1677,7 +2835,7 @@ fn handle(stream: TcpStream, state: &TurnState) {
                         (kept, None)
                     }
                 };
-                last = Some((response, kept, backend, as_model, verdict, withheld));
+                last = Some((response, kept, backend, as_model, verdict, withheld, key));
             }
             Ok(response) => {
                 answered = Some((response, backend, as_model, recording, verdict, key));
@@ -1689,7 +2847,7 @@ fn handle(stream: TcpStream, state: &TurnState) {
         match last {
             // Every backend failed: the harness gets the last one's
             // answer, as it would have from the provider, in its own API.
-            Some((mut response, kept, backend, as_model, verdict, mut withheld)) => {
+            Some((mut response, kept, backend, as_model, verdict, mut withheld, sent_key)) => {
                 call.failed_over.pop();
                 call.backend = Some(backend.name.clone());
                 call.translated = as_model.clone();
@@ -1698,16 +2856,12 @@ fn handle(stream: TcpStream, state: &TurnState) {
                     let host = Target::parse(&backend.url)
                         .map(|t| t.host)
                         .unwrap_or_default();
-                    // Without its key the headers cannot be checked for it:
-                    // every one is then dropped.
-                    let key = backend
-                        .key
-                        .as_ref()
-                        .and_then(|k| k.read().ok())
-                        .unwrap_or_default();
-                    if let Err(why) = hide_control_plane(&mut response.headers, &key, &host) {
+                    if let Err(why) = hide_control_plane(&mut response.headers, &sent_key, &host) {
                         withheld = withheld.or(Some(why));
                     }
+                }
+                if withheld.is_none() {
+                    call.retry_after = parse_retry_after_seconds(&response.headers);
                 }
                 let status = response.status;
                 if let Some(why) = withheld {
@@ -1761,9 +2915,6 @@ fn handle(stream: TcpStream, state: &TurnState) {
             }
             None => {
                 let why = call.failed_over.join("; ");
-                // The event has every reason. The harness is not told the
-                // name of the control-plane backend whose token a plain
-                // backend's key holds.
                 let told: Vec<String> = call
                     .failed_over
                     .iter()
@@ -1795,24 +2946,16 @@ fn handle(stream: TcpStream, state: &TurnState) {
     call.translated = as_model.clone();
     call.status = response.status;
     let no_body = request.method == "HEAD" || matches!(response.status, 204 | 304);
-    // A control plane's answer: its headers by allow-list and checked; a
-    // body in a coding the gateway did not ask for is not relayed, whatever
-    // the status (it cannot be checked or metered); one that is not a
-    // success is read whole, within MAX_ERROR_BODY and ERROR_BODY_TIME, and
-    // checked for the credential before the harness sees a byte of it.
-    // Withheld, it is neither shown nor kept.
     let mut prefetched: Option<std::io::Cursor<Vec<u8>>> = None;
     let mut withheld: Option<String> = None;
     if let Some(plane) = chosen.control_plane {
         call.control_plane = Some(verdict.record(plane, &attribution));
-        // A refusal by redirect: final, never relayed.
         if redirect(response.status) {
             withheld = Some(format!(
                 "the control plane refused with a redirect ({}), which is not relayed",
                 response.status
             ));
         }
-        // The coding first: the allow-list below drops its header.
         if let Some(coding) = encoded(&response.headers) {
             withheld = Some(encoded_why(&coding));
         }
@@ -1827,15 +2970,15 @@ fn handle(stream: TcpStream, state: &TurnState) {
             withheld = why;
             prefetched = Some(std::io::Cursor::new(whole));
         }
-        // A success that cannot be relayed is a failure of the call.
         if withheld.is_some() && response_ok(response.status) {
             call.status = 502;
         }
     }
+    if withheld.is_none() && !response_ok(response.status) {
+        call.retry_after = parse_retry_after_seconds(&response.headers);
+    }
     let sse = is_sse(&response);
     call.streamed = sse;
-    // Usage and tool calls are read in the backend's shape: the harness's
-    // own, unless the request was translated.
     let backend_api = chosen.api;
     let keep = matches!(gateway.audit, Audit::Contents) && withheld.is_none();
     let mut reading = Reading::new(backend_api, sse, keep).recording(
@@ -1850,7 +2993,6 @@ fn handle(stream: TcpStream, state: &TurnState) {
         None => &mut response.body,
     };
     match (&as_model, sse && response_ok(status), &withheld) {
-        // Branchyard's own error in the harness's API, with the status.
         (_, _, Some(why)) => {
             let label = match verdict.decided {
                 true => "refused",
@@ -1881,8 +3023,6 @@ fn handle(stream: TcpStream, state: &TurnState) {
                         Ok(n) => {
                             reading.feed(&buf[..n]);
                             if !client_gone && wire::write_chunk(&mut out, &buf[..n]).is_err() {
-                                // The harness went away: stop, which ends the
-                                // backend's generation too.
                                 client_gone = true;
                                 break;
                             }
@@ -1895,8 +3035,6 @@ fn handle(stream: TcpStream, state: &TurnState) {
                 }
             }
         }
-        // A translated stream: the backend's events become the harness's
-        // as they pass.
         (Some(_), true, None) => {
             client_gone =
                 write_head_parts(&mut out, status, &response.reason, &response.headers, false)
@@ -1931,7 +3069,6 @@ fn handle(stream: TcpStream, state: &TurnState) {
                 client_gone = true;
             }
         }
-        // A translated answer, or error: whole, then in the harness's API.
         (Some(_), false, None) => {
             let mut whole = Vec::new();
             match source.take(MAX_BODY as u64 + 1).read_to_end(&mut whole) {
@@ -1991,9 +3128,6 @@ fn handle(stream: TcpStream, state: &TurnState) {
             }
         }
     }
-    // The call is metered, stored and recorded before the harness sees its
-    // response end, so the next call it makes is held to what this one
-    // cost. A translated call is priced by the model the backend served.
     let read = reading.finish();
     let (tokens, answered_model) = (read.tokens, read.model);
     if call.model.is_empty() {
@@ -2001,8 +3135,6 @@ fn handle(stream: TcpStream, state: &TurnState) {
     }
     call.tokens = tokens;
     call.interception = Some(Box::new(Interception::new(asked, read.observed)));
-    // With `audit = "contents"`, the request and the response, to a file of
-    // the turn's; never to the event log.
     let note = match &read.kept {
         Some(kept) => keep_contents(state, &mut call, &request.body, kept, sse, read.truncated),
         None => None,
@@ -2029,6 +3161,7 @@ fn handle(stream: TcpStream, state: &TurnState) {
         id: attribution.client_request_id.clone(),
         at_ms: now_ms(),
         branch: state.by_branch.clone(),
+        dag: state.by_dag.clone(),
         turn: state.turn,
         subject: state.subject.clone(),
         model: priced,
@@ -2048,7 +3181,14 @@ fn handle(stream: TcpStream, state: &TurnState) {
         state.yard.store().usage().put_usage(&row),
     );
     done(&mut call, decision, status, reason);
-    write_window_telemetry(state, &call, &request.headers, &verdict, &attribution);
+    write_window_telemetry(
+        state,
+        index,
+        &call,
+        &request.headers,
+        &verdict,
+        &attribution,
+    );
     alert(state);
     if !no_body && !client_gone && broken.is_none() && withheld.is_none() {
         best_effort("end the streamed response", out.write_all(wire::LAST_CHUNK));
@@ -2056,30 +3196,11 @@ fn handle(stream: TcpStream, state: &TurnState) {
     best_effort("flush the streamed response", out.flush());
 }
 
-/// Estimated context window limit in tokens for `model`, matching Straitjacket's
-/// default window-pressure thresholds across Anthropic, OpenAI, and Gemini models.
-fn context_limit(model: &str, beta_1m_header: bool) -> u64 {
-    let lower = model.to_ascii_lowercase();
-    if lower.contains("[1m]")
-        || (lower.starts_with("claude-") && beta_1m_header)
-        || lower.starts_with("gemini-")
-        || lower.starts_with("gpt-4.1")
-    {
-        return 1_000_000;
-    }
-    if lower.starts_with("gpt-5") {
-        return 400_000;
-    }
-    if lower.starts_with("gpt-4o") || lower.starts_with("gpt-4-turbo") {
-        return 128_000;
-    }
-    200_000
-}
-
 /// Atomically publish context-window telemetry to `state.window_file`
 /// (`CTX_WINDOW_FILE`) when a forwarded call carries positive input tokens.
 fn write_window_telemetry(
     state: &TurnState,
+    route_index: Option<usize>,
     call: &ModelCall,
     request_headers: &[(String, String)],
     verdict: &Verdict,
@@ -2094,11 +3215,15 @@ fn write_window_telemetry(
     let context_tokens = tokens.input_total();
     if context_tokens == 0 {
         return;
-    }
+    };
     let beta_1m = request_headers.iter().any(|(name, value)| {
         name.eq_ignore_ascii_case("anthropic-beta") && value.contains("context-1m")
     });
-    let limit = context_limit(&call.model, beta_1m);
+    let limit = route_index
+        .and_then(|i| state.gateway.routes.get(i))
+        .and_then(|r| r.context_window)
+        .unwrap_or_else(|| super::pricing::context_window(&call.model, beta_1m))
+        .max(1);
     let window_pct = ((1000.0 * context_tokens as f64) / (limit as f64)).round() / 10.0;
     let request_id = verdict
         .request_id
@@ -2158,8 +3283,6 @@ fn encoded(headers: &[(String, String)]) -> Option<String> {
         .filter(|(n, _)| n.eq_ignore_ascii_case("content-encoding"))
         .map(|(_, v)| v.trim().to_ascii_lowercase())
         .find(|v| !v.is_empty() && v != "identity")
-        // Its sender chose it: named in a message only when short and
-        // printable.
         .map(|coding| {
             let shown =
                 coding.len() <= 32 && coding.bytes().all(|b| b.is_ascii_graphic() || b == b' ');
@@ -2170,13 +3293,68 @@ fn encoded(headers: &[(String, String)]) -> Option<String> {
         })
 }
 
-/// Whether `value` is a delay in seconds (at most a day) or an HTTP date.
-fn retry_after_ok(value: &str) -> bool {
-    match value.bytes().all(|b| b.is_ascii_digit()) {
-        true => value.len() <= 6 && value.parse::<u32>().is_ok_and(|s| s <= 86_400),
-        // A date already past says nothing: dropped.
-        false => branchyard_support::time::parse_http_date(value).is_ok_and(|at| at > now_ms()),
+/// Parse `Retry-After` (integer/fractional seconds or HTTP-date) or
+/// `Retry-After-Ms` into non-negative seconds (`0.0..=86_400.0`) for
+/// [`ModelCall::retry_after`].
+fn parse_retry_after_seconds(headers: &[(String, String)]) -> Option<f64> {
+    const MAX_RETRY_AFTER_SECS: f64 = 86_400.0;
+    let accept = |secs: f64| -> Option<f64> {
+        (secs.is_finite() && (0.0..=MAX_RETRY_AFTER_SECS).contains(&secs)).then_some(secs + 0.0)
+    };
+    if let Some((_, raw)) = headers
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case("retry-after"))
+    {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            if let Ok(secs) = trimmed.parse::<f64>() {
+                if let Some(s) = accept(secs) {
+                    return Some(s);
+                }
+            }
+            if let Ok(at) = branchyard_support::time::parse_http_date(trimmed) {
+                let now = now_ms();
+                if at > now {
+                    if let Some(s) = accept(((at - now) as f64) / 1000.0) {
+                        return Some(s);
+                    }
+                }
+            }
+        }
     }
+    if let Some((_, raw)) = headers
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case("retry-after-ms"))
+    {
+        if let Ok(ms) = raw.trim().parse::<f64>() {
+            if ms.is_finite() && ms >= 0.0 {
+                if let Some(s) = accept(ms / 1000.0) {
+                    return Some(s);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether `value` is a delay in seconds (at most a day, integer or simple
+/// decimal) or a future HTTP date.
+fn retry_after_ok(value: &str) -> bool {
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        return value.len() <= 6 && value.parse::<u32>().is_ok_and(|s| s <= 86_400);
+    }
+    if let Some((whole, frac)) = value.split_once('.') {
+        if !whole.is_empty()
+            && whole.len() <= 6
+            && !frac.is_empty()
+            && frac.len() <= 6
+            && whole.bytes().all(|b| b.is_ascii_digit())
+            && frac.bytes().all(|b| b.is_ascii_digit())
+        {
+            return value.parse::<f64>().is_ok_and(|s| s <= 86_400.0);
+        }
+    }
+    branchyard_support::time::parse_http_date(value).is_ok_and(|at| at > now_ms())
 }
 
 /// Whether `value` is a `type/subtype` media type, with parameters.
@@ -2216,7 +3394,6 @@ fn relayable(name: &str, value: &str, key: &str, host: &str) -> bool {
                     && ms.bytes().all(|b| b.is_ascii_digit())
                     && ms.parse::<u32>().is_ok_and(|ms| ms <= 86_400_000)
             }
-            // An id, and nothing that reads as an address.
             "request-id" | "x-request-id" => {
                 request_id_ok(value)
                     && value.parse::<std::net::IpAddr>().is_err()
@@ -2263,9 +3440,7 @@ fn hide_control_plane(
 
 /// Read a control-plane backend's answer that is not a success, whole: at
 /// most one byte past [`MAX_ERROR_BODY`] and within [`ERROR_BODY_TIME`]
-/// in all. The bytes, and why the answer is withheld if it is: it holds
-/// `key`, it is longer than the bound, it did not arrive in time, or it
-/// broke off.
+/// in all.
 fn read_checked(
     response: &mut upstream::Response,
     key: &str,
@@ -2363,9 +3538,7 @@ fn redirect(status: u16) -> bool {
 }
 
 /// Why a control-plane backend's answer that is not a success is withheld
-/// from the harness, if it is: it holds `key`, the credential the gateway
-/// sent (a control plane that echoes its request), or it is longer than
-/// [`MAX_ERROR_BODY`] (`cut`), so it could not be checked whole.
+/// from the harness, if it is.
 fn withhold(body: &[u8], key: &str, cut: bool) -> Option<&'static str> {
     let key = key.as_bytes();
     if !key.is_empty() && body.windows(key.len()).any(|w| w == key) {
@@ -2388,10 +3561,6 @@ fn is_sse(response: &upstream::Response) -> bool {
         .is_some_and(|t| t.to_ascii_lowercase().starts_with("text/event-stream"))
 }
 
-/// Reads a backend's response as its bytes pass: its usage, what it did
-/// (the tools it called, why it stopped, how long it was), when the
-/// call's contents are kept, the bytes themselves, and for a Gemini
-/// backend, the thought signatures to keep.
 struct Reading<'a> {
     meter: Meter,
     collector: Collector,
@@ -2400,20 +3569,15 @@ struct Reading<'a> {
     recorder: Option<gemini::Recorder<'a>>,
 }
 
-/// What a response came to.
 struct Finished {
     tokens: Option<Tokens>,
-    /// The model the provider says answered.
     model: Option<String>,
     observed: Observed,
-    /// The response body, when contents are kept.
     kept: Option<Vec<u8>>,
-    /// The kept body is cut at [`audit::MAX_RESPONSE`].
     truncated: bool,
 }
 
 impl<'a> Reading<'a> {
-    /// Reads a response of `api`'s shape; keeps its bytes when `keep`.
     fn new(api: Api, sse: bool, keep: bool) -> Reading<'a> {
         Reading {
             meter: Meter::new(api, sse),
@@ -2424,13 +3588,11 @@ impl<'a> Reading<'a> {
         }
     }
 
-    /// Also keep the thought signatures the response carries.
     fn recording(mut self, recorder: Option<gemini::Recorder<'a>>) -> Reading<'a> {
         self.recorder = recorder;
         self
     }
 
-    /// Bytes of the response body, in order.
     fn feed(&mut self, bytes: &[u8]) {
         self.meter.feed(bytes);
         self.collector.feed(bytes);
@@ -2438,7 +3600,6 @@ impl<'a> Reading<'a> {
             recorder.feed(bytes);
         }
         if let Some(kept) = self.kept.as_mut() {
-            // Cut at a chunk, and keep nothing after the cut.
             if self.truncated || kept.len() + bytes.len() > audit::MAX_RESPONSE {
                 self.truncated = true;
             } else {
@@ -2462,9 +3623,6 @@ impl<'a> Reading<'a> {
     }
 }
 
-/// Append the call's request and response to the turn's audit file
-/// (`[models] audit = "contents"`) and name the file on the call. `Some`
-/// says why it could not be written, for the call's reason.
 fn keep_contents(
     state: &TurnState,
     call: &mut ModelCall,
@@ -2497,7 +3655,6 @@ fn keep_contents(
     }
 }
 
-/// `reason`, with `note` added to it.
 fn with_note(reason: Option<String>, note: Option<String>) -> Option<String> {
     match (reason, note) {
         (Some(reason), Some(note)) => Some(format!("{reason}; {note}")),
@@ -2515,8 +3672,6 @@ fn write_head(out: &mut TcpStream, response: &upstream::Response, no_body: bool)
     )
 }
 
-/// The response head toward the harness: the backend's status and
-/// headers, hop-by-hop ones dropped, chunked unless there is no body.
 fn write_head_parts(
     out: &mut TcpStream,
     status: u16,
@@ -2550,18 +3705,87 @@ fn write_head_parts(
     out.flush()
 }
 
+/// Start timestamp (ms) of a configured [`super::BudgetWindowConfig`] at `now`.
+pub(super) fn window_start_ms(w: &super::BudgetWindowConfig, now: u64) -> Result<u64, String> {
+    match w.kind.as_str() {
+        "rolling" => {
+            let hours = w.hours.unwrap_or(1);
+            Ok(now.saturating_sub(u64::from(hours).saturating_mul(3_600_000)))
+        }
+        "calendar" => {
+            let window = branchyard_support::time::CalendarWindow {
+                unit: w.unit.as_deref().unwrap_or("day"),
+                reset_hour: w.reset_hour.unwrap_or(0),
+                weekday: w.weekday.as_deref(),
+                day_of_month: w.day_of_month,
+                timezone: w.timezone.as_deref(),
+            };
+            branchyard_support::time::calendar_window_start_ms(now, &window)
+                .map_err(|e| e.to_string())
+        }
+        other => Err(format!("unknown budget window kind {other:?}")),
+    }
+}
+
+fn row_in_dag(state: &TurnState, row: &UsageRecord, dag: &str) -> bool {
+    if let Some(row_dag) = &row.dag {
+        return row_dag == dag;
+    }
+    if row.branch == dag || row.branch == state.by_branch {
+        return true;
+    }
+    let local = match &state.gateway.branch_scope {
+        Some(scope) => row
+            .branch
+            .strip_prefix(scope.as_str())
+            .and_then(|r| r.strip_prefix('/'))
+            .unwrap_or(&row.branch),
+        None => row.branch.as_str(),
+    };
+    let store = state.yard.store();
+    let Ok(record) = store.read(local) else {
+        return false;
+    };
+    super::dag_root_branch(&store, &record)
+        .map(|root| state.gateway.by_branch(&root))
+        .as_deref()
+        == Some(dag)
+}
+
+fn row_matches_window(state: &TurnState, w: &super::BudgetWindowConfig, row: &UsageRecord) -> bool {
+    let partition_ok = match w.partition.as_deref().unwrap_or("shared") {
+        "shared" => true,
+        "per_actor" => row.subject.trim() == state.subject.trim(),
+        "per_branch" => row.branch == state.by_branch,
+        "per_dag" => match &state.by_dag {
+            Some(dag) => row_in_dag(state, row, dag),
+            None => row.branch == state.by_branch,
+        },
+        _ => true,
+    };
+    if !partition_ok {
+        return false;
+    }
+    if !w.models.is_empty()
+        && !w
+            .models
+            .iter()
+            .any(|pat| super::any_spelling(pat, &row.model))
+    {
+        return false;
+    }
+    if !w.backends.is_empty() && !w.backends.iter().any(|b| b == &row.backend) {
+        return false;
+    }
+    true
+}
+
 /// Refuse a call the branch's budget, the cost limits above it or the
-/// yard's period budgets leave no room for. A call that would start with
-/// the spend already at the limit is refused; one already running is not
-/// cut short and is counted when it ends, so a branch ends over by at most
-/// the calls in flight when it reached the limit.
-fn within_budgets(state: &TurnState) -> Result<(), String> {
+/// yard's non-backend-narrowed period and window budgets leave no room for.
+fn within_budgets(state: &TurnState, call_model: &str) -> Result<(), String> {
     let metered = *state.metered.lock_recovering("metered");
     let store = state.yard.store();
     if let Some(max) = state.max_usd {
-        // What the branch's children hold changes while the turn runs
-        // (it may spawn them in this very turn), so it is read for the
-        // call.
         let held = store.read(&state.branch).map_or(state.held, |record| {
             crate::delegation::reserved(&store, &record)
         });
@@ -2572,8 +3796,6 @@ fn within_budgets(state: &TurnState) -> Result<(), String> {
             ));
         }
     }
-    // The turns of a tree spend a limit above them together: once the
-    // tree has spent it, none of them may start a call.
     let own = state.cost_before + metered;
     if let Some(cap) = crate::delegation::capped_above(&store, &state.branch, Some(own)) {
         return Err(format!(
@@ -2582,34 +3804,99 @@ fn within_budgets(state: &TurnState) -> Result<(), String> {
         ));
     }
     let budget = &state.gateway.budget;
-    if budget.daily_usd.is_none()
-        && budget.monthly_usd.is_none()
-        && budget.daily_tokens.is_none()
-        && budget.monthly_tokens.is_none()
-    {
+    let has_legacy = budget.daily_usd.is_some()
+        || budget.monthly_usd.is_some()
+        || budget.daily_tokens.is_some()
+        || budget.monthly_tokens.is_some();
+    if !has_legacy && budget.windows.is_empty() {
         return Ok(());
     }
-    let (day, month) = periods(state)?;
-    for (limit, used, what) in [
-        (budget.daily_usd, day.cost_usd, "daily_usd"),
-        (budget.monthly_usd, month.cost_usd, "monthly_usd"),
-    ] {
-        if let Some(limit) = limit {
-            if used >= limit {
-                return Err(format!(
-                    "the yard's {what} budget is spent (${used:.4} of ${limit:.2})"
-                ));
+    let now = now_ms();
+    let (day_start, month_start) = branchyard_support::time::period_starts(now);
+    let mut earliest = if has_legacy {
+        month_start.min(day_start)
+    } else {
+        now
+    };
+    let mut window_starts = Vec::with_capacity(budget.windows.len());
+    for w in &budget.windows {
+        let start = window_start_ms(w, now)?;
+        earliest = earliest.min(start);
+        window_starts.push(start);
+    }
+    let rows = store
+        .usage()
+        .usage_since(earliest)
+        .map_err(|e| format!("could not read the yard's model usage: {e}"))?;
+    if has_legacy {
+        let mut day = super::UsageTotals::default();
+        let mut month = super::UsageTotals::default();
+        for row in &rows {
+            if row.at_ms >= month_start {
+                month.add(row);
+            }
+            if row.at_ms >= day_start {
+                day.add(row);
+            }
+        }
+        for (limit, used, what) in [
+            (budget.daily_usd, day.cost_usd, "daily_usd"),
+            (budget.monthly_usd, month.cost_usd, "monthly_usd"),
+        ] {
+            if let Some(limit) = limit {
+                if used >= limit {
+                    return Err(format!(
+                        "the yard's {what} budget is spent (${used:.4} of ${limit:.2})"
+                    ));
+                }
+            }
+        }
+        for (limit, used, what) in [
+            (budget.daily_tokens, day.tokens(), "daily_tokens"),
+            (budget.monthly_tokens, month.tokens(), "monthly_tokens"),
+        ] {
+            if let Some(limit) = limit {
+                if used >= limit {
+                    return Err(format!(
+                        "the yard's {what} budget is spent ({used} of {limit} tokens)"
+                    ));
+                }
             }
         }
     }
-    for (limit, used, what) in [
-        (budget.daily_tokens, day.tokens(), "daily_tokens"),
-        (budget.monthly_tokens, month.tokens(), "monthly_tokens"),
-    ] {
-        if let Some(limit) = limit {
+    for (idx, (w, start)) in budget.windows.iter().zip(window_starts).enumerate() {
+        if !w.backends.is_empty() {
+            continue;
+        }
+        if !w.models.is_empty()
+            && !call_model.trim().is_empty()
+            && !w
+                .models
+                .iter()
+                .any(|pat| super::any_spelling(pat, call_model))
+        {
+            continue;
+        }
+        let mut totals = super::UsageTotals::default();
+        for row in &rows {
+            if row.at_ms >= start && row_matches_window(state, w, row) {
+                totals.add(row);
+            }
+        }
+        let label = w.label(idx);
+        if let Some(limit) = w.limit_usd {
+            if totals.cost_usd >= limit {
+                return Err(format!(
+                    "the yard's {label} budget window is spent (${:.4} of ${limit:.2})",
+                    totals.cost_usd
+                ));
+            }
+        }
+        if let Some(limit) = w.limit_tokens {
+            let used = totals.tokens();
             if used >= limit {
                 return Err(format!(
-                    "the yard's {what} budget is spent ({used} of {limit} tokens)"
+                    "the yard's {label} budget window is spent ({used} of {limit} tokens)"
                 ));
             }
         }
@@ -2617,88 +3904,255 @@ fn within_budgets(state: &TurnState) -> Result<(), String> {
     Ok(())
 }
 
-/// The yard's spending today and this month (UTC).
-fn periods(state: &TurnState) -> Result<(super::UsageTotals, super::UsageTotals), String> {
-    let (day_start, month_start) = branchyard_support::time::period_starts(now_ms());
-    let rows = state
-        .yard
-        .store()
-        .usage()
-        .usage_since(month_start.min(day_start))
-        .map_err(|e| format!("could not read the yard's model usage: {e}"))?;
-    let mut day = super::UsageTotals::default();
-    let mut month = super::UsageTotals::default();
-    for row in &rows {
-        if row.at_ms >= month_start {
-            month.add(row);
+/// Filter `order` against backend-narrowed `[[models.budget.windows]]` (so an
+/// exhausted primary backend cleanly fails over to remaining fallback backends)
+/// and fail closed on USD-only windows when a matched model has no known price.
+fn filter_backends_within_budgets<'a>(
+    state: &TurnState,
+    api: Api,
+    call_model: &str,
+    route_index: Option<usize>,
+    non_generating: bool,
+    order: Vec<&'a Backend>,
+) -> Result<Vec<&'a Backend>, String> {
+    let budget = &state.gateway.budget;
+    if budget.windows.is_empty() || order.is_empty() {
+        return Ok(order);
+    }
+    let now = now_ms();
+    let mut earliest = now;
+    let mut window_starts = Vec::with_capacity(budget.windows.len());
+    for w in &budget.windows {
+        let start = window_start_ms(w, now)?;
+        earliest = earliest.min(start);
+        window_starts.push(start);
+    }
+    let need_rows = budget.windows.iter().any(|w| !w.backends.is_empty());
+    let rows = if need_rows {
+        state
+            .yard
+            .store()
+            .usage()
+            .usage_since(earliest)
+            .map_err(|e| format!("could not read the yard's model usage: {e}"))?
+    } else {
+        Vec::new()
+    };
+    let mut cached_totals: Vec<Option<super::UsageTotals>> = vec![None; budget.windows.len()];
+    let route_backend_model = route_index
+        .and_then(|i| state.gateway.routes.get(i))
+        .and_then(|r| r.backend_model.as_deref());
+
+    let mut kept = Vec::with_capacity(order.len());
+    let mut first_err: Option<String> = None;
+    for cand in order {
+        let priced_model = if api.accepts_from(cand.api, cand.control_plane.is_some()) {
+            call_model
+        } else {
+            route_backend_model.unwrap_or(call_model)
+        };
+        let mut rejected: Option<String> = None;
+        for (idx, (w, start)) in budget
+            .windows
+            .iter()
+            .zip(window_starts.iter().copied())
+            .enumerate()
+        {
+            if !w.backends.is_empty() && !w.backends.iter().any(|wb| wb == &cand.name) {
+                continue;
+            }
+            if !w.models.is_empty() {
+                if call_model.trim().is_empty() && priced_model.trim().is_empty() {
+                    continue;
+                }
+                let matches_model = w.models.iter().any(|pat| {
+                    super::any_spelling(pat, call_model) || super::any_spelling(pat, priced_model)
+                });
+                if !matches_model {
+                    continue;
+                }
+            }
+            let label = w.label(idx);
+            if !non_generating
+                && !priced_model.trim().is_empty()
+                && w.limit_usd.is_some()
+                && w.limit_tokens.is_none()
+                && state
+                    .gateway
+                    .cost(cand.api, priced_model.trim(), &Tokens::default())
+                    .is_none()
+            {
+                rejected = Some(format!(
+                    "the yard's {label} budget window limits USD spend, and {} has no known price \
+                     (configure [models.prices] or limit_tokens)",
+                    priced_model.trim()
+                ));
+                break;
+            }
+            if !w.backends.is_empty() {
+                let totals = cached_totals[idx].get_or_insert_with(|| {
+                    let mut t = super::UsageTotals::default();
+                    for row in &rows {
+                        if row.at_ms >= start && row_matches_window(state, w, row) {
+                            t.add(row);
+                        }
+                    }
+                    t
+                });
+                if let Some(limit) = w.limit_usd {
+                    if totals.cost_usd >= limit {
+                        rejected = Some(format!(
+                            "the yard's {label} budget window is spent (${:.4} of ${limit:.2})",
+                            totals.cost_usd
+                        ));
+                        break;
+                    }
+                }
+                if let Some(limit) = w.limit_tokens {
+                    let used = totals.tokens();
+                    if used >= limit {
+                        rejected = Some(format!(
+                            "the yard's {label} budget window is spent ({used} of {limit} tokens)"
+                        ));
+                        break;
+                    }
+                }
+            }
         }
-        if row.at_ms >= day_start {
-            day.add(row);
+        match rejected {
+            None => kept.push(cand),
+            Some(err) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
         }
     }
-    Ok((day, month))
+    if kept.is_empty() {
+        return Err(first_err.unwrap_or_else(|| "the yard's budget window is spent".to_owned()));
+    }
+    Ok(kept)
 }
 
-/// Record an alert for each period whose spending passed its alert
-/// threshold, once per period in this process.
+/// Record an alert for each period or configured window whose spending
+/// passed its alert threshold, once per window start in this process.
 fn alert(state: &TurnState) {
     let budget = &state.gateway.budget;
-    let at = budget.alert_at.unwrap_or(0.8);
-    let any = budget.daily_usd.is_some()
+    let default_at = budget.alert_at.unwrap_or(0.8);
+    let has_legacy = budget.daily_usd.is_some()
         || budget.monthly_usd.is_some()
         || budget.daily_tokens.is_some()
         || budget.monthly_tokens.is_some();
-    if !any {
+    if !has_legacy && budget.windows.is_empty() {
         return;
     }
-    let Ok((day, month)) = periods(state) else {
+    let now = now_ms();
+    let (day_start, month_start) = branchyard_support::time::period_starts(now);
+    let mut earliest = if has_legacy {
+        month_start.min(day_start)
+    } else {
+        now
+    };
+    let mut window_starts = Vec::with_capacity(budget.windows.len());
+    for w in &budget.windows {
+        let Ok(start) = window_start_ms(w, now) else {
+            return;
+        };
+        earliest = earliest.min(start);
+        window_starts.push(start);
+    }
+    let Ok(rows) = state.yard.store().usage().usage_since(earliest) else {
         return;
     };
-    let (day_start, month_start) = branchyard_support::time::period_starts(now_ms());
-    let checks = [
-        ("day", "usd", day.cost_usd, budget.daily_usd, day_start),
-        (
-            "month",
-            "usd",
-            month.cost_usd,
-            budget.monthly_usd,
-            month_start,
-        ),
-        (
-            "day",
-            "tokens",
-            day.tokens() as f64,
-            budget.daily_tokens.map(|t| t as f64),
-            day_start,
-        ),
-        (
-            "month",
-            "tokens",
-            month.tokens() as f64,
-            budget.monthly_tokens.map(|t| t as f64),
-            month_start,
-        ),
-    ];
-    for (period, unit, used, limit, start) in checks {
-        let Some(limit) = limit else { continue };
-        if used >= at * limit
-            && state
-                .gateway
-                .first_alert(&format!("{period}:{unit}"), start)
-        {
-            let activity = ModelActivity::Alert {
-                period: period.to_owned(),
-                unit: unit.to_owned(),
-                used,
-                limit,
-            };
-            append(state, activity);
+    if has_legacy {
+        let mut day = super::UsageTotals::default();
+        let mut month = super::UsageTotals::default();
+        for row in &rows {
+            if row.at_ms >= month_start {
+                month.add(row);
+            }
+            if row.at_ms >= day_start {
+                day.add(row);
+            }
+        }
+        let checks = [
+            ("day", "usd", day.cost_usd, budget.daily_usd, day_start),
+            (
+                "month",
+                "usd",
+                month.cost_usd,
+                budget.monthly_usd,
+                month_start,
+            ),
+            (
+                "day",
+                "tokens",
+                day.tokens() as f64,
+                budget.daily_tokens.map(|t| t as f64),
+                day_start,
+            ),
+            (
+                "month",
+                "tokens",
+                month.tokens() as f64,
+                budget.monthly_tokens.map(|t| t as f64),
+                month_start,
+            ),
+        ];
+        for (period, unit, used, limit, start) in checks {
+            let Some(limit) = limit else { continue };
+            if used >= default_at * limit
+                && state
+                    .gateway
+                    .first_alert(&format!("{period}:{unit}"), start)
+            {
+                append(
+                    state,
+                    ModelActivity::Alert {
+                        period: period.to_owned(),
+                        unit: unit.to_owned(),
+                        used,
+                        limit,
+                    },
+                );
+            }
+        }
+    }
+    for (idx, (w, start)) in budget.windows.iter().zip(window_starts).enumerate() {
+        let mut totals = super::UsageTotals::default();
+        for row in &rows {
+            if row.at_ms >= start && row_matches_window(state, w, row) {
+                totals.add(row);
+            }
+        }
+        let label = w.label(idx);
+        let at = w.alert_at.unwrap_or(default_at);
+        for (unit, used, limit) in [
+            ("usd", totals.cost_usd, w.limit_usd),
+            (
+                "tokens",
+                totals.tokens() as f64,
+                w.limit_tokens.map(|t| t as f64),
+            ),
+        ] {
+            let Some(limit) = limit else { continue };
+            if used >= at * limit && state.gateway.first_alert(&format!("{label}:{unit}"), start) {
+                append(
+                    state,
+                    ModelActivity::Alert {
+                        period: label.clone(),
+                        unit: unit.to_owned(),
+                        used,
+                        limit,
+                    },
+                );
+            }
         }
     }
 }
 
 fn record(state: &TurnState, call: &ModelCall) {
-    append(state, ModelActivity::Call(call.clone()));
+    append(state, ModelActivity::Call(Box::new(call.clone())));
 }
 
 fn append(state: &TurnState, activity: ModelActivity) {
@@ -3193,7 +4647,10 @@ mod tests {
             header: header.map(str::to_owned),
             compat: Compat::Off,
             control_plane: None,
+            auth: None,
             audience: None,
+            token_proxy: None,
+            allowed_routes: Vec::new(),
         }
     }
 
@@ -3745,6 +5202,8 @@ mod tests {
             issuer: "https://by.example.com",
             tenant: "acme",
             by_branch: "app/fix",
+            by_dag: Some("app/root"),
+            subject: "alice@acme.example",
             turn: 3,
             deadline_ms,
         };
@@ -3765,11 +5224,29 @@ mod tests {
         assert_eq!(claims.sub, "branchyard:acme");
         assert_eq!(claims.by_tenant, "acme");
         assert_eq!(claims.by_branch, "app/fix");
+        assert_eq!(claims.by_dag.as_deref(), Some("app/root"));
+        assert_eq!(claims.by_actor.as_deref(), Some("alice@acme.example"));
+        assert_eq!(
+            claims.act,
+            Some(keys::ActorClaim {
+                sub: "alice@acme.example".into()
+            })
+        );
         assert_eq!(claims.by_turn, "3");
         assert_eq!(claims.by_purpose.as_deref(), Some("aiplex"));
         assert!(claims.by_grants.is_empty() && claims.by_models.is_none());
         assert!(claims.by_network.is_none() && claims.by_delegation.is_none());
         assert!(claims.by_manifest.is_none());
+        // Blank subject omits by_actor and act.
+        let anonymous = Signing {
+            by_dag: None,
+            subject: "   ",
+            ..turn(None)
+        };
+        let anon_claims = signed_claims(&anonymous, "https://aiplex.example.com", now).unwrap();
+        assert_eq!(anon_claims.by_dag, None);
+        assert_eq!(anon_claims.by_actor, None);
+        assert_eq!(anon_claims.act, None);
         // Two tokens, two ids.
         let again = signed_claims(&turn(None), "https://aiplex.example.com", now).unwrap();
         assert_ne!(claims.jti, again.jti);
@@ -3827,5 +5304,134 @@ mod tests {
         let (request, answer) = exchange(b"");
         assert!(request.is_none());
         assert!(answer.is_empty());
+    }
+
+    #[test]
+    fn genai_and_businessaicode_routes_models_headers_and_retry_after_work() {
+        assert_eq!(
+            route("/genai/v1beta/models/gemini-2.5-pro:generateContent"),
+            Some((
+                Api::Genai,
+                "/v1beta/models/gemini-2.5-pro:generateContent".into(),
+                None
+            ))
+        );
+        assert_eq!(
+            route("/google-businessaicode/v1beta/projects/p/locations/global:generateContent"),
+            Some((
+                Api::BusinessAiCode,
+                "/v1beta/projects/p/locations/global:generateContent".into(),
+                None
+            ))
+        );
+        assert_eq!(
+            route("/businessaicode/v1alpha:fetchLicenses"),
+            Some((Api::BusinessAiCode, "/v1alpha:fetchLicenses".into(), None))
+        );
+        for (method, path) in [
+            ("GET", "/v1beta/models"),
+            ("POST", "/v1beta/models/gemini-2.5-pro:generateContent"),
+            (
+                "POST",
+                "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+            ),
+            (
+                "POST",
+                "/v1beta1/projects/p/locations/l/publishers/google/models/gemini-2.5-flash:generateContent",
+            ),
+            (
+                "POST",
+                "/v1/projects/p/locations/l/publishers/google/models/gemini-2.5-flash:generateContent",
+            ),
+            ("POST", "/v1beta/projects/p/locations/global:generateContent"),
+            ("GET", "/v1alpha/projects/p/locations/global:fetchQuotaStatus"),
+            ("GET", "/v1alpha:fetchLicenses"),
+            ("GET", "/v1beta:fetchLicenses"),
+            ("POST", "/v1main:recordTelemetry"),
+        ] {
+            assert!(listed_route(Api::Genai, method, path), "{method} {path}");
+            assert!(
+                listed_route(Api::BusinessAiCode, method, path),
+                "{method} {path}"
+            );
+        }
+        for (method, path) in [
+            ("POST", "/mcp"),
+            ("POST", "/v1beta/models/:generateContent"),
+            ("POST", "/v1beta/models/gemini-2.5-pro:"),
+            ("POST", "/v0.1/servers:list"),
+            ("DELETE", "/v1beta/models/gemini-2.5-pro"),
+        ] {
+            assert!(!listed_route(Api::Genai, method, path), "{method} {path}");
+        }
+        assert_eq!(
+            extract_request_model(
+                Api::Genai,
+                "/v1beta/models/gemini-2.5-pro:generateContent",
+                Some(&json!({"contents": []}))
+            ),
+            "gemini-2.5-pro"
+        );
+        assert_eq!(
+            extract_request_model(
+                Api::BusinessAiCode,
+                "/v1beta/projects/p/locations/global:generateContent",
+                Some(&json!({"aicode": {"experience": "models/gemini-2.5-pro"}, "contents": []}))
+            ),
+            "gemini-2.5-pro"
+        );
+        assert!(is_model_less_control_rpc(
+            Api::BusinessAiCode,
+            "GET",
+            "/v1alpha:fetchLicenses"
+        ));
+        assert!(is_model_less_control_rpc(
+            Api::BusinessAiCode,
+            "POST",
+            "/v1main:recordTelemetry"
+        ));
+        // x-goog-api-key accepted locally and stripped upstream; token-proxy sends no Authorization.
+        let req = Request {
+            method: "POST".into(),
+            target: "/genai/v1beta/models/gemini-2.5-pro:generateContent".into(),
+            headers: vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("x-goog-api-key".into(), "turn-secret".into()),
+            ],
+            body: b"{}".to_vec(),
+        };
+        assert_eq!(presented(&req), Some("turn-secret"));
+        let mut tp_backend = governed(Api::Genai);
+        tp_backend.auth = Some(super::super::BackendAuth::TokenProxy);
+        let tp_headers = upstream_headers(&req, &tp_backend, "", &attribution());
+        assert!(!tp_headers
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("authorization")
+                || n.eq_ignore_ascii_case("x-goog-api-key")));
+        let plain_genai =
+            upstream_headers(&req, &plain(Api::Genai, None), "goog-k", &attribution());
+        assert!(plain_genai
+            .iter()
+            .any(|(n, v)| n == "x-goog-api-key" && v == "goog-k"));
+        assert!(!plain_genai.iter().any(|(_, v)| v == "turn-secret"));
+        // Retry-After fractional and ms parsing.
+        assert_eq!(
+            parse_retry_after_seconds(&[("Retry-After".into(), "1.5".into())]),
+            Some(1.5)
+        );
+        assert_eq!(
+            parse_retry_after_seconds(&[("retry-after-ms".into(), "2500".into())]),
+            Some(2.5)
+        );
+        assert!(retry_after_ok("1.5"));
+        // Custom tags merge with built-in by_* and sj_run winning.
+        let mut extra = std::collections::BTreeMap::new();
+        extra.insert("env".into(), "prod".into());
+        extra.insert("by_branch".into(), "forged".into());
+        extra.insert("sj_run".into(), "forged".into());
+        assert_eq!(
+            tags_full("main-task", 2, "gemini-cli", Some("root"), Some("run-9"), &extra).as_deref(),
+            Some("by_branch=main-task,by_turn=2,by_harness=gemini-cli,by_dag=root,sj_run=run-9,env=prod")
+        );
     }
 }

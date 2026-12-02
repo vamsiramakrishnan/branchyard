@@ -391,6 +391,13 @@ impl Acp {
         self
     }
 
+    /// Clear any pinned `auth_method` (used when the harness authenticates
+    /// through an LLM gateway rather than a provider API-key method).
+    pub fn without_auth_method(mut self) -> Self {
+        self.auth_method = None;
+        self
+    }
+
     /// Send `meta` as `_meta` on `session/new`, `session/resume` and
     /// `session/load`, for agent-specific session options a profile pins.
     pub fn with_session_meta(mut self, meta: Value) -> Self {

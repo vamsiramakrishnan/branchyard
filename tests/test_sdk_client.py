@@ -9,12 +9,16 @@ Run: `python tests/test_sdk_client.py`.
 
 import base64
 import contextlib
+import datetime
+import email.utils
 import inspect
 import json
+import math
 import os
 import re
 import select
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -4288,6 +4292,412 @@ class RouteParity(unittest.TestCase):
                     with contextlib.suppress(bc.TransportError):
                         call(client, repo)
                     self.assertTrue(any(pattern.match(path) for path in seen), f"{route}: requested {seen}")
+
+
+class AiplexAndQuotaErrors(unittest.TestCase):
+    """AIPlex QuotaPlex refusals, float/JSON Retry-After parsing, and ModelCall inspection."""
+
+    def test_quota_budget_exhausted_codes_map_to_quota_exceeded_error(self) -> None:
+        self.assertIs(bm.QuotaExceededError, bc.QuotaExceededError)
+        self.assertIs(bm.ModelCall, bc.ModelCall)
+        for code in (
+            "quota_exceeded",
+            "rate_limited",
+            "QUOTA_BUDGET_EXHAUSTED",
+            "quota_budget_exhausted",
+            "aiplex_quota_exhausted",
+        ):
+            err = bc.error_for_code(
+                code,
+                "budget exhausted",
+                {"aiplex_request_id": "req-42", "retry_after": 1.5},
+                status=429,
+            )
+            self.assertIsInstance(err, bc.QuotaExceededError, code)
+            self.assertEqual(err.retry_after, 1.5)
+            self.assertEqual(err.aiplex_request_id, "req-42")
+        self.assertEqual(
+            bc.error_for_code("QUOTA_BUDGET_EXHAUSTED", "spent").aiplex_error_code,
+            "QUOTA_BUDGET_EXHAUSTED",
+        )
+        self.assertEqual(
+            bc.error_for_code("aiplex_quota_exhausted", "spent").aiplex_error_code,
+            "QUOTA_BUDGET_EXHAUSTED",
+        )
+        self.assertIsNone(bc.error_for_code("quota_exceeded", "local cap").aiplex_error_code)
+        # An unmapped code whose detail names QUOTA_BUDGET_EXHAUSTED also becomes QuotaExceededError.
+        via_detail = bc.error_for_code(
+            "refused",
+            "refused by aiplex",
+            {"control_plane": {"plane": "aiplex", "error_code": "QUOTA_BUDGET_EXHAUSTED", "request_id": "req-99"}},
+            status=429,
+        )
+        self.assertIsInstance(via_detail, bc.QuotaExceededError)
+        self.assertEqual(via_detail.aiplex_error_code, "QUOTA_BUDGET_EXHAUSTED")
+        self.assertEqual(via_detail.aiplex_request_id, "req-99")
+
+    def test_retry_after_parses_int_float_json_and_survives_malformed_values(self) -> None:
+        # Float and int headers (case-insensitive) and Retry-After-Ms.
+        err_float = bc.error_for(
+            429,
+            _error("QUOTA_BUDGET_EXHAUSTED", "exhausted", {"aiplex_request_id": "req-1"}),
+            {"Retry-After": "1.5", "X-Aiplex-Error-Code": "QUOTA_BUDGET_EXHAUSTED"},
+        )
+        self.assertIsInstance(err_float, bc.QuotaExceededError)
+        self.assertEqual(err_float.retry_after, 1.5)
+        self.assertEqual(err_float.aiplex_error_code, "QUOTA_BUDGET_EXHAUSTED")
+        self.assertEqual(err_float.aiplex_request_id, "req-1")
+
+        err_ms = bc.error_for(
+            429,
+            _error("rate_limited", "slow down"),
+            {"retry-after-ms": "2500", "X-Aiplex-Request-Id": "req-ms"},
+        )
+        self.assertEqual(err_ms.retry_after, 2.5)
+        self.assertEqual(err_ms.aiplex_request_id, "req-ms")
+
+        # Structured JSON retry_after and retry_after_seconds in error and detail.
+        err_json = bc.error_for(
+            429,
+            {"error": {"code": "quota_exceeded", "message": "cap", "retry_after_seconds": "0.75"}},
+            {"Retry-After": "not-a-number"},
+        )
+        self.assertEqual(err_json.retry_after, 0.75)
+
+        err_detail = bc.error_for(
+            429,
+            _error("quota_budget_exhausted", "cap", {"retry_after": 12}),
+            {},
+        )
+        self.assertEqual(err_detail.retry_after, 12.0)
+
+        # Malformed values never raise and yield None.
+        for bad in ("", "   ", "abc", "-3", "-0.5", "nan", "inf", "-inf", True, False, ["1"], {"s": 1}):
+            err_bad = bc.error_for(
+                429,
+                _error("quota_exceeded", "cap", {"retry_after": bad}),
+                {"Retry-After": str(bad) if isinstance(bad, str) else ""},
+            )
+            self.assertIsNone(err_bad.retry_after, repr(bad))
+            direct = bc.QuotaExceededError("quota_exceeded", "cap", retry_after=bad)
+            self.assertIsNone(direct.retry_after, repr(bad))
+
+    def test_branch_failed_operation_failed_and_cli_errors_expose_aiplex_fields(self) -> None:
+        op_failed = bc.Operation(
+            {
+                "id": "op-q",
+                "state": "failed",
+                "error": {
+                    "code": "QUOTA_BUDGET_EXHAUSTED",
+                    "message": "budget spent",
+                    "detail": {"aiplex_request_id": "req-op", "retry_after": "4.25"},
+                },
+            }
+        )
+        op_err = bc.OperationFailedError(op_failed)
+        self.assertEqual(op_err.aiplex_error_code, "QUOTA_BUDGET_EXHAUSTED")
+        self.assertEqual(op_err.aiplex_request_id, "req-op")
+        self.assertEqual(op_err.retry_after, 4.25)
+
+        branch_op = bc.Operation(
+            {
+                "id": "op-b",
+                "state": "succeeded",
+                "result": {
+                    "branches": [
+                        {
+                            "name": "worker-1",
+                            "status": {
+                                "state": "failed",
+                                "reason": "refused by aiplex (QUOTA_BUDGET_EXHAUSTED)",
+                                "aiplex_error_code": "QUOTA_BUDGET_EXHAUSTED",
+                                "aiplex_request_id": "req-branch-7",
+                                "retry_after": 15.5,
+                            },
+                        }
+                    ]
+                },
+            }
+        )
+        br_err = bc.BranchFailedError(branch_op)
+        self.assertEqual(br_err.aiplex_error_code, "QUOTA_BUDGET_EXHAUSTED")
+        self.assertEqual(br_err.aiplex_request_id, "req-branch-7")
+        self.assertEqual(br_err.retry_after, 15.5)
+        self.assertEqual(br_err.branch_status.aiplex_error_code, "QUOTA_BUDGET_EXHAUSTED")
+        self.assertEqual(br_err.branch_status.aiplex_request_id, "req-branch-7")
+        self.assertEqual(br_err.branch_status.retry_after, 15.5)
+
+        # CLI `branchyard._run` raises QuotaExceededError with the same fields.
+        proc = bm.subprocess.CompletedProcess(
+            args=["by", "inspect", "--json"],
+            returncode=4,
+            stdout=json.dumps(
+                {
+                    "error": {
+                        "kind": "QUOTA_BUDGET_EXHAUSTED",
+                        "message": "quota spent",
+                        "detail": {"aiplex_request_id": "req-cli-3", "retry_after_seconds": 9.5},
+                    }
+                }
+            ),
+            stderr="",
+        )
+        with (
+            mock.patch.object(bm.subprocess, "run", return_value=proc),
+            self.assertRaises(bm.QuotaExceededError) as raised,
+        ):
+            bm.inspect("worker-1")
+        self.assertEqual(raised.exception.aiplex_error_code, "QUOTA_BUDGET_EXHAUSTED")
+        self.assertEqual(raised.exception.aiplex_request_id, "req-cli-3")
+        self.assertEqual(raised.exception.retry_after, 9.5)
+
+    def test_model_call_events_and_inspection_expose_aiplex_metadata(self) -> None:
+        raw_call = {
+            "kind": "call",
+            "model": "claude-sonnet-4-6",
+            "api": "anthropic",
+            "decision": "refused",
+            "status": 429,
+            "latency_ms": 4,
+            "streamed": False,
+            "backend": "aiplex-anthropic",
+            "reason": "refused by aiplex (QUOTA_BUDGET_EXHAUSTED)",
+            "retry_after": "30",
+            "control_plane": {
+                "plane": "aiplex",
+                "call_id": "AAECAwQFBgcICQoLDA0ODw",
+                "request_id": "req-17",
+                "error_code": "QUOTA_BUDGET_EXHAUSTED",
+            },
+        }
+        http_entry = bc.FeedEntry({"seq": 1, "branch": "b", "at_ms": 100, "activity": {"model": raw_call}})
+        cli_event = {"at_ms": 100, "activity": "model", "model": raw_call}
+        call = http_entry.model_call
+        assert call is not None
+        self.assertIsInstance(call, dict)
+        self.assertEqual(call.aiplex_error_code, "QUOTA_BUDGET_EXHAUSTED")
+        self.assertEqual(call.aiplex_request_id, "req-17")
+        self.assertEqual(call.call_id, "AAECAwQFBgcICQoLDA0ODw")
+        self.assertEqual(call.retry_after, 30.0)
+
+        page = bc.BranchEvents(
+            {"events": [dict(http_entry), {"at_ms": 101, "activity": {"prompt": "hi"}}], "cursor": 2}
+        )
+        self.assertEqual(len(page.model_calls), 1)
+        self.assertEqual(page.model_calls[0].aiplex_request_id, "req-17")
+
+        cli_page = bm.EventPage(branch="b", events=[cli_event], next_cursor=1, total=1)
+        self.assertEqual(len(cli_page.model_calls), 1)
+        self.assertEqual(cli_page.model_calls[0].aiplex_error_code, "QUOTA_BUDGET_EXHAUSTED")
+
+        status_payload = {
+            "state": "failed",
+            "aiplex_error_code": "QUOTA_BUDGET_EXHAUSTED",
+            "aiplex_request_id": "req-insp",
+            "retry_after": 2.25,
+        }
+        http_insp = bc.Inspection({**KID_INSPECTION, "status": status_payload})
+        cli_insp = bm._make(bm.Inspection, {**KID_INSPECTION, "status": status_payload})
+        for insp in (http_insp, cli_insp):
+            self.assertEqual(insp.aiplex_error_code, "QUOTA_BUDGET_EXHAUSTED")
+            self.assertEqual(insp.aiplex_request_id, "req-insp")
+            self.assertEqual(insp.retry_after, 2.25)
+
+    def test_repro_sdk_parse_retry_after_huge_int_overflow_error(self) -> None:
+        for huge in (10**400, "9" * 400, "1e300", 86401):
+            err = bc.error_for(
+                429,
+                {"error": {"code": "quota_exceeded", "message": "cap", "retry_after": huge}},
+            )
+            self.assertIsInstance(err, bc.QuotaExceededError)
+            self.assertIsNone(err.retry_after, repr(huge))
+        # -0.0 normalizes to +0.0.
+        for neg_zero in (-0.0, "-0.0"):
+            err_zero = bc.error_for(
+                429,
+                {"error": {"code": "quota_exceeded", "message": "cap", "retry_after": neg_zero}},
+            )
+            assert err_zero.retry_after is not None
+            self.assertEqual(err_zero.retry_after, 0.0)
+            self.assertEqual(math.copysign(1.0, err_zero.retry_after), 1.0)
+
+    def test_repro_sdk_retry_after_ms_misinterprets_http_date_as_milliseconds(self) -> None:
+        future = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=60)
+        http_date = email.utils.format_datetime(future, usegmt=True)
+        err = bc.error_for(
+            429,
+            {"error": {"code": "rate_limited", "message": "slow down"}},
+            {"Retry-After-Ms": http_date},
+        )
+        self.assertIsNone(err.retry_after)
+
+    def test_repro_sdk_local_run_drops_quota_exceeded_and_aiplex_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            local = bc.Local(tmp, by="by")
+            fake_proc = subprocess.CompletedProcess(
+                args=["by", "inspect", "--json"],
+                returncode=4,
+                stdout=json.dumps(
+                    {
+                        "error": {
+                            "kind": "refused",
+                            "message": "refused by aiplex (QUOTA_BUDGET_EXHAUSTED)",
+                            "aiplex_error_code": "QUOTA_BUDGET_EXHAUSTED",
+                            "aiplex_request_id": "req-local-77",
+                            "retry_after": 25.5,
+                        }
+                    }
+                ).encode("utf-8"),
+                stderr=b"",
+            )
+            with (
+                mock.patch.object(bc.subprocess, "run", return_value=fake_proc),
+                self.assertRaises(bc.QuotaExceededError) as ctx,
+            ):
+                local.run("inspect")
+            self.assertEqual(ctx.exception.aiplex_error_code, "QUOTA_BUDGET_EXHAUSTED")
+            self.assertEqual(ctx.exception.aiplex_request_id, "req-local-77")
+            self.assertEqual(ctx.exception.retry_after, 25.5)
+
+    def test_repro_sdk_null_json_fields_become_literal_none_string(self) -> None:
+        payload = json.dumps(
+            {
+                "error": {
+                    "kind": None,
+                    "code": "QUOTA_BUDGET_EXHAUSTED",
+                    "message": None,
+                    "retry_after": 10,
+                }
+            }
+        )
+        proc = subprocess.CompletedProcess(
+            args=["by", "inspect", "--json"],
+            returncode=4,
+            stdout=payload,
+            stderr="",
+        )
+        with (
+            mock.patch.object(bm.subprocess, "run", return_value=proc),
+            self.assertRaises(bm.QuotaExceededError) as ctx,
+        ):
+            bm.inspect("worker-1")
+        self.assertEqual(ctx.exception.code, "QUOTA_BUDGET_EXHAUSTED")
+        self.assertEqual(ctx.exception.message, "QUOTA_BUDGET_EXHAUSTED")
+        self.assertEqual(ctx.exception.retry_after, 10.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            local = bc.Local(tmp, by="by")
+            local_proc = subprocess.CompletedProcess(
+                args=["by", "inspect", "--json"],
+                returncode=4,
+                stdout=json.dumps({"error": {"kind": None, "message": None}}).encode("utf-8"),
+                stderr=b"",
+            )
+            with (
+                mock.patch.object(bc.subprocess, "run", return_value=local_proc),
+                self.assertRaises(bc.BranchyardError) as local_ctx,
+            ):
+                local.run("inspect")
+            self.assertEqual(local_ctx.exception.code, "error")
+            self.assertEqual(local_ctx.exception.message, "error")
+
+    def test_repro_sdk_http_error_for_null_code_becomes_literal_none_string(self) -> None:
+        for bad_body in (
+            {"error": {"code": None, "message": None}},
+            {"error": {"code": "   ", "message": "oops"}},
+            {"error": {"code": 123, "message": "oops"}},
+        ):
+            err = bc.error_for(429, bad_body)
+            self.assertIsInstance(err, bc.TransportError)
+        null_msg = bc.error_for(429, {"error": {"code": "quota_exceeded", "message": None}})
+        self.assertIsInstance(null_msg, bc.QuotaExceededError)
+        self.assertEqual(null_msg.message, "quota_exceeded")
+
+    def test_repro_sdk_lowercase_quota_budget_exhausted_drops_aiplex_error_code(self) -> None:
+        for spelling in ("quota_budget_exhausted", "Quota_Budget_Exhausted"):
+            err = bc.error_for_code(spelling, "spent")
+            self.assertIsInstance(err, bc.QuotaExceededError)
+            self.assertEqual(err.aiplex_error_code, "QUOTA_BUDGET_EXHAUSTED")
+
+    def test_repro_sdk_inspection_ignores_models_summary_fields(self) -> None:
+        payload = {
+            **KID_INSPECTION,
+            "status": {"state": "failed", "reason": "quota"},
+            "models": {
+                "aiplex_error_code": "QUOTA_BUDGET_EXHAUSTED",
+                "aiplex_request_id": "req-m-9",
+                "retry_after": 14.0,
+            },
+        }
+        http_insp = bc.Inspection(payload)
+        cli_insp = bm._make(bm.Inspection, payload)
+        for insp in (http_insp, cli_insp):
+            self.assertEqual(insp.aiplex_error_code, "QUOTA_BUDGET_EXHAUSTED")
+            self.assertEqual(insp.aiplex_request_id, "req-m-9")
+            self.assertEqual(insp.retry_after, 14.0)
+
+        last_payload = {
+            **KID_INSPECTION,
+            "status": {"state": "failed"},
+            "models": {
+                "last_aiplex_error_code": "QUOTA_BUDGET_EXHAUSTED",
+                "last_aiplex_request_id": "req-last-4",
+                "last_retry_after": 6.5,
+            },
+        }
+        for insp in (bc.Inspection(last_payload), bm._make(bm.Inspection, last_payload)):
+            self.assertEqual(insp.aiplex_error_code, "QUOTA_BUDGET_EXHAUSTED")
+            self.assertEqual(insp.aiplex_request_id, "req-last-4")
+            self.assertEqual(insp.retry_after, 6.5)
+
+        top_payload = {
+            **KID_INSPECTION,
+            "status": {"state": "failed"},
+            "aiplex_error_code": "QUOTA_BUDGET_EXHAUSTED",
+            "aiplex_request_id": "req-top-2",
+            "retry_after": 3.5,
+        }
+        for insp in (bc.Inspection(top_payload), bm._make(bm.Inspection, top_payload)):
+            self.assertEqual(insp.aiplex_error_code, "QUOTA_BUDGET_EXHAUSTED")
+            self.assertEqual(insp.aiplex_request_id, "req-top-2")
+            self.assertEqual(insp.retry_after, 3.5)
+
+    def test_safe_sdk_retry_after_nan_inf_negative_and_rfc2822_minus0000_tz_naive(self) -> None:
+        for bad in (
+            "NaN",
+            "nan",
+            "inf",
+            "-inf",
+            "Infinity",
+            "-5",
+            "-0.001",
+            "1e309",
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            -5,
+            "not-an-http-date",
+            "Sun, 99 Nov 2099 99:99:99 GMT",
+            "Wed, 21 Oct 2015 07:28:00 GMT",
+        ):
+            err = bc.error_for(
+                429,
+                {"error": {"code": "quota_exceeded", "message": "cap", "retry_after": bad}},
+                {"Retry-After": str(bad) if isinstance(bad, str) else ""},
+            )
+            self.assertIsNone(err.retry_after, f"expected None for {bad!r}")
+
+        future = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=120)
+        naive_rfc2822 = future.strftime("%a, %d %b %Y %H:%M:%S -0000")
+        err_ok = bc.error_for(
+            429,
+            {"error": {"code": "quota_exceeded", "message": "cap"}},
+            {"Retry-After": naive_rfc2822},
+        )
+        self.assertIsNotNone(err_ok.retry_after)
+        assert err_ok.retry_after is not None
+        self.assertGreater(err_ok.retry_after, 60.0)
+        self.assertLessEqual(err_ok.retry_after, 130.0)
 
 
 if __name__ == "__main__":

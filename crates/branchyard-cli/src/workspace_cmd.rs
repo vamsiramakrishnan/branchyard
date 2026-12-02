@@ -596,6 +596,32 @@ fn repository_root() -> Result<PathBuf, Failure> {
     Ok(commands::open()?.root().to_path_buf())
 }
 
+/// Trust-store key for a repository's `[models]` host commands (`key_command`
+/// and managed `token_proxy`).
+pub(crate) fn models_trust_key(root: &Path) -> String {
+    format!("{}#models", canonical(root).display())
+}
+
+/// Digest of `[models]` host commands when at least one comes from the
+/// repository's own `branchyard.toml` (`Source::Project`).
+pub(crate) fn project_models_commands_digest(effective: &config::Effective) -> Option<String> {
+    effective.project_models_commands_digest.clone()
+}
+
+/// Whether `[models]` host commands for `root` are allowed to run: true when
+/// `[models]` has no commands, when they come from the user's own config, or
+/// when `trusted-workspaces.json` matches the current `commands_digest()`.
+pub(crate) fn models_commands_trusted(root: &Path, effective: &config::Effective) -> bool {
+    let Some(digest) = project_models_commands_digest(effective) else {
+        return true;
+    };
+    trusted_digest(TrustSection::Repositories, &models_trust_key(root))
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some(digest.as_str())
+}
+
 fn trust_command(json: bool) -> Outcome {
     if in_harness().is_some() {
         return Err(Report::new(
@@ -607,7 +633,32 @@ fn trust_command(json: bool) -> Outcome {
         .into());
     }
     let root = repository_root()?;
-    let Some(resolved) = resolve(&root)? else {
+    let resolved = resolve(&root)?;
+    let models_digest = branchyard::configure::configuration(&root)
+        .ok()
+        .flatten()
+        .and_then(|eff| project_models_commands_digest(&eff));
+    if let Some(digest) = &models_digest {
+        record_trust(TrustSection::Repositories, &models_trust_key(&root), digest)?;
+    }
+    let Some(resolved) = resolved else {
+        if let Some(digest) = models_digest {
+            let root = canonical(&root);
+            if json {
+                return print(&to_json(&json!({
+                    "root": root,
+                    "digest": digest,
+                    "trusted": true,
+                    "needed": true,
+                    "trust_file": trust_file(),
+                })));
+            }
+            return print(&format!(
+                "trusted {}'s [models] commands as they are now (digest {}); a change to them asks again\n",
+                root.display(),
+                &digest[..12.min(digest.len())]
+            ));
+        }
         return Err(Report::new(
             "config",
             format!("{} has no [workspace] to trust", canonical(&root).display()),
@@ -619,16 +670,21 @@ fn trust_command(json: bool) -> Outcome {
         trust(&resolved)?;
     }
     if json {
+        let digest = if resolved.digest.is_empty() {
+            models_digest.as_deref().unwrap_or("")
+        } else {
+            &resolved.digest
+        };
         return print(&to_json(&json!({
             "root": resolved.root,
-            "digest": resolved.digest,
+            "digest": digest,
             "trusted": true,
-            "needed": resolved.trust != TrustState::NotNeeded,
+            "needed": resolved.trust != TrustState::NotNeeded || models_digest.is_some(),
             "trust_file": trust_file(),
         })));
     }
     match resolved.trust {
-        TrustState::NotNeeded => print(&format!(
+        TrustState::NotNeeded if models_digest.is_none() => print(&format!(
             "{}'s [workspace] needs no trust: {}\n",
             resolved.root.display(),
             match resolved.origin {
@@ -636,11 +692,19 @@ fn trust_command(json: bool) -> Outcome {
                 WorkspaceOrigin::Project => "it runs no commands",
             }
         )),
+        TrustState::NotNeeded => {
+            let digest = models_digest.as_deref().unwrap_or("");
+            print(&format!(
+                "trusted {}'s [models] commands as they are now (digest {}); a change to them asks again\n",
+                resolved.root.display(),
+                &digest[..12.min(digest.len())]
+            ))
+        }
         _ => print(&format!(
             "{}trusted {} as it is now (digest {}); a change to it asks again\n",
             describe(&resolved),
             resolved.root.display(),
-            &resolved.digest[..12]
+            &resolved.digest[..12.min(resolved.digest.len())]
         )),
     }
 }
@@ -648,10 +712,12 @@ fn trust_command(json: bool) -> Outcome {
 fn untrust_command(json: bool) -> Outcome {
     let root = canonical(&repository_root()?);
     let mut file = read_trust()?;
-    let removed = file
+    let removed_ws = file
         .repositories
         .remove(&root.display().to_string())
         .is_some();
+    let removed_models = file.repositories.remove(&models_trust_key(&root)).is_some();
+    let removed = removed_ws || removed_models;
     if removed {
         file.version = TRUST_VERSION;
         write_trust(&file)?;

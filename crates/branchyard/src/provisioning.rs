@@ -343,6 +343,7 @@ fn own_instructions(
 pub(crate) struct Access<'a> {
     pub policy: &'a crate::Policy,
     pub model_gateway: Option<branchyard_provision::models::ModelGateway>,
+    pub telemetry: Option<branchyard_provision::Telemetry>,
     /// The tokens of the yard's control-plane backends, each with a backend
     /// it is the key of (`models::Gateway::control_plane_tokens`): a secret
     /// whose value holds one is withheld from the harness, whatever the
@@ -397,6 +398,7 @@ pub(crate) fn prepare(
     let Access {
         policy,
         model_gateway,
+        telemetry: gateway_telemetry,
         guarded,
     } = access;
     let Standing {
@@ -557,7 +559,7 @@ pub(crate) fn prepare(
         ),
         model: spec.model.clone(),
         effort: spec.effort,
-        telemetry: spec.telemetry.clone(),
+        telemetry: spec.telemetry.clone().or(gateway_telemetry),
         permissions: Some(crate::policy::permissions(policy, by)),
         installed: private.map(apply::installed).unwrap_or_default(),
         subprocess_isolation: !placement::sandboxed(record.provider.as_ref())

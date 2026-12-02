@@ -9,29 +9,18 @@
 //! starts, in this process, and never given to a harness.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use branchyard::models::{self, Gateway, ModelActivity, UsageRecord};
 use branchyard::{Activity, RecordedEvent};
-use branchyard_setup::config::ProjectConfig;
 use serde_json::{json, Value};
 
-use crate::commands::{open, print, Env, Failure, Outcome, Target};
+use crate::commands::{open, print, Env, Outcome, Target};
 use crate::render;
 
 /// Whether this process runs inside a harness on a branch, where its
 /// environment holds the turn's token and `by` acts through its engine.
 pub(crate) fn inside_branch() -> bool {
     std::env::var_os("BRANCHYARD_BRANCH").is_some_and(|v| !v.is_empty())
-}
-
-/// The configuration of the yard at `root`: `None` without a file, or
-/// inside a harness on a branch (whose `by` acts through its engine).
-pub(crate) fn config(root: &Path) -> Result<Option<ProjectConfig>, Failure> {
-    if inside_branch() {
-        return Ok(None);
-    }
-    Ok(branchyard::configure::configuration(root)?.map(|effective| effective.config))
 }
 
 /// Where the secret `name` is: its `[secrets]` entry's variable or file
@@ -72,12 +61,29 @@ pub fn main(env: &Env, target: &Target, period: &str, as_json: bool) -> Outcome 
         Some(month) => month,
         None => models::summarize(&yard.model_usage(month)?).0,
     };
+    let window_statuses = match &gateway {
+        Some(g) if !g.budget.windows.is_empty() => {
+            let earliest = g
+                .budget_window_statuses(&[], now)
+                .iter()
+                .map(|s| s.start_ms)
+                .min()
+                .unwrap_or(now);
+            let w_rows = if since <= earliest {
+                rows.clone()
+            } else {
+                yard.model_usage(earliest)?
+            };
+            g.budget_window_statuses(&w_rows, now)
+        }
+        _ => Vec::new(),
+    };
     if as_json {
         let value = json!({
             "configured": gateway.is_some(),
             "backends": gateway.as_ref().map(|g| backends_json(g)).unwrap_or_default(),
             "routes": gateway.as_ref().map(|g| routes_json(g)).unwrap_or_default(),
-            "budget": gateway.as_ref().map(|g| budget_json(g, &today, &this_month)),
+            "budget": gateway.as_ref().map(|g| budget_json(g, &today, &this_month, &window_statuses)),
             "audit": gateway.as_ref().map(|g| g.audit.to_string()),
             "period": period,
             "since_ms": since,
@@ -97,13 +103,40 @@ pub fn main(env: &Env, target: &Target, period: &str, as_json: bool) -> Outcome 
             out.push_str(&style.paint(render::Tone::Bold, "backends"));
             out.push('\n');
             for b in &gateway.backends {
-                let key = match (&b.audience, &b.key) {
-                    (Some(audience), _) => format!("a token the server signs, for {audience}"),
-                    (None, Some(source)) => match source.read() {
+                let key = match (b.auth, &b.audience, &b.key) {
+                    (Some(models::BackendAuth::TurnToken), Some(audience), _) => {
+                        format!("a token the server signs, for {audience}")
+                    }
+                    (Some(models::BackendAuth::TokenProxy), _, _) => match &b.token_proxy {
+                        Some(tp) => {
+                            let inferred =
+                                branchyard_setup::config::extract_access_point_slug(&b.url);
+                            let ap = tp.access_point.as_deref().or(inferred).unwrap_or("");
+                            let cmd = if ap.is_empty() {
+                                "aiplex auth token-proxy".to_owned()
+                            } else {
+                                format!("aiplex auth token-proxy {ap}")
+                            };
+                            if gateway.commands_trusted() {
+                                format!("token-proxy ({cmd})")
+                            } else {
+                                format!(
+                                    "token-proxy ({cmd}; untrusted project command — run by workspace trust)"
+                                )
+                            }
+                        }
+                        None => "token-proxy (loopback)".to_owned(),
+                    },
+                    (_, _, Some(source @ models::KeySource::Command(_)))
+                        if !gateway.commands_trusted() =>
+                    {
+                        format!("key {source} (untrusted project command — run by workspace trust)")
+                    }
+                    (_, _, Some(source)) => match gateway.read_backend_key(b) {
                         Ok(_) => format!("key {source}"),
                         Err(why) => format!("key {source} ({why})"),
                     },
-                    (None, None) => "no key".to_owned(),
+                    (_, _, None) => "no key".to_owned(),
                 };
                 let plane = match b.control_plane {
                     Some(plane) => format!("  control plane {plane}"),
@@ -121,7 +154,7 @@ pub fn main(env: &Env, target: &Target, period: &str, as_json: bool) -> Outcome 
                     out.push_str(&format!("  {:<14} {}\n", r.model, route_line(r)));
                 }
             }
-            let lines = budget_lines(gateway, &today, &this_month);
+            let lines = budget_lines(gateway, &today, &this_month, &window_statuses);
             if !lines.is_empty() {
                 out.push_str(&style.paint(render::Tone::Bold, "budget"));
                 out.push('\n');
@@ -207,6 +240,7 @@ fn budget_lines(
     gateway: &Gateway,
     today: &models::UsageTotals,
     month: &models::UsageTotals,
+    windows: &[models::BudgetWindowStatus],
 ) -> Vec<String> {
     let b = &gateway.budget;
     let mut lines = Vec::new();
@@ -244,6 +278,29 @@ fn budget_lines(
             render::tokens(limit)
         ));
     }
+    for w in windows {
+        if let Some(limit) = w.limit_usd {
+            lines.push(format!(
+                "window {} ({}, {}) {} of {} ({})",
+                w.name,
+                w.kind,
+                w.partition,
+                render::usd(w.cost_usd),
+                render::usd(limit),
+                share(w.cost_usd, limit)
+            ));
+        }
+        if let Some(limit) = w.limit_tokens {
+            lines.push(format!(
+                "window {} ({}, {}) {} of {} tokens",
+                w.name,
+                w.kind,
+                w.partition,
+                render::tokens(w.tokens),
+                render::tokens(limit)
+            ));
+        }
+    }
     if !lines.is_empty() {
         lines.push(format!(
             "alert at {:.0}%",
@@ -259,15 +316,27 @@ fn backends_json(gateway: &Gateway) -> Value {
             .backends
             .iter()
             .map(|b| {
-                json!({
+                let key_set = match &b.key {
+                    Some(models::KeySource::Command(_)) if !gateway.commands_trusted() => false,
+                    Some(_) => gateway.read_backend_key(b).is_ok(),
+                    None => false,
+                };
+                let mut obj = json!({
                     "name": b.name,
                     "api": b.api,
                     "url": b.url,
                     "key": b.key.as_ref().map(ToString::to_string),
-                    "key_set": b.key.as_ref().is_some_and(|k| k.read().is_ok()),
+                    "key_set": key_set,
                     "control_plane": b.control_plane,
                     "audience": b.audience,
-                })
+                });
+                if let Some(auth) = b.auth {
+                    obj["auth"] = json!(auth);
+                }
+                if let Some(tp) = &b.token_proxy {
+                    obj["token_proxy"] = json!(tp);
+                }
+                obj
             })
             .collect(),
     )
@@ -295,8 +364,9 @@ fn budget_json(
     gateway: &Gateway,
     today: &models::UsageTotals,
     month: &models::UsageTotals,
+    windows: &[models::BudgetWindowStatus],
 ) -> Value {
-    json!({
+    let mut obj = json!({
         "daily_usd": gateway.budget.daily_usd,
         "monthly_usd": gateway.budget.monthly_usd,
         "daily_tokens": gateway.budget.daily_tokens,
@@ -304,7 +374,11 @@ fn budget_json(
         "alert_at": gateway.budget.alert_at.unwrap_or(0.8),
         "today": today,
         "this_month": month,
-    })
+    });
+    if !windows.is_empty() {
+        obj["windows"] = json!(windows);
+    }
+    obj
 }
 
 /// What a branch's model access came to, from its events: as JSON and as
@@ -314,6 +388,9 @@ pub fn summary(events: &[RecordedEvent]) -> Option<(Value, String)> {
     let mut totals = models::UsageTotals::default();
     let mut refused: BTreeMap<String, u64> = BTreeMap::new();
     let mut tool_uses = 0u64;
+    let mut last_retry_after: Option<f64> = None;
+    let mut last_error_code: Option<String> = None;
+    let mut last_request_id: Option<String> = None;
     for event in events {
         let Activity::Model(activity) = &event.activity else {
             continue;
@@ -322,33 +399,48 @@ pub fn summary(events: &[RecordedEvent]) -> Option<(Value, String)> {
             ModelActivity::Gateway { .. } | ModelActivity::Direct { .. } => {
                 mode = Some(activity.as_ref())
             }
-            ModelActivity::Call(call) => match call.decision.as_str() {
-                "allowed" | "failed" if call.backend.is_some() => {
-                    totals.calls += 1;
-                    if let Some(interception) = &call.interception {
-                        tool_uses += interception.tool_uses.len() as u64;
-                    }
-                    if let Some(t) = &call.tokens {
-                        totals.input_tokens += t.input;
-                        totals.output_tokens += t.output;
-                        totals.cache_read_tokens += t.cache_read;
-                        totals.cache_write_tokens += t.cache_write + t.cache_write_1h;
-                    }
-                    match call.cost_usd {
-                        Some(cost) => totals.cost_usd += cost,
-                        None => totals.unpriced += 1,
-                    }
+            ModelActivity::Call(call) => {
+                if let Some(ra) = call.retry_after {
+                    last_retry_after = Some(ra);
                 }
-                "refused" => {
-                    let bucket = call
-                        .control_plane
-                        .as_ref()
-                        .and_then(|plane| plane.error_code.as_deref())
-                        .unwrap_or("control_plane");
-                    *refused.entry(bucket.to_owned()).or_default() += 1;
+                if let Some(code) = &call.aiplex_error_code {
+                    last_error_code = Some(code.clone());
                 }
-                other => *refused.entry(other.to_owned()).or_default() += 1,
-            },
+                if let Some(req_id) = &call.aiplex_request_id {
+                    last_request_id = Some(req_id.clone());
+                }
+                match call.decision.as_str() {
+                    "allowed" | "failed" if call.backend.is_some() => {
+                        totals.calls += 1;
+                        if let Some(interception) = &call.interception {
+                            tool_uses += interception.tool_uses.len() as u64;
+                        }
+                        if let Some(t) = &call.tokens {
+                            totals.input_tokens += t.input;
+                            totals.output_tokens += t.output;
+                            totals.cache_read_tokens += t.cache_read;
+                            totals.cache_write_tokens += t.cache_write + t.cache_write_1h;
+                        }
+                        match call.cost_usd {
+                            Some(cost) => totals.cost_usd += cost,
+                            None => totals.unpriced += 1,
+                        }
+                    }
+                    "refused" => {
+                        let bucket = call
+                            .aiplex_error_code
+                            .as_deref()
+                            .or_else(|| {
+                                call.control_plane
+                                    .as_ref()
+                                    .and_then(|plane| plane.error_code.as_deref())
+                            })
+                            .unwrap_or("control_plane");
+                        *refused.entry(bucket.to_owned()).or_default() += 1;
+                    }
+                    other => *refused.entry(other.to_owned()).or_default() += 1,
+                }
+            }
             ModelActivity::Alert { .. } => {}
         }
     }
@@ -366,7 +458,14 @@ pub fn summary(events: &[RecordedEvent]) -> Option<(Value, String)> {
         let parts: Vec<String> = refused.iter().map(|(k, n)| format!("{n} {k}")).collect();
         text.push_str(&format!("; refused {}", parts.join(", ")));
     }
-    let value = json!({
+    if let Some(ra) = last_retry_after {
+        if (ra.fract()).abs() < 1e-6 {
+            text.push_str(&format!("; retry after {}s", ra as u64));
+        } else {
+            text.push_str(&format!("; retry after {ra:.1}s"));
+        }
+    }
+    let mut value = json!({
         "mode": kind,
         "models": match mode { ModelActivity::Gateway { models, .. } => json!(models), _ => Value::Null },
         "reason": match mode { ModelActivity::Direct { reason, .. } => json!(reason), _ => Value::Null },
@@ -380,5 +479,14 @@ pub fn summary(events: &[RecordedEvent]) -> Option<(Value, String)> {
         "tool_uses": tool_uses,
         "refused": refused,
     });
+    if let Some(ra) = last_retry_after {
+        value["retry_after"] = json!(ra);
+    }
+    if let Some(code) = last_error_code {
+        value["aiplex_error_code"] = json!(code);
+    }
+    if let Some(req_id) = last_request_id {
+        value["aiplex_request_id"] = json!(req_id);
+    }
     Some((value, text))
 }

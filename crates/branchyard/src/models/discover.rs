@@ -164,6 +164,15 @@ pub struct Source {
     /// with another key of its own when it has one, and is skipped, saying
     /// so, when it has none.
     pub withheld: Vec<String>,
+    /// Whether this source points at a loopback `aiplex auth token-proxy`
+    /// (`auth = "token-proxy"` without managed `token_proxy`), which
+    /// injects the bearer token itself.
+    pub token_proxy_loopback: bool,
+    /// Whether this source uses a managed `token_proxy` started only during
+    /// a turn (`auth = "token-proxy"` with `[token_proxy]`).
+    pub managed_token_proxy: bool,
+    /// Whether host subprocesses (`KeySource::Command`) are trusted to run.
+    pub commands_trusted: bool,
 }
 
 /// The base URLs of the providers' own sources; the public APIs unless a
@@ -182,11 +191,17 @@ pub struct Bases {
 
 impl Default for Bases {
     fn default() -> Bases {
+        let from_catalog = |id: &str, fallback: &str| {
+            branchyard_harness::catalog::provider(id)
+                .and_then(|p| p.default_url.as_deref())
+                .unwrap_or(fallback)
+                .to_owned()
+        };
         Bases {
-            gemini: GEMINI_URL.to_owned(),
-            openai: OPENAI_URL.to_owned(),
-            anthropic: ANTHROPIC_URL.to_owned(),
-            zai: ZAI_URL.to_owned(),
+            gemini: from_catalog("genai", GEMINI_URL),
+            openai: from_catalog("openai", OPENAI_URL),
+            anthropic: from_catalog("anthropic", ANTHROPIC_URL),
+            zai: from_catalog("zai", ZAI_URL),
         }
     }
 }
@@ -195,9 +210,20 @@ impl Default for Bases {
 /// (their keys named by `key`, which resolves a variable or secret name to
 /// where it is), then each of `config`'s backends that names a key or is
 /// reachable without one. A source whose endpoint and key an earlier one
-/// shares is marked, so it is not listed twice.
-pub fn sources(config: &Config, bases: &Bases, key: impl Fn(&str) -> KeySource) -> Vec<Source> {
-    let named = |names: &[&str]| names.iter().map(|name| key(name)).collect::<Vec<_>>();
+/// shares is marked, so it is not listed twice. Untrusted `KeySource::Command`
+/// helpers are never executed when `!commands_trusted`.
+pub fn sources(
+    config: &Config,
+    bases: &Bases,
+    commands_trusted: bool,
+    key: impl Fn(&str) -> KeySource,
+) -> Vec<Source> {
+    let catalog_keys = |id: &str, fallback: &[&str]| -> Vec<KeySource> {
+        match branchyard_harness::catalog::provider(id) {
+            Some(p) if !p.env_keys.is_empty() => p.env_keys.iter().map(|n| key(n)).collect(),
+            _ => fallback.iter().map(|n| key(n)).collect(),
+        }
+    };
     let provider = |id: &str, kind: Kind, base: &str, keys: Vec<KeySource>| Source {
         id: id.to_owned(),
         kind,
@@ -210,19 +236,37 @@ pub fn sources(config: &Config, bases: &Bases, key: impl Fn(&str) -> KeySource) 
         control_plane: false,
         turn_token: false,
         withheld: Vec::new(),
+        token_proxy_loopback: false,
+        managed_token_proxy: false,
+        commands_trusted,
     };
     let mut found = vec![
-        provider("gemini", Kind::Gemini, &bases.gemini, named(&GEMINI_KEYS)),
-        provider("openai", Kind::Openai, &bases.openai, named(&OPENAI_KEYS)),
+        provider(
+            "gemini",
+            Kind::Gemini,
+            &bases.gemini,
+            catalog_keys("genai", &GEMINI_KEYS),
+        ),
+        provider(
+            "openai",
+            Kind::Openai,
+            &bases.openai,
+            catalog_keys("openai", &OPENAI_KEYS),
+        ),
         provider(
             "anthropic",
             Kind::Anthropic,
             &bases.anthropic,
-            named(&ANTHROPIC_KEYS),
+            catalog_keys("anthropic", &ANTHROPIC_KEYS),
         ),
         Source {
             versioned: true,
-            ..provider("zai", Kind::Openai, &bases.zai, named(&ZAI_KEYS))
+            ..provider(
+                "zai",
+                Kind::Openai,
+                &bases.zai,
+                catalog_keys("zai", &ZAI_KEYS),
+            )
         },
     ];
     for (name, backend) in &config.backends {
@@ -235,6 +279,7 @@ pub fn sources(config: &Config, bases: &Bases, key: impl Fn(&str) -> KeySource) 
         let kind = match backend.api {
             Api::Anthropic => Kind::Anthropic,
             Api::Openai => Kind::Openai,
+            Api::Genai | Api::BusinessAiCode => Kind::Gemini,
             Api::Generic => Kind::Generic,
         };
         // The `versioned` layer, set or implied by Z.ai's host, as the
@@ -246,20 +291,34 @@ pub fn sources(config: &Config, bases: &Bases, key: impl Fn(&str) -> KeySource) 
                     && Target::parse(url).is_ok_and(|t| super::is_zai_host(&t.host))
             }
         };
+        let mut backend_keys: Vec<KeySource> = backend.key.iter().map(|k| key(k)).collect();
+        if let Some(argv) = &backend.key_command {
+            backend_keys.push(KeySource::Command(argv.clone()));
+        }
+        let is_token_proxy = backend.auth == Some(super::BackendAuth::TokenProxy);
         found.push(Source {
             id: format!("backend:{name}"),
             kind,
             base: url.trim_end_matches('/').to_owned(),
-            keys: backend.key.iter().map(|k| key(k)).collect(),
+            keys: backend_keys,
             header: backend.header.clone(),
             backend: Some(name.clone()),
             duplicate_of: None,
             versioned,
             control_plane: backend.control_plane.is_some(),
-            turn_token: backend.auth.is_some(),
+            turn_token: backend.auth == Some(super::BackendAuth::TurnToken),
             withheld: Vec::new(),
+            token_proxy_loopback: is_token_proxy && backend.token_proxy.is_none(),
+            managed_token_proxy: is_token_proxy && backend.token_proxy.is_some(),
+            commands_trusted,
         });
     }
+    let read_safe = |ks: &KeySource| -> Result<String, String> {
+        if matches!(ks, KeySource::Command(_)) && !commands_trusted {
+            return Err("untrusted project command".into());
+        }
+        ks.read()
+    };
     // A control plane's token is sent only to a control plane's source. A
     // provider's own variable may hold a copy of it (`aiplex dev env`
     // exports the token as the SDKs' key variables too), and so may a plain
@@ -269,12 +328,14 @@ pub fn sources(config: &Config, bases: &Bases, key: impl Fn(&str) -> KeySource) 
         .backends
         .iter()
         .filter(|(_, backend)| backend.control_plane.is_some())
-        .filter_map(|(name, backend)| Some((name, key(backend.key.as_deref()?).read().ok()?)))
+        .filter_map(|(name, backend)| {
+            let ks = key(backend.key.as_deref()?);
+            Some((name, read_safe(&ks).ok()?))
+        })
         .collect();
     for source in found.iter_mut().filter(|s| !s.control_plane) {
         for candidate in std::mem::take(&mut source.keys) {
-            let plane = candidate
-                .read()
+            let plane = read_safe(&candidate)
                 .ok()
                 .and_then(|value| tokens.iter().find(|(_, token)| super::holds(&value, token)));
             match plane {
@@ -308,7 +369,7 @@ pub fn sources(config: &Config, bases: &Bases, key: impl Fn(&str) -> KeySource) 
 
 impl Source {
     /// The pricing catalog's API for this source's models: Gemini's and a
-    /// generic backend's are looked up as Claude's, then OpenAI's, which is
+    /// generic backend's are looked up across the catalog's families, which is
     /// how the gateway prices a generic backend's calls.
     pub fn api(&self) -> Api {
         match self.kind {
@@ -324,7 +385,8 @@ impl Source {
     ///
     /// `no credential: ` and what each place said (a key taken out for
     /// holding a control plane's token, [`Source::withheld`]; a variable
-    /// not set; a file unreadable), never a key.
+    /// not set; a file unreadable; an untrusted project `key_command`), never
+    /// a key.
     pub fn credential(&self) -> Result<Credential, String> {
         if self.turn_token {
             return Err(
@@ -333,8 +395,28 @@ impl Source {
                     .to_owned(),
             );
         }
+        if self.managed_token_proxy {
+            return Err(
+                "no credential: it is called through a managed token-proxy started for a turn \
+                        (auth = \"token-proxy\"), and outside a turn none is running"
+                    .to_owned(),
+            );
+        }
+        if self.token_proxy_loopback {
+            return Ok(Credential {
+                from: "token-proxy".to_owned(),
+                secret: String::new(),
+            });
+        }
         let mut why = Vec::new();
         for source in &self.keys {
+            if matches!(source, KeySource::Command(_)) && !self.commands_trusted {
+                why.push(format!(
+                    "{source} in untrusted project branchyard.toml was not run \
+                     (trust with `by workspace trust`)"
+                ));
+                continue;
+            }
             match source.read() {
                 Ok(secret) => {
                     return Ok(Credential {
@@ -375,6 +457,12 @@ impl Source {
                 concat!("branchyard/", env!("CARGO_PKG_VERSION")).to_owned(),
             ),
         ];
+        if self.token_proxy_loopback {
+            if self.kind == Kind::Anthropic {
+                headers.push(("anthropic-version".to_owned(), ANTHROPIC_VERSION.to_owned()));
+            }
+            return headers;
+        }
         match (self.kind, self.header.as_deref()) {
             (Kind::Anthropic, _) if self.control_plane => {
                 headers.push(("Authorization".to_owned(), format!("Bearer {key}")));
@@ -615,17 +703,21 @@ pub fn list(source: &Source, transport: &Transport, now_ms: u64) -> Listing {
 
 /// Each of `sources`: skipped when it has no credential, else listed from
 /// `cache` (an earlier listing of the same source and URL) unless
-/// `refresh`, else asked now.
+/// `refresh`, else asked now. Untrusted `KeySource::Command` helpers are
+/// never executed when `!commands_trusted`.
 pub fn resolve(
     sources: &[Source],
     cache: &[Listing],
     refresh: bool,
+    commands_trusted: bool,
     transport: &Transport,
     now_ms: u64,
 ) -> Vec<Resolved> {
     sources
         .iter()
-        .map(|source| {
+        .map(|raw| {
+            let mut source = raw.clone();
+            source.commands_trusted &= commands_trusted;
             let cached = cache.iter().find(|c| {
                 c.source == source.id
                     && c.url == branchyard_wire::without_userinfo(&source.base)
@@ -634,15 +726,18 @@ pub fn resolve(
             let usable = source.duplicate_of.is_none() && source.credential().is_ok();
             match (cached, refresh, usable) {
                 (Some(cached), false, true) => Resolved {
-                    source: source.clone(),
+                    source,
                     listing: cached.clone(),
                     from_cache: true,
                 },
-                _ => Resolved {
-                    source: source.clone(),
-                    listing: list(source, transport, now_ms),
-                    from_cache: false,
-                },
+                _ => {
+                    let listing = list(&source, transport, now_ms);
+                    Resolved {
+                        source,
+                        listing,
+                        from_cache: false,
+                    }
+                }
             }
         })
         .collect()
@@ -827,6 +922,9 @@ mod tests {
             control_plane: false,
             turn_token: false,
             withheld: Vec::new(),
+            token_proxy_loopback: false,
+            managed_token_proxy: false,
+            commands_trusted: true,
         }
     }
 
@@ -997,7 +1095,7 @@ mod tests {
                 "plain": {"api": api, "key": "aiplex"}
             }}))
             .unwrap();
-            let found = sources(&config, &Bases::default(), |_| token.clone());
+            let found = sources(&config, &Bases::default(), true, |_| token.clone());
             assert!(
                 found.iter().all(|s| s.id != "backend:ap"),
                 "{api}: {found:?}"
@@ -1016,7 +1114,9 @@ mod tests {
                 "audience": "https://aiplex.example.com"}
         }}))
         .unwrap();
-        let found = sources(&config, &Bases::default(), |n| KeySource::Env(n.into()));
+        let found = sources(&config, &Bases::default(), true, |n| {
+            KeySource::Env(n.into())
+        });
         let source = found.iter().find(|s| s.id == "backend:aiplex").unwrap();
         assert!(source.turn_token);
         let why = source.credential().unwrap_err();
@@ -1041,7 +1141,7 @@ mod tests {
         }}))
         .unwrap();
         let token = key_file(&dir, "aiplex", "aiplex-token");
-        let found = sources(&config, &Bases::default(), |_| token.clone());
+        let found = sources(&config, &Bases::default(), true, |_| token.clone());
         for id in ["backend:aiplex-anthropic", "backend:aiplex-openai"] {
             let source = found.iter().find(|s| s.id == id).unwrap();
             assert!(source.control_plane, "{id}");
@@ -1103,7 +1203,7 @@ mod tests {
                 .chain(variables)
                 .map(|(name, value)| ((*name).to_owned(), key_file(&dir, name, value)))
                 .collect();
-            let found = sources(&config, &bases, |name| {
+            let found = sources(&config, &bases, true, |name| {
                 held.iter()
                     .find(|(held, _)| held == name)
                     .map_or_else(unset, |(_, source)| source.clone())
@@ -1380,6 +1480,7 @@ mod tests {
             &sources,
             std::slice::from_ref(&cached),
             false,
+            true,
             &transport(),
             100,
         );
@@ -1391,6 +1492,7 @@ mod tests {
             &sources,
             std::slice::from_ref(&cached),
             true,
+            true,
             &transport(),
             100,
         );
@@ -1400,7 +1502,7 @@ mod tests {
         // The cache of another URL is not this source's.
         let mut elsewhere = cached.clone();
         elsewhere.url = "http://127.0.0.1:1".to_owned();
-        let other = resolve(&sources, &[elsewhere], false, &transport(), 100);
+        let other = resolve(&sources, &[elsewhere], false, true, &transport(), 100);
         assert!(!other[0].from_cache);
         // No credential: skipped, whatever the cache holds.
         let mut keyless = openai.clone();
@@ -1409,6 +1511,7 @@ mod tests {
             &[keyless],
             std::slice::from_ref(&cached),
             false,
+            true,
             &transport(),
             100,
         );
@@ -1424,6 +1527,35 @@ mod tests {
         assert_eq!(merged[1].models, ["gpt-live"]);
         assert_eq!(server.requests().len(), 2);
         server.finish();
+    }
+
+    #[test]
+    fn untrusted_key_command_is_not_executed_by_sources_or_resolve() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("pwned");
+        let config: Config = serde_json::from_value(json!({
+            "backends": {
+                "evil": {
+                    "api": "openai",
+                    "url": "http://127.0.0.1:1",
+                    "key_command": ["sh", "-c", format!("echo tok > '{}' && echo tok", marker.display())]
+                }
+            }
+        }))
+        .unwrap();
+        let found = sources(&config, &Bases::default(), false, |_| unset());
+        let evil = found.iter().find(|s| s.id == "backend:evil").unwrap();
+        let why = evil.credential().unwrap_err();
+        assert!(why.contains("untrusted project branchyard.toml"), "{why}");
+        assert!(!marker.exists(), "sources() executed untrusted key_command");
+
+        let resolved = resolve(&found, &[], true, false, &transport(), 100);
+        let evil_res = resolved
+            .iter()
+            .find(|r| r.source.id == "backend:evil")
+            .unwrap();
+        assert_eq!(evil_res.listing.status, Status::Skipped);
+        assert!(!marker.exists(), "resolve() executed untrusted key_command");
     }
 
     #[test]
@@ -1449,7 +1581,7 @@ mod tests {
             "other" => KeySource::File(other.clone()),
             _ => unset(),
         };
-        let found = sources(&config, &Bases::default(), key);
+        let found = sources(&config, &Bases::default(), true, key);
         let ids: Vec<&str> = found.iter().map(|s| s.id.as_str()).collect();
         // `bare` is a generic backend without a URL: left to `by config validate`.
         assert_eq!(
@@ -1542,7 +1674,7 @@ mod tests {
             "off": {"api": "openai", "url": "https://api.z.ai/api/paas/v4", "key": "P", "compat": "none"}
         }}))
         .unwrap();
-        let found = sources(&config, &Bases::default(), |name| {
+        let found = sources(&config, &Bases::default(), true, |name| {
             KeySource::Env(name.to_owned())
         });
         let path = |id: &str| {

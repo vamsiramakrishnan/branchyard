@@ -1,0 +1,36 @@
+# Generated from the catalog generators by branchyard-controls' catalog tests;
+# do not edit. Regenerate with
+#   BRANCHYARD_BLESS=1 cargo test -p branchyard-controls catalog
+# and review the diff.
+
+schema = 1
+
+[upstreams]
+emdash = "873a3e2067f4abc136272ed2b61abea3a2c07bcf"
+orca = "280733273545f0b3eeedc1be54b14d406239030e"
+agentapi = "7c468d5b25ec9d3d76c41313cf4e08904ff5968d"
+coder_registry = "a1600a8fd9f9274ceb0162115e44a35aa61a707e"
+
+[[file]]
+path = "catalog/connectors.toml"
+bytes = 18087
+lines = 634
+fnv1a64 = "4d8fa676590f8954"
+
+[[file]]
+path = "catalog/harnesses.toml"
+bytes = 18827
+lines = 596
+fnv1a64 = "5e3e4d4f7d9321b9"
+
+[[file]]
+path = "catalog/logins.toml"
+bytes = 17924
+lines = 359
+fnv1a64 = "0fe16fe82a3fe493"
+
+[[file]]
+path = "catalog/pricing.toml"
+bytes = 9103
+lines = 476
+fnv1a64 = "f0562e19096d0833"

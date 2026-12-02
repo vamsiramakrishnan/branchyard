@@ -207,7 +207,7 @@ fn a_signer_that_fails_fails_the_call_closed() {
         .iter()
         .filter_map(|e| match &e.activity {
             branchyard::Activity::Model(m) => match m.as_ref() {
-                models::ModelActivity::Call(c) => Some(c.clone()),
+                models::ModelActivity::Call(c) => Some((**c).clone()),
                 _ => None,
             },
             _ => None,

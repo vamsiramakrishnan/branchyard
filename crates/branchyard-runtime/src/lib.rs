@@ -114,7 +114,16 @@ const STDERR_SETTLE: Duration = Duration::from_millis(500);
 const DRAIN: Duration = Duration::from_secs(10);
 /// Variable-name prefixes stripped by default: credentials and
 /// nested-session markers.
-const DEFAULT_STRIP: [&str; 4] = ["ANTHROPIC", "CLAUDE", "OPENAI", "CODEX"];
+const DEFAULT_STRIP: [&str; 8] = [
+    "ANTHROPIC",
+    "CLAUDE",
+    "OPENAI",
+    "CODEX",
+    "GEMINI",
+    "GOOGLE_GEMINI",
+    "AGY",
+    "AIPLEX",
+];
 
 /// The environment a harness process runs with.
 ///
@@ -139,14 +148,21 @@ pub struct Environment {
 }
 
 impl Environment {
-    /// Strip the default prefixes (`ANTHROPIC`, `CLAUDE`, `OPENAI`, `CODEX`)
-    /// and use `home` as `HOME`.
+    /// Strip the catalog's default prefixes (`ANTHROPIC`, `CLAUDE`, `OPENAI`,
+    /// `CODEX`, `GEMINI`, `GOOGLE_GEMINI`, `AGY`, `AIPLEX`) and use `home` as
+    /// `HOME`.
     pub fn new(home: impl Into<PathBuf>) -> Self {
+        let from_catalog = branchyard_harness::catalog::default_strip_prefixes();
+        let strip = if from_catalog.is_empty() {
+            DEFAULT_STRIP.iter().map(|p| (*p).to_owned()).collect()
+        } else {
+            from_catalog.to_vec()
+        };
         Self {
             home: home.into(),
             inherit_home: false,
             keep: BTreeSet::new(),
-            strip: DEFAULT_STRIP.iter().map(|p| (*p).to_owned()).collect(),
+            strip,
             remove: BTreeSet::new(),
             set: BTreeMap::new(),
         }
@@ -964,5 +980,18 @@ impl Deadline {
             Some(at) => at.saturating_duration_since(Instant::now()),
             None => Duration::MAX,
         }
+    }
+}
+
+#[cfg(test)]
+mod catalog_strip_tests {
+    use super::DEFAULT_STRIP;
+
+    #[test]
+    fn default_strip_matches_catalog_prefixes() {
+        assert_eq!(
+            branchyard_harness::catalog::default_strip_prefixes(),
+            DEFAULT_STRIP
+        );
     }
 }

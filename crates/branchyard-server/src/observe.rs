@@ -784,7 +784,9 @@ mod tests {
                 "status": 200, "latency_ms": 5, "tokens": tokens, "cost_usd": cost
             }))
             .unwrap();
-            Activity::Model(Box::new(branchyard::models::ModelActivity::Call(call)))
+            Activity::Model(Box::new(branchyard::models::ModelActivity::Call(Box::new(
+                call,
+            ))))
         };
         let tokens = serde_json::json!({"input": 10, "output": 5, "cache_read": 100,
             "cache_write": 30, "cache_write_1h": 10});

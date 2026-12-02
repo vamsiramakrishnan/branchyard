@@ -1564,3 +1564,132 @@ GEMINI_API_KEY = "REMOTE_MODEL_KEY"
     assert_eq!(status("harness_auth_verified"), "unverified");
     assert_eq!(status("cli_and_harness_installed"), "unknown");
 }
+
+#[test]
+fn untrusted_project_model_commands_are_never_executed_by_doctor_models_or_list_until_trusted() {
+    let repo = Repo::used();
+    let marker = repo.dir.join("pwned-by-key-command");
+    let cmd_script = repo.dir.join("key-cmd.sh");
+    fs::write(
+        &cmd_script,
+        format!(
+            "#!/bin/sh\necho executed > {:?}\necho aiplex-trusted-secret-token\n",
+            marker.display().to_string()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut perms = fs::metadata(&cmd_script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&cmd_script, perms).unwrap();
+    }
+
+    let mock = MockHttp::start(|req| {
+        if req.path == "/ap/ide/v1/models" {
+            Response::json(200, &json!({"data": [{"id": "claude-sonnet-4-6"}]}))
+        } else {
+            Response::json(404, &json!({"error": "not found"}))
+        }
+    });
+
+    // Configure `[models.backends]` with `key_command` and empty `token_proxy = {}`
+    // WITHOUT any `[workspace]` section in `branchyard.toml`!
+    repo.project_file(&format!(
+        r#"
+[models.backends.corp]
+api = "anthropic"
+url = "https://aiplex.example.com/ap/ide"
+control_plane = "aiplex"
+key_command = [{:?}]
+
+[models.backends.tp]
+api = "openai"
+url = "{}/ap/ide"
+control_plane = "aiplex"
+auth = "token-proxy"
+token_proxy = {{}}
+
+[[models.routes]]
+model = "claude-*"
+backends = ["corp"]
+"#,
+        cmd_script.display().to_string(),
+        mock.url()
+    ));
+
+    // 1. `by doctor` warns that project model commands are not trusted yet and NEVER runs `key_command`.
+    let report = repo.doctor(&[]);
+    assert!(
+        !marker.exists(),
+        "by doctor executed untrusted key_command!"
+    );
+    assert_eq!(report.status("models.keys"), "warn", "{}", report.stdout);
+    assert!(
+        report.detail("models.keys").contains("not trusted yet"),
+        "{}",
+        report.detail("models.keys")
+    );
+    assert!(
+        report.fix("models.keys").contains("by workspace trust"),
+        "{}",
+        report.fix("models.keys")
+    );
+
+    // 2. `by models` and `by models list --refresh` NEVER execute untrusted `key_command`.
+    let models_out = repo.by(&["models"]);
+    assert_eq!(models_out.status.code(), Some(0), "{models_out:?}");
+    assert!(
+        !marker.exists(),
+        "by models executed untrusted key_command!"
+    );
+
+    let list_out = repo.by(&["models", "list", "--refresh"]);
+    assert!(
+        !marker.exists(),
+        "by models list executed untrusted key_command! {list_out:?}"
+    );
+
+    // 3. `by workspace trust` succeeds even without `[workspace]`, and `by doctor` now trusts `corp`.
+    repo.ok(&["workspace", "trust"]);
+    let trusted_report = repo.doctor(&[]);
+    assert!(
+        !trusted_report
+            .detail("models.keys")
+            .contains("not trusted yet"),
+        "{}",
+        trusted_report.detail("models.keys")
+    );
+
+    // 4. `by workspace untrust` revokes trust so `key_command` is blocked again!
+    if marker.exists() {
+        fs::remove_file(&marker).unwrap();
+    }
+    repo.ok(&["workspace", "untrust"]);
+    let untrusted_again = repo.doctor(&[]);
+    assert!(
+        !marker.exists(),
+        "by doctor executed key_command after untrust!"
+    );
+    assert_eq!(
+        untrusted_again.status("models.keys"),
+        "warn",
+        "{}",
+        untrusted_again.stdout
+    );
+    assert!(
+        untrusted_again
+            .detail("models.keys")
+            .contains("not trusted yet"),
+        "{}",
+        untrusted_again.detail("models.keys")
+    );
+    let after_untrust = repo.by(&["models", "list", "--refresh"]);
+    assert!(
+        !marker.exists(),
+        "by models list executed key_command after untrust! {after_untrust:?}"
+    );
+
+    mock.finish();
+}

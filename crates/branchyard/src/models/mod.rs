@@ -81,6 +81,14 @@ pub enum Api {
     /// OpenAI's API (`/v1/chat/completions`, `/v1/responses` and the
     /// rest), with `Authorization: Bearer`.
     Openai,
+    /// Google's Generative Language API (`/v1beta/models/{model}:generateContent`),
+    /// with `x-goog-api-key` (or `Authorization: Bearer` on AIPlex).
+    Genai,
+    /// Google Cloud Business AI Code (`businessaicode.googleapis.com`),
+    /// served through an AIPlex access point.
+    #[serde(rename = "google-businessaicode", alias = "business_ai_code")]
+    #[strum(to_string = "google-businessaicode", serialize = "business_ai_code")]
+    BusinessAiCode,
     /// Anything else, passed through with the backend's key in its header.
     Generic,
 }
@@ -88,6 +96,13 @@ pub enum Api {
 impl Api {
     pub fn as_str(&self) -> &'static str {
         self.into()
+    }
+
+    /// Whether a request to this API can be answered natively (without body
+    /// translation) by a backend speaking `backend` (`governed` when the
+    /// backend is a control-plane access point).
+    pub(crate) fn accepts_from(self, backend: Api, governed: bool) -> bool {
+        self == backend || (self == Api::Genai && backend == Api::BusinessAiCode && governed)
     }
 
     /// Whether a request to this API can be translated for a backend
@@ -99,15 +114,24 @@ impl Api {
 
     /// The provider's public API, for a plain backend that names no URL
     /// ([`backend_url`], the one caller: a control-plane backend has no
-    /// default).
+    /// default), resolved from `catalog/harnesses.toml`.
     fn default_url(&self) -> Option<&'static str> {
-        match self {
-            Api::Anthropic => Some("https://api.anthropic.com"),
-            Api::Openai => Some("https://api.openai.com"),
-            Api::Generic => None,
-        }
+        branchyard_harness::catalog::provider(self.as_str())
+            .and_then(|p| p.default_url.as_deref())
+            .or(match self {
+                Api::Anthropic => Some("https://api.anthropic.com"),
+                Api::Openai => Some("https://api.openai.com"),
+                Api::Genai => Some("https://generativelanguage.googleapis.com"),
+                Api::BusinessAiCode | Api::Generic => None,
+            })
     }
 }
+
+/// Default timeout for out-of-process `key_command` credential helpers.
+const KEY_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// Default in-memory cache lifetime (milliseconds) for `key_command` tokens
+/// that do not report an earlier `expires_in`.
+const DEFAULT_COMMAND_CACHE_MS: u64 = 60_000;
 
 /// Where a backend's key comes from. Read when a turn's gateway starts,
 /// so a rotated key is picked up by the next turn.
@@ -117,25 +141,49 @@ pub enum KeySource {
     Env(String),
     /// A file's contents, trimmed.
     File(PathBuf),
+    /// An out-of-process credential helper (`argv`, never a shell string).
+    Command(Vec<String>),
 }
 
 impl KeySource {
     /// The key, or why it is missing.
     pub fn read(&self) -> Result<String, String> {
-        let value = match self {
+        self.read_with_ttl().map(|(token, _)| token)
+    }
+
+    /// Read the key along with an optional cache lifetime in milliseconds.
+    pub(crate) fn read_with_ttl(&self) -> Result<(String, Option<u64>), String> {
+        match self {
             KeySource::Env(var) => {
-                std::env::var(var).map_err(|_| format!("the variable {var} is not set"))?
+                let value =
+                    std::env::var(var).map_err(|_| format!("the variable {var} is not set"))?;
+                let value = value.trim().to_owned();
+                if value.is_empty() {
+                    return Err(format!("{self} is empty"));
+                }
+                check_token_bytes(&self.to_string(), &value)?;
+                Ok((value, None))
             }
             KeySource::File(path) => {
-                std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?
+                let value = std::fs::read_to_string(path)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                let value = value.trim().to_owned();
+                if value.is_empty() {
+                    return Err(format!("{self} is empty"));
+                }
+                check_token_bytes(&self.to_string(), &value)?;
+                Ok((value, None))
             }
-        };
-        let value = value.trim().to_owned();
-        match value.is_empty() {
-            true => Err(format!("{self} is empty")),
-            false => Ok(value),
+            KeySource::Command(argv) => run_key_command(argv),
         }
     }
+}
+
+fn check_token_bytes(source: &str, token: &str) -> Result<(), String> {
+    if token.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(format!("{source} contains an ASCII control character"));
+    }
+    Ok(())
 }
 
 impl fmt::Display for KeySource {
@@ -143,8 +191,373 @@ impl fmt::Display for KeySource {
         match self {
             KeySource::Env(var) => write!(f, "${var}"),
             KeySource::File(path) => write!(f, "@{}", path.display()),
+            KeySource::Command(argv) => {
+                let prog = argv.first().map_or("key_command", String::as_str);
+                write!(f, "key_command `{prog}`")
+            }
         }
     }
+}
+
+fn run_key_command(argv: &[String]) -> Result<(String, Option<u64>), String> {
+    use std::io::Read as _;
+    use std::process::Stdio;
+    let Some((prog, args)) = argv.split_first() else {
+        return Err("key_command is empty".into());
+    };
+    let mut cmd = branchyard_support::child::command(prog);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let deadline = std::time::Instant::now() + KEY_COMMAND_TIMEOUT;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("could not start key_command `{prog}`: {e}"))?;
+    let pid = child.id();
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| format!("key_command `{prog}` provided no stdout"))?;
+    let mut stderr = child.stderr.take();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::Builder::new()
+        .name("by-key-cmd".into())
+        .spawn(move || {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let res = stdout.read_to_end(&mut out);
+            if let Some(mut s) = stderr.take() {
+                branchyard_support::best_effort("read key_command stderr", s.read_to_end(&mut err));
+            }
+            branchyard_support::best_effort("deliver key_command output", tx.send((res, out, err)));
+        })
+        .map_err(|e| format!("could not spawn key_command reader: {e}"))?;
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    let (read_res, out, err) = match rx.recv_timeout(remaining) {
+        Ok(triple) => triple,
+        Err(_) => {
+            kill_process_group(pid, &mut child);
+            return Err(format!("key_command `{prog}` timed out after 15s"));
+        }
+    };
+    branchyard_support::join_reporting("key_command reader", reader);
+    read_res.map_err(|e| format!("could not read key_command `{prog}` output: {e}"))?;
+    let status = match wait_owned_bounded(pid, child, deadline) {
+        Some(status) => status,
+        None => return Err(format!("key_command `{prog}` did not exit within 15s")),
+    };
+    if !status.success() {
+        let code = status
+            .code()
+            .map_or_else(|| "signal".to_owned(), |c| c.to_string());
+        return Err(format!("key_command `{prog}` exited with status {code}"));
+    }
+    let text = String::from_utf8(out)
+        .map_err(|_| format!("key_command `{prog}` printed non-UTF-8 bytes"))?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(format!("key_command `{prog}` printed an empty token"));
+    }
+    let label = format!("key_command `{prog}`");
+    if trimmed.starts_with('{') {
+        let json: serde_json::Value = serde_json::from_str(trimmed)
+            .map_err(|_| format!("{label} printed invalid JSON output"))?;
+        let tok = json
+            .get("token")
+            .or_else(|| json.get("access_token"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "{label} printed JSON without a non-empty string \"token\" or \"access_token\""
+                )
+            })?;
+        check_token_bytes(&label, tok)?;
+        let ttl_ms = json
+            .get("expires_in")
+            .and_then(serde_json::Value::as_u64)
+            .map_or(DEFAULT_COMMAND_CACHE_MS, |secs| {
+                secs.saturating_sub(30).max(1).saturating_mul(1000)
+            });
+        return Ok((tok.to_owned(), Some(ttl_ms)));
+    }
+    check_token_bytes(&label, trimmed)?;
+    let _ = err;
+    Ok((trimmed.to_owned(), Some(DEFAULT_COMMAND_CACHE_MS)))
+}
+
+pub(crate) fn kill_process_group(pid: u32, child: &mut std::process::Child) {
+    kill_pgid(pid);
+    branchyard_support::best_effort("kill subprocess", child.kill());
+    branchyard_support::best_effort("reap subprocess", child.wait());
+}
+
+fn kill_pgid(pid: u32) {
+    branchyard_support::terminate_group(pid);
+    branchyard_support::kill_group(pid);
+}
+
+fn wait_owned_bounded(
+    pid: u32,
+    mut child: std::process::Child,
+    deadline: std::time::Instant,
+) -> Option<std::process::ExitStatus> {
+    if let Ok(Some(status)) = child.try_wait() {
+        return Some(status);
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::Builder::new()
+        .name("by-key-cmd-wait".into())
+        .spawn(move || {
+            let res = child.wait();
+            branchyard_support::best_effort("deliver key_command exit", tx.send(res));
+        })
+        .ok()?;
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    match rx.recv_timeout(remaining) {
+        Ok(Ok(status)) => {
+            branchyard_support::join_reporting("key_command wait", waiter);
+            Some(status)
+        }
+        _ => {
+            kill_pgid(pid);
+            branchyard_support::join_reporting("key_command wait", waiter);
+            None
+        }
+    }
+}
+
+/// Startup timeout for a managed `aiplex auth token-proxy` subprocess.
+const TOKEN_PROXY_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Managed `aiplex auth token-proxy` child process bound to an ephemeral
+/// loopback port (`127.0.0.1:0`), stopped when dropped.
+pub(crate) struct ManagedTokenProxy {
+    pid: u32,
+    child: Mutex<std::process::Child>,
+    url: String,
+    origin: String,
+    stdout_drain: Option<std::thread::JoinHandle<()>>,
+    stderr_drain: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ManagedTokenProxy {
+    fn start(backend: &Backend) -> Result<ManagedTokenProxy, String> {
+        use std::io::{BufRead as _, BufReader};
+        use std::process::Stdio;
+
+        let tp = backend
+            .token_proxy
+            .as_ref()
+            .ok_or_else(|| "no token_proxy configured".to_owned())?;
+        let ap = tp
+            .access_point
+            .clone()
+            .or_else(|| extract_ap_slug(&backend.url).map(str::to_owned))
+            .filter(|s| valid_ap_slug(s))
+            .ok_or_else(|| {
+                format!(
+                    "models.backends.{}.token_proxy: no valid access_point",
+                    backend.name
+                )
+            })?;
+        let binary = tp.binary.as_deref().unwrap_or("aiplex");
+        let mut cmd = branchyard_support::child::command(binary);
+        if let Some(ctx) = &tp.context {
+            if !valid_tp_context(ctx) {
+                return Err(format!(
+                    "models.backends.{}.token_proxy.context: invalid context {ctx:?}",
+                    backend.name
+                ));
+            }
+            cmd.args(["--context", ctx]);
+        }
+        cmd.args(["auth", "token-proxy", &ap, "--listen", "127.0.0.1:0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("could not start token_proxy `{binary}`: {e}"))?;
+        let pid = child.id();
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| format!("token_proxy `{binary}` provided no stdout"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| format!("token_proxy `{binary}` provided no stderr"))?;
+
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(String, String), String>>();
+        let tx_out = tx.clone();
+        let ap_out = ap.clone();
+        let stdout_drain = std::thread::Builder::new()
+            .name("by-tp-stdout".into())
+            .spawn(move || {
+                let mut sent = false;
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if !sent {
+                        if let Some(pair) = parse_token_proxy_listen(&line, &ap_out) {
+                            sent = true;
+                            drop(tx_out.send(Ok(pair)));
+                        }
+                    }
+                }
+            })
+            .map_err(|e| {
+                kill_process_group(pid, &mut child);
+                format!("could not spawn token_proxy stdout reader: {e}")
+            })?;
+
+        let ap_err = ap.clone();
+        let stderr_drain = match std::thread::Builder::new()
+            .name("by-tp-stderr".into())
+            .spawn(move || {
+                let mut sent = false;
+                let mut last_line = String::new();
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    if !sent {
+                        if let Some(pair) = parse_token_proxy_listen(&line, &ap_err) {
+                            sent = true;
+                            drop(tx.send(Ok(pair)));
+                        } else if !line.trim().is_empty() {
+                            last_line = line;
+                        }
+                    }
+                }
+                if !sent && !last_line.is_empty() {
+                    drop(tx.send(Err(last_line)));
+                }
+            }) {
+            Ok(handle) => handle,
+            Err(e) => {
+                kill_process_group(pid, &mut child);
+                branchyard_support::join_reporting("token_proxy stdout reader", stdout_drain);
+                return Err(format!("could not spawn token_proxy stderr reader: {e}"));
+            }
+        };
+
+        match rx.recv_timeout(TOKEN_PROXY_START_TIMEOUT) {
+            Ok(Ok((origin, url))) => Ok(ManagedTokenProxy {
+                pid,
+                child: Mutex::new(child),
+                url,
+                origin,
+                stdout_drain: Some(stdout_drain),
+                stderr_drain: Some(stderr_drain),
+            }),
+            Ok(Err(err_line)) => {
+                kill_process_group(pid, &mut child);
+                branchyard_support::join_reporting("token_proxy stdout reader", stdout_drain);
+                branchyard_support::join_reporting("token_proxy stderr reader", stderr_drain);
+                Err(format!(
+                    "token_proxy `{binary}` exited before listening: {err_line}"
+                ))
+            }
+            Err(_) => {
+                kill_process_group(pid, &mut child);
+                branchyard_support::join_reporting("token_proxy stdout reader", stdout_drain);
+                branchyard_support::join_reporting("token_proxy stderr reader", stderr_drain);
+                Err(format!(
+                    "token_proxy `{binary}` did not report a loopback http://127.0.0.1:<port> URL within 15s"
+                ))
+            }
+        }
+    }
+
+    pub(crate) fn is_alive(&self) -> bool {
+        matches!(
+            self.child.lock_recovering("token_proxy child").try_wait(),
+            Ok(None)
+        )
+    }
+
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub(crate) fn origin(&self) -> &str {
+        &self.origin
+    }
+}
+
+impl Drop for ManagedTokenProxy {
+    fn drop(&mut self) {
+        {
+            let mut child = self.child.lock_recovering("token_proxy child");
+            kill_process_group(self.pid, &mut child);
+        }
+        if let Some(h) = self.stdout_drain.take() {
+            branchyard_support::join_reporting("token_proxy stdout reader", h);
+        }
+        if let Some(h) = self.stderr_drain.take() {
+            branchyard_support::join_reporting("token_proxy stderr reader", h);
+        }
+    }
+}
+
+/// Extract `(origin, "{origin}/ap/{ap}")` from a line containing
+/// `http://127.0.0.1:<port>[...]`.
+pub(crate) fn parse_token_proxy_listen(line: &str, ap: &str) -> Option<(String, String)> {
+    let idx = line.find("http://127.0.0.1:")?;
+    let tail = &line[idx..];
+    let candidate: String = tail
+        .chars()
+        .take_while(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | ')' | ']' | '>' | ','))
+        .collect();
+    let candidate = candidate.trim_end_matches('.');
+    let parsed = upstream::Target::parse(candidate).ok()?;
+    if parsed.tls || parsed.host != "127.0.0.1" || parsed.port == 0 {
+        return None;
+    }
+    let origin = format!("http://127.0.0.1:{}", parsed.port);
+    let url = format!("{origin}/ap/{ap}");
+    Some((origin, url))
+}
+
+/// Loopback OpenTelemetry forwarding configuration (`[models.telemetry]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelemetryConfig {
+    /// Backend whose AIPlex origin and credential authenticate forwarded OTLP
+    /// requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    /// Explicit OTLP receiver base URL overriding the backend's origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// OTLP wire protocol (`"http/protobuf"`, `"http/json"` or `"grpc"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+}
+
+/// Managed `aiplex auth token-proxy` subprocess settings
+/// (`[models.backends.<name>.token_proxy]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TokenProxyConfig {
+    /// Access-point slug passed to `aiplex auth token-proxy <access_point>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_point: Option<String>,
+    /// Named AIPlex CLI context (`--context <context>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    /// Path or binary name for the `aiplex` CLI (defaults to `"aiplex"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<String>,
 }
 
 /// `[models]`, as the engine takes it: what `branchyard.toml` or a
@@ -157,18 +570,6 @@ pub struct Config {
     /// gateway. Read by `by`, not the engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow: Option<Vec<String>>,
-    /// Backends by name.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub backends: BTreeMap<String, BackendConfig>,
-    /// Routes, first match wins.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub routes: Vec<RouteConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget: Option<BudgetConfig>,
-    /// Prices for models the catalog does not price, dollars per million
-    /// tokens, by model id or glob.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub prices: BTreeMap<String, Price>,
     /// The address a turn's gateway listens on (default `127.0.0.1`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen: Option<String>,
@@ -184,6 +585,25 @@ pub struct Config {
     /// to a file under `.branchyard/models/audit/`.
     #[serde(default, skip_serializing_if = "Audit::is_default")]
     pub audit: Audit,
+    /// Loopback OpenTelemetry forwarding through the turn gateway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<TelemetryConfig>,
+    /// Extra `X-AIPlex-Tags` key-value pairs merged alongside Branchyard's
+    /// verified `by_*` and `sj_run` tags.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tags: BTreeMap<String, String>,
+    /// Backends by name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub backends: BTreeMap<String, BackendConfig>,
+    /// Routes, first match wins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<RouteConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<BudgetConfig>,
+    /// Prices for models the catalog does not price, dollars per million
+    /// tokens, by model id or glob.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub prices: BTreeMap<String, Price>,
 }
 
 /// What the gateway keeps of the contents of calls (`[models] audit`).
@@ -222,14 +642,18 @@ impl fmt::Display for Audit {
 pub struct BackendConfig {
     pub api: Api,
     /// Its base URL, where its calls and its credential go. Default: the
-    /// provider's public API, for a plain `anthropic` or `openai` backend
-    /// only; a generic backend and a control-plane backend must name one.
+    /// provider's public API, for a plain `anthropic`, `openai` or `genai`
+    /// backend only; a generic backend and a control-plane backend must name
+    /// one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// The secret holding its key, by name (`[secrets]`, else a variable
     /// of that name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// Out-of-process command (`argv`) returning a short-lived bearer token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_command: Option<Vec<String>>,
     /// For a generic backend, the header that carries the key (default
     /// `authorization`, as `Bearer <key>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -248,12 +672,20 @@ pub struct BackendConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_plane: Option<ControlPlane>,
     /// How an AIPlex backend is called when not with a `key`
-    /// ([`BackendAuth`]); absent, with its `key`.
+    /// ([`BackendAuth`]); absent, with its `key` or `key_command`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<BackendAuth>,
     /// The `aud` of the token [`BackendAuth::TurnToken`] presents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audience: Option<String>,
+    /// Optional custom route allowlist patterns (`"METHOD /path"`) narrowing
+    /// or extending the default wire routes for this backend.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_routes: Vec<String>,
+    /// Optional managed `aiplex auth token-proxy` subprocess settings when
+    /// `auth = "token-proxy"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_proxy: Option<TokenProxyConfig>,
 }
 
 /// How a control-plane backend is called instead of with a stored key
@@ -265,6 +697,10 @@ pub enum BackendAuth {
     /// (`docs/model-gateway.md`, "A token Branchyard signs").
     #[serde(rename = "turn-token")]
     TurnToken,
+    /// A loopback `aiplex auth token-proxy` endpoint (`token-proxy`), either
+    /// already listening at `url` or managed per turn via `token_proxy`.
+    #[serde(rename = "token-proxy")]
+    TokenProxy,
 }
 
 /// The `by_purpose` of the token a turn's gateway presents to an AIPlex
@@ -622,9 +1058,102 @@ pub struct RouteConfig {
     /// crosses APIs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend_model: Option<String>,
+    /// Optional context-window token limit overriding the catalog's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
 }
 
-/// Daily and monthly limits (UTC), over every branch of the yard.
+/// One rolling or calendar-aligned budget window in `[[models.budget.windows]]`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetWindowConfig {
+    /// Window identifier shown in budget alerts and refusals (defaults to
+    /// `window[N]` when omitted).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// `"rolling"` or `"calendar"`.
+    pub kind: String,
+    /// Rolling duration in hours (`1..=87_600`) when `kind = "rolling"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hours: Option<u32>,
+    /// Calendar unit (`"hour"`, `"day"`, `"week"` or `"month"`) when
+    /// `kind = "calendar"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Hour of day (`0..=23`) at which a calendar window resets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_hour: Option<u8>,
+    /// Weekday (`"monday"`..`"sunday"`) for `unit = "week"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekday: Option<String>,
+    /// Day of month (`1..=28`) for `unit = "month"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_of_month: Option<u8>,
+    /// IANA time zone name (defaults to `"UTC"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    /// Spend partition (`"shared"`, `"per_actor"`, `"per_branch"` or `"per_dag"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition: Option<String>,
+    /// Optional model globs narrowed to this window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    /// Optional backend names narrowed to this window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backends: Vec<String>,
+    /// Maximum spend in USD within the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_usd: Option<f64>,
+    /// Maximum total tokens within the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_tokens: Option<u64>,
+    /// Share of the window's limit at which an alert is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert_at: Option<f64>,
+}
+
+impl BudgetWindowConfig {
+    /// Display label for this window (`name` when non-empty, else `window[<index>]`).
+    pub fn label(&self, index: usize) -> String {
+        let trimmed = self.name.trim();
+        match trimmed.is_empty() {
+            true => format!("window[{index}]"),
+            false => trimmed.to_owned(),
+        }
+    }
+}
+
+/// Live spend and token usage status for a configured [`BudgetWindowConfig`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BudgetWindowStatus {
+    /// Display label of the budget window.
+    pub name: String,
+    /// `"rolling"` or `"calendar"`.
+    pub kind: String,
+    /// Spend partition (`"shared"`, `"per_actor"`, `"per_branch"` or `"per_dag"`).
+    pub partition: String,
+    /// Window start timestamp in milliseconds since the Unix epoch.
+    pub start_ms: u64,
+    /// Configured USD limit for the window, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_usd: Option<f64>,
+    /// Configured token limit for the window, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_tokens: Option<u64>,
+    /// Metered spend in USD inside the window.
+    pub cost_usd: f64,
+    /// Metered total tokens inside the window.
+    pub tokens: u64,
+    /// Number of metered calls inside the window.
+    pub calls: u64,
+    /// Percentage of the configured ceiling consumed, if any limit is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_percent: Option<f64>,
+    /// Whether either `limit_usd` or `limit_tokens` has been reached.
+    pub limit_reached: bool,
+}
+
+/// Daily, monthly and multi-window limits over the yard.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BudgetConfig {
@@ -639,6 +1168,9 @@ pub struct BudgetConfig {
     /// The share of a limit at which an alert is recorded (default 0.8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alert_at: Option<f64>,
+    /// Custom rolling and calendar-aligned budget windows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<BudgetWindowConfig>,
 }
 
 /// Dollars per million tokens.
@@ -666,9 +1198,15 @@ pub struct Backend {
     /// The control plane it is an access point of; `None` for a plain
     /// backend.
     pub control_plane: Option<ControlPlane>,
+    /// Alternate control-plane auth mode (`turn-token` or `token-proxy`).
+    pub auth: Option<BackendAuth>,
     /// With [`BackendAuth::TurnToken`], the audience of the token the
     /// gateway signs for each turn and presents instead of a key.
     pub audience: Option<String>,
+    /// Optional managed `aiplex auth token-proxy` subprocess settings.
+    pub token_proxy: Option<TokenProxyConfig>,
+    /// Optional custom route allowlist patterns (`"METHOD /path"`).
+    pub allowed_routes: Vec<String>,
 }
 
 /// A route, resolved.
@@ -682,6 +1220,8 @@ pub struct Route {
     /// The model a backend of another API is asked for; `None`: this
     /// route never translates.
     pub backend_model: Option<String>,
+    /// Optional context-window token limit override for calls on this route.
+    pub context_window: Option<u64>,
 }
 
 impl Route {
@@ -758,6 +1298,13 @@ pub struct Gateway {
     pub branch_scope: Option<String>,
     /// Whether calls' contents are written to files too.
     pub audit: Audit,
+    /// Loopback OpenTelemetry forwarding configuration (`[models.telemetry]`).
+    pub telemetry: Option<TelemetryConfig>,
+    /// Extra operator tags merged into `X-AIPlex-Tags`.
+    pub tags: BTreeMap<String, String>,
+    /// Whether host subprocesses (`key_command` and managed `token_proxy`)
+    /// are trusted to run.
+    commands_trusted: std::sync::atomic::AtomicBool,
     state: Mutex<Shared>,
     /// The thought signatures Gemini put on tool calls, by person and
     /// call id, for the requests that replay them ([`Compat::Gemini`]).
@@ -788,6 +1335,10 @@ struct Shared {
     rng: branchyard_support::rng::SplitMix64,
     /// Budget alerts already recorded, by period and its start.
     alerted: Vec<(String, u64)>,
+    /// Cached `key_command` tokens by backend name: `(token, expires_at_ms)`.
+    cached_keys: HashMap<String, (String, u64)>,
+    /// Managed `aiplex auth token-proxy` subprocesses by backend name.
+    token_proxies: HashMap<String, Arc<ManagedTokenProxy>>,
 }
 
 impl Gateway {
@@ -809,6 +1360,19 @@ impl Gateway {
                     "models.backends.{name}.header: only a generic backend takes a header"
                 ));
             }
+            if b.key.is_some() && b.key_command.is_some() {
+                return Err(format!(
+                    "models.backends.{name}: names both key and key_command: one credential, not two; remove one"
+                ));
+            }
+            if let Some(argv) = &b.key_command {
+                check_key_command_argv(argv)
+                    .map_err(|e| format!("models.backends.{name}.key_command: {e}"))?;
+            }
+            for pattern in &b.allowed_routes {
+                check_allowed_route_pattern(pattern)
+                    .map_err(|e| format!("models.backends.{name}.allowed_routes: {e}"))?;
+            }
             let compat = match b.compat {
                 Some(compat) => compat,
                 None if b.api == Api::Openai && gemini::is_host(&target.host) => Compat::Gemini,
@@ -828,11 +1392,15 @@ impl Gateway {
                     name,
                     plane,
                     b.api,
-                    b.key.is_some() || b.auth.is_some(),
+                    b.key.is_some() || b.key_command.is_some() || b.auth.is_some(),
                     compat,
                 )?;
             }
-            let source = b.key.as_deref().map(&key);
+            let source = match (&b.key, &b.key_command) {
+                (Some(k), _) => Some(key(k)),
+                (None, Some(argv)) => Some(KeySource::Command(argv.clone())),
+                (None, None) => None,
+            };
             // A control plane's token in a variable of this process: no
             // child this process starts inherits it (`branchyard_support::child`).
             // So it may not be a variable children need, or Branchyard reads.
@@ -847,16 +1415,19 @@ impl Gateway {
                 }
                 branchyard_support::child::hide(var);
             }
-            let audience = check_auth(name, b, &signer)?;
+            let audience = check_auth(name, b, &target, &signer)?;
             backends.push(Backend {
                 name: name.clone(),
                 api: b.api,
                 url,
-                audience,
                 key: source,
                 header: b.header.clone(),
                 compat,
                 control_plane: b.control_plane,
+                auth: b.auth,
+                audience,
+                token_proxy: b.token_proxy.clone(),
+                allowed_routes: b.allowed_routes.clone(),
             });
         }
         let known = |name: &str, at: &str| -> Result<(), String> {
@@ -899,6 +1470,9 @@ impl Gateway {
             if r.requests_per_minute == Some(0) {
                 return Err(format!("{at}.requests_per_minute: must be at least 1"));
             }
+            if r.context_window == Some(0) {
+                return Err(format!("{at}.context_window: must be at least 1"));
+            }
             routes.push(Route {
                 model: r.model.clone(),
                 backends: r
@@ -910,24 +1484,33 @@ impl Gateway {
                 fallbacks: r.fallbacks.clone(),
                 requests_per_minute: r.requests_per_minute,
                 backend_model: r.backend_model.clone(),
+                context_window: r.context_window,
             });
         }
         check_shared_keys(&backends)?;
+        if let Some(tel) = &config.telemetry {
+            check_telemetry(tel, &config.backends)?;
+        }
+        for (k, v) in &config.tags {
+            check_tag_entry(k, v)?;
+        }
         let budget = config.budget.clone().unwrap_or_default();
-        if budget.alert_at.is_some_and(|a| !(a > 0.0 && a <= 1.0)) {
-            return Err("models.budget.alert_at: give a share above 0 and at most 1".into());
-        }
-        for (what, value) in [
-            ("daily_usd", budget.daily_usd),
-            ("monthly_usd", budget.monthly_usd),
-        ] {
-            if value.is_some_and(|v| !(v.is_finite() && v >= 0.0)) {
-                return Err(format!("models.budget.{what}: give a number of dollars"));
-            }
-        }
-        for model in config.prices.keys() {
+        check_budget_config(&budget, &config.backends)?;
+        for (model, price) in &config.prices {
             branchyard_provision::models::check_pattern(model)
                 .map_err(|e| format!("models.prices: {e}"))?;
+            for (field, rate) in [
+                ("input", price.input),
+                ("output", price.output),
+                ("cache_read", price.cache_read),
+                ("cache_write", price.cache_write),
+            ] {
+                if !(rate.is_finite() && rate >= 0.0) {
+                    return Err(format!(
+                        "models.prices.{model:?}.{field}: give a non-negative finite number of dollars"
+                    ));
+                }
+            }
         }
         let listen = match &config.listen {
             Some(text) => text
@@ -948,10 +1531,15 @@ impl Gateway {
             signer,
             branch_scope: None,
             audit: config.audit,
+            telemetry: config.telemetry.clone(),
+            tags: config.tags.clone(),
+            commands_trusted: std::sync::atomic::AtomicBool::new(true),
             state: Mutex::new(Shared {
                 windows: HashMap::new(),
                 rng: branchyard_support::rng::SplitMix64::new(seed),
                 alerted: Vec::new(),
+                cached_keys: HashMap::new(),
+                token_proxies: HashMap::new(),
             }),
             signatures: gemini::Signatures::default(),
             transport: upstream::Transport::from_env(upstream::QUIET),
@@ -961,6 +1549,233 @@ impl Gateway {
         // as the named one was above, from the children still to start.
         gateway.hide_copies()?;
         Ok(gateway)
+    }
+
+    /// Set whether host subprocesses (`key_command` and managed `token_proxy`)
+    /// are trusted to run for this gateway.
+    pub fn with_commands_trusted(self, trusted: bool) -> Gateway {
+        self.commands_trusted
+            .store(trusted, std::sync::atomic::Ordering::Relaxed);
+        self
+    }
+
+    /// Update whether host subprocesses (`key_command` and managed `token_proxy`)
+    /// are trusted to run for this gateway.
+    pub fn set_commands_trusted(&self, trusted: bool) {
+        self.commands_trusted
+            .store(trusted, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether host subprocesses (`key_command` and managed `token_proxy`) may
+    /// run.
+    pub fn commands_trusted(&self) -> bool {
+        self.commands_trusted
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Summarize spend and token usage across each configured
+    /// `[[models.budget.windows]]` entry at `now` (milliseconds since epoch).
+    pub fn budget_window_statuses(
+        &self,
+        rows: &[UsageRecord],
+        now: u64,
+    ) -> Vec<BudgetWindowStatus> {
+        let mut out = Vec::with_capacity(self.budget.windows.len());
+        for (idx, w) in self.budget.windows.iter().enumerate() {
+            let Ok(start_ms) = gateway::window_start_ms(w, now) else {
+                continue;
+            };
+            let within: Vec<&UsageRecord> = rows
+                .iter()
+                .filter(|row| {
+                    row.at_ms >= start_ms
+                        && (w.models.is_empty()
+                            || w.models.iter().any(|pat| any_spelling(pat, &row.model)))
+                        && (w.backends.is_empty() || w.backends.iter().any(|b| b == &row.backend))
+                })
+                .collect();
+            let calls = within.len() as u64;
+            let partition = w.partition.as_deref().unwrap_or("shared");
+            let mut buckets: BTreeMap<String, UsageTotals> = BTreeMap::new();
+            for row in within {
+                let key = match partition {
+                    "per_actor" => row.subject.trim().to_owned(),
+                    "per_branch" => row.branch.clone(),
+                    "per_dag" => row
+                        .dag
+                        .clone()
+                        .unwrap_or_else(|| self.by_branch(&row.branch)),
+                    _ => String::new(),
+                };
+                buckets.entry(key).or_default().add(row);
+            }
+            let util = |totals: &UsageTotals| -> (Option<f64>, bool) {
+                let tokens = totals.tokens();
+                let usd_pct = w.limit_usd.map(|limit| {
+                    if limit > 0.0 {
+                        totals.cost_usd / limit * 100.0
+                    } else {
+                        100.0
+                    }
+                });
+                let tok_pct = w.limit_tokens.map(|limit| {
+                    if limit > 0 {
+                        tokens as f64 / limit as f64 * 100.0
+                    } else {
+                        100.0
+                    }
+                });
+                let pct = match (usd_pct, tok_pct) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                };
+                let reached = w.limit_usd.is_some_and(|m| totals.cost_usd >= m)
+                    || w.limit_tokens.is_some_and(|m| tokens >= m);
+                (pct, reached)
+            };
+            let chosen = buckets
+                .into_values()
+                .max_by(|a, b| {
+                    let (pa, ra) = util(a);
+                    let (pb, rb) = util(b);
+                    ra.cmp(&rb)
+                        .then_with(|| {
+                            pa.unwrap_or(0.0)
+                                .partial_cmp(&pb.unwrap_or(0.0))
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .then_with(|| {
+                            a.cost_usd
+                                .partial_cmp(&b.cost_usd)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .then_with(|| a.tokens().cmp(&b.tokens()))
+                })
+                .unwrap_or_default();
+            let tokens = chosen.tokens();
+            let (used_percent, limit_reached) = util(&chosen);
+            out.push(BudgetWindowStatus {
+                name: w.label(idx),
+                kind: w.kind.clone(),
+                partition: partition.to_owned(),
+                start_ms,
+                limit_usd: w.limit_usd,
+                limit_tokens: w.limit_tokens,
+                cost_usd: chosen.cost_usd,
+                tokens,
+                calls,
+                used_percent,
+                limit_reached,
+            });
+        }
+        out
+    }
+
+    /// Read `backend`'s credential from its [`KeySource`], caching
+    /// [`KeySource::Command`] tokens in memory until expiry and guarding
+    /// control-plane tokens from child environments.
+    pub fn read_backend_key(&self, backend: &Backend) -> Result<String, String> {
+        let Some(source) = &backend.key else {
+            return Err("no key configured".into());
+        };
+        match source {
+            KeySource::Env(_) | KeySource::File(_) => {
+                let token = source.read()?;
+                if backend.control_plane.is_some()
+                    && token.chars().count() >= gateway::MIN_CONTROL_PLANE_KEY
+                {
+                    branchyard_support::child::guard(&backend.name, &token);
+                }
+                Ok(token)
+            }
+            KeySource::Command(_) => {
+                if !self.commands_trusted() {
+                    return Err(
+                        "key_command in untrusted project branchyard.toml was not run \
+                         (trust with `by workspace trust`)"
+                            .into(),
+                    );
+                }
+                let now = branchyard_support::time::now_ms();
+                {
+                    let state = self.state.lock_recovering("state");
+                    if let Some((cached, expires_ms)) = state.cached_keys.get(&backend.name) {
+                        if now < *expires_ms {
+                            return Ok(cached.clone());
+                        }
+                    }
+                }
+                let (token, ttl_ms) = source.read_with_ttl()?;
+                if backend.control_plane.is_some()
+                    && token.chars().count() >= gateway::MIN_CONTROL_PLANE_KEY
+                {
+                    branchyard_support::child::guard(&backend.name, &token);
+                }
+                let expires_ms = now.saturating_add(ttl_ms.unwrap_or(DEFAULT_COMMAND_CACHE_MS));
+                self.state
+                    .lock_recovering("state")
+                    .cached_keys
+                    .insert(backend.name.clone(), (token.clone(), expires_ms));
+                Ok(token)
+            }
+        }
+    }
+
+    /// Drop any cached `key_command` token for `backend_name` (for example
+    /// after an upstream `401`).
+    pub(crate) fn invalidate_backend_key(&self, backend_name: &str) {
+        self.state
+            .lock_recovering("state")
+            .cached_keys
+            .remove(backend_name);
+    }
+
+    /// Resolve `(origin_url, access_point_url)` for an `auth = "token-proxy"`
+    /// backend, starting and supervising a managed `aiplex auth token-proxy`
+    /// subprocess when `backend.token_proxy` is set.
+    pub(crate) fn resolve_token_proxy(
+        &self,
+        backend: &Backend,
+    ) -> Result<(String, String), String> {
+        if backend.token_proxy.is_none() {
+            let parsed = upstream::Target::parse(&backend.url)
+                .map_err(|e| format!("{}: {e}", backend.name))?;
+            let host = if parsed.host.contains(':') {
+                format!("[{}]", parsed.host)
+            } else {
+                parsed.host
+            };
+            let scheme = if parsed.tls { "https" } else { "http" };
+            let origin = format!("{scheme}://{host}:{}", parsed.port);
+            return Ok((origin, backend.url.clone()));
+        }
+        if !self.commands_trusted() {
+            return Err(
+                "token_proxy in untrusted project branchyard.toml was not run \
+                 (trust with `by workspace trust`)"
+                    .into(),
+            );
+        }
+        {
+            let state = self.state.lock_recovering("state");
+            if let Some(running) = state.token_proxies.get(&backend.name) {
+                if running.is_alive() {
+                    return Ok((running.origin().to_owned(), running.url().to_owned()));
+                }
+            }
+        }
+        let started = Arc::new(ManagedTokenProxy::start(backend)?);
+        let mut state = self.state.lock_recovering("state");
+        if let Some(running) = state.token_proxies.get(&backend.name) {
+            if running.is_alive() {
+                return Ok((running.origin().to_owned(), running.url().to_owned()));
+            }
+        }
+        let pair = (started.origin().to_owned(), started.url().to_owned());
+        state.token_proxies.insert(backend.name.clone(), started);
+        Ok(pair)
     }
 
     /// Whether any backend is a control plane's access point.
@@ -1009,7 +1824,13 @@ impl Gateway {
             let translated = (route.backend_model.is_some()
                 && Api::Anthropic.translates_to(backend.api))
             .then_some(Api::Anthropic);
-            for api in std::iter::once(backend.api).chain(translated) {
+            let genai_via_baic = (backend.api == Api::BusinessAiCode
+                && backend.control_plane.is_some())
+            .then_some(Api::Genai);
+            for api in std::iter::once(backend.api)
+                .chain(translated)
+                .chain(genai_via_baic)
+            {
                 if !apis.contains(&api) {
                     apis.push(api);
                 }
@@ -1027,10 +1848,20 @@ impl Gateway {
     pub(crate) fn control_plane_tokens(&self) -> Vec<(String, String)> {
         let mut read: Vec<&KeySource> = Vec::new();
         let mut tokens = Vec::new();
+        let cached = self.state.lock_recovering("state").cached_keys.clone();
         for backend in self.backends.iter().filter(|b| b.control_plane.is_some()) {
             let Some(source) = &backend.key else {
                 continue;
             };
+            if let KeySource::Command(_) = source {
+                if let Some((token, _)) = cached.get(&backend.name) {
+                    if token.chars().count() >= gateway::MIN_CONTROL_PLANE_KEY {
+                        branchyard_support::child::guard(&backend.name, token);
+                        tokens.push((backend.name.clone(), token.clone()));
+                    }
+                }
+                continue;
+            }
             if read.contains(&source) {
                 continue;
             }
@@ -1160,9 +1991,12 @@ impl Gateway {
         }
     }
 
-    /// Whether some backend speaks `api`.
+    /// Whether some backend serves `api` natively (including `/genai` routed
+    /// to an AIPlex `google-businessaicode` backend).
     pub fn serves(&self, api: Api) -> bool {
-        self.backends.iter().any(|b| b.api == api)
+        self.backends
+            .iter()
+            .any(|b| api.accepts_from(b.api, b.control_plane.is_some()))
     }
 
     /// Whether a harness speaking `api`, allowed `models` (globs; none
@@ -1233,7 +2067,8 @@ impl Gateway {
 
     fn unconfined_plan(&self, api: Api, model: Option<&str>) -> (Option<usize>, Vec<&Backend>) {
         let usable = |r: &Route, b: &Backend| {
-            b.api == api || (r.backend_model.is_some() && api.translates_to(b.api))
+            api.accepts_from(b.api, b.control_plane.is_some())
+                || (r.backend_model.is_some() && api.translates_to(b.api))
         };
         let route = model.and_then(|m| {
             self.routes.iter().enumerate().find(|(_, r)| {
@@ -1247,7 +2082,11 @@ impl Gateway {
             })
         });
         let Some((index, route)) = route else {
-            let all = self.backends.iter().filter(|b| b.api == api).collect();
+            let all = self
+                .backends
+                .iter()
+                .filter(|b| api.accepts_from(b.api, b.control_plane.is_some()))
+                .collect();
             return (None, all);
         };
         let total: u64 = route.backends.iter().map(|(_, w)| u64::from(*w)).sum();
@@ -1327,14 +2166,15 @@ impl Gateway {
         let configured = self
             .prices
             .iter()
-            .filter(|(pattern, _)| branchyard_provision::connectors::glob_match(pattern, model))
+            .filter(|(pattern, _)| any_spelling(pattern, model))
             .max_by_key(|(pattern, _)| pattern.len());
         if let Some((_, price)) = configured {
             return Some(
                 (tokens.input as f64 * price.input
                     + tokens.output as f64 * price.output
                     + tokens.cache_read as f64 * price.cache_read
-                    + (tokens.cache_write + tokens.cache_write_1h) as f64 * price.cache_write)
+                    + tokens.cache_write.saturating_add(tokens.cache_write_1h) as f64
+                        * price.cache_write)
                     / 1e6,
             );
         }
@@ -1354,17 +2194,26 @@ impl Gateway {
 /// plane for up to an hour), so it must name its access point. A `url`
 /// written out is the operator's choice, whatever it names.
 pub(crate) fn backend_url(name: &str, b: &BackendConfig) -> Result<String, String> {
-    match (&b.url, b.control_plane, b.api.default_url()) {
-        (Some(url), _, _) => Ok(url.trim_end_matches('/').to_owned()),
-        (None, Some(plane), _) => Err(format!(
+    let managed_ap = (b.auth == Some(BackendAuth::TokenProxy))
+        .then(|| {
+            b.token_proxy
+                .as_ref()
+                .and_then(|tp| tp.access_point.as_deref())
+        })
+        .flatten();
+    match (&b.url, b.control_plane, b.api.default_url(), managed_ap) {
+        (Some(url), _, _, _) => Ok(url.trim_end_matches('/').to_owned()),
+        (None, Some(_), _, Some(ap)) => Ok(format!("http://127.0.0.1:1/ap/{ap}")),
+        (None, Some(plane), _, None) => Err(format!(
             "models.backends.{name}.url: a control-plane backend ({plane}) has no default \
              address: without a url its calls, and the credential they carry, would go to the \
              provider's public API; write its access point, \
              url = \"https://<aiplex>/ap/<access point>\""
         )),
-        (None, None, Some(url)) => Ok(url.to_owned()),
-        (None, None, None) => Err(format!(
-            "models.backends.{name}: a generic backend needs a url"
+        (None, None, Some(url), _) => Ok(url.to_owned()),
+        (None, None, None, _) => Err(format!(
+            "models.backends.{name}: a {} backend needs a url",
+            b.api
         )),
     }
 }
@@ -1403,9 +2252,8 @@ pub fn shared_variable(name: &str) -> bool {
 }
 
 /// Refuse what a control-plane backend cannot be: one of a generic API
-/// (an access point serves Anthropic's and OpenAI's), one without a key
-/// (its credential, sent as a bearer token), or one with a compatibility
-/// layer (an access point serves each API as the provider does).
+/// (an access point serves Anthropic's, OpenAI's, GenAI's and Business AI
+/// Code's), one without a credential, or one with a compatibility layer.
 fn check_control_plane(
     name: &str,
     plane: ControlPlane,
@@ -1416,14 +2264,15 @@ fn check_control_plane(
     let at = format!("models.backends.{name}");
     if api == Api::Generic {
         return Err(format!(
-            "{at}.control_plane: {plane} is for an anthropic or openai backend (an access \
-             point serves those APIs), not generic"
+            "{at}.control_plane: {plane} is for an anthropic, openai, genai or \
+             google-businessaicode backend (an access point serves those APIs), not generic"
         ));
     }
     if !has_key {
         return Err(format!(
             "{at}.key: a control-plane backend ({plane}) needs a key (the token it is called \
-             with), or auth = \"turn-token\" with an audience on a server"
+             with), key_command, auth = \"token-proxy\", or auth = \"turn-token\" with an \
+             audience on a server"
         ));
     }
     if compat != Compat::Off {
@@ -1436,13 +2285,292 @@ fn check_control_plane(
     Ok(())
 }
 
+fn check_key_command_argv(argv: &[String]) -> Result<(), String> {
+    let Some(prog) = argv.first() else {
+        return Err("must name at least an executable".into());
+    };
+    if prog.trim().is_empty() {
+        return Err("executable must not be empty".into());
+    }
+    if argv.iter().any(|a| a.contains('\0')) {
+        return Err("arguments must not contain a NUL byte".into());
+    }
+    Ok(())
+}
+
+fn check_allowed_route_pattern(pattern: &str) -> Result<(), String> {
+    let trimmed = pattern.trim();
+    let (method, path) = match trimmed.split_once(' ') {
+        Some((m, p)) => (m.trim(), p.trim()),
+        None => ("*", trimmed),
+    };
+    if !matches!(
+        method,
+        "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "*"
+    ) {
+        return Err(format!(
+            "route pattern {pattern:?} has unknown HTTP method {method:?}"
+        ));
+    }
+    if !path.starts_with('/')
+        || path.contains('\\')
+        || path.chars().any(|c| c.is_whitespace() || c.is_control())
+        || path.split('/').any(|seg| seg == "..")
+    {
+        return Err(format!(
+            "route pattern {pattern:?} must start with '/' and contain no '..', '\\' or whitespace"
+        ));
+    }
+    Ok(())
+}
+
+fn valid_ap_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 64
+        && slug != "."
+        && slug != ".."
+        && slug.as_bytes()[0].is_ascii_alphanumeric()
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn valid_tp_context(ctx: &str) -> bool {
+    !ctx.is_empty()
+        && ctx.len() <= 64
+        && ctx != "."
+        && ctx != ".."
+        && ctx.as_bytes()[0].is_ascii_alphanumeric()
+        && !ctx.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+pub(crate) fn extract_ap_slug(url: &str) -> Option<&str> {
+    let path_part = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?
+        .split_once('/')
+        .map(|(_, rest)| rest)?;
+    let rest = path_part
+        .strip_prefix("ap/")
+        .or_else(|| path_part.split("/ap/").nth(1))?;
+    let slug = rest.split(['/', '?', '#']).next()?;
+    (!slug.is_empty()).then_some(slug)
+}
+
+fn check_telemetry(
+    tel: &TelemetryConfig,
+    backends: &BTreeMap<String, BackendConfig>,
+) -> Result<(), String> {
+    if tel.backend.is_none() && tel.endpoint.is_none() {
+        return Err(
+            "models.telemetry: set backend = \"<name>\" or endpoint = \"https://...\"".into(),
+        );
+    }
+    if tel.backend.is_some() && tel.endpoint.is_some() {
+        return Err(
+            "models.telemetry: backend and endpoint are mutually exclusive (backend sends its \
+             credential only to that backend's own AIPlex origin; remove one)"
+                .into(),
+        );
+    }
+    if let Some(name) = &tel.backend {
+        let Some(b) = backends.get(name) else {
+            return Err(format!("models.telemetry.backend: no backend {name}"));
+        };
+        if b.control_plane.is_none() && b.url.is_none() {
+            return Err(format!(
+                "models.telemetry.backend: backend {name} has no AIPlex origin or url"
+            ));
+        }
+    }
+    if let Some(ep) = &tel.endpoint {
+        upstream::Target::parse(ep).map_err(|e| format!("models.telemetry.endpoint: {e}"))?;
+    }
+    if let Some(proto) = &tel.protocol {
+        if !matches!(proto.as_str(), "http/protobuf" | "http/json" | "grpc") {
+            return Err(format!(
+                "models.telemetry.protocol: {proto:?} is not \"http/protobuf\", \"http/json\" or \"grpc\""
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_tag_entry(key: &str, value: &str) -> Result<(), String> {
+    if key.is_empty()
+        || key.len() > 32
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err(format!(
+            "models.tags.{key}: tag key must be 1 to 32 characters of [a-z0-9_]"
+        ));
+    }
+    if matches!(key, "by_branch" | "by_turn" | "by_harness" | "by_dag") {
+        return Err(format!(
+            "models.tags.{key}: reserved by Branchyard's verified turn state"
+        ));
+    }
+    if value.is_empty()
+        || value.len() > 64
+        || value.trim().is_empty()
+        || !value.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'_' | b'.' | b':' | b'/' | b'@' | b'+' | b'(' | b')' | b'-' | b' '
+                )
+        })
+    {
+        return Err(format!(
+            "models.tags.{key}: tag value {value:?} must be 1 to 64 allowed tag characters"
+        ));
+    }
+    Ok(())
+}
+
+fn check_budget_config(
+    budget: &BudgetConfig,
+    backends: &BTreeMap<String, BackendConfig>,
+) -> Result<(), String> {
+    if budget.alert_at.is_some_and(|a| !(a > 0.0 && a <= 1.0)) {
+        return Err("models.budget.alert_at: give a share above 0 and at most 1".into());
+    }
+    for (what, value) in [
+        ("daily_usd", budget.daily_usd),
+        ("monthly_usd", budget.monthly_usd),
+    ] {
+        if value.is_some_and(|v| !(v.is_finite() && v >= 0.0)) {
+            return Err(format!("models.budget.{what}: give a number of dollars"));
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for (i, w) in budget.windows.iter().enumerate() {
+        let at = format!("models.budget.windows[{i}]");
+        let trimmed = w.name.trim();
+        if (!w.name.is_empty() && trimmed.is_empty()) || w.name.chars().any(char::is_control) {
+            return Err(format!(
+                "{at}.name: must not be whitespace-only or contain control characters"
+            ));
+        }
+        if !trimmed.is_empty() && !seen.insert(trimmed.to_owned()) {
+            return Err(format!("{at}.name: duplicate window name {trimmed:?}"));
+        }
+        if w.limit_usd.is_none() && w.limit_tokens.is_none() {
+            return Err(format!(
+                "{at}: ({}) must set limit_usd, limit_tokens, or both",
+                w.label(i)
+            ));
+        }
+        if let Some(usd) = w.limit_usd {
+            if !(usd.is_finite() && usd >= 0.0) {
+                return Err(format!(
+                    "{at}.limit_usd: give a non-negative number of dollars"
+                ));
+            }
+        }
+        if let Some(a) = w.alert_at {
+            if !(a.is_finite() && a > 0.0 && a <= 1.0) {
+                return Err(format!("{at}.alert_at: give a share above 0 and at most 1"));
+            }
+        }
+        match w.kind.as_str() {
+            "rolling" => {
+                if !w.hours.is_some_and(|h| (1..=87_600).contains(&h)) {
+                    return Err(format!(
+                        "{at}.hours: kind = \"rolling\" requires hours between 1 and 87600"
+                    ));
+                }
+                if w.unit.is_some()
+                    || w.reset_hour.is_some()
+                    || w.weekday.is_some()
+                    || w.day_of_month.is_some()
+                    || w.timezone.is_some()
+                {
+                    return Err(format!(
+                        "{at}: calendar fields are only for kind = \"calendar\""
+                    ));
+                }
+            }
+            "calendar" => {
+                if w.hours.is_some() {
+                    return Err(format!("{at}.hours: is only for kind = \"rolling\""));
+                }
+                let Some(unit) = w.unit.as_deref() else {
+                    return Err(format!(
+                        "{at}.unit: kind = \"calendar\" requires unit = \"hour\", \"day\", \"week\" or \"month\""
+                    ));
+                };
+                if !matches!(unit, "hour" | "day" | "week" | "month") {
+                    return Err(format!(
+                        "{at}.unit: {unit:?} is not \"hour\", \"day\", \"week\" or \"month\""
+                    ));
+                }
+                if let Some(hr) = w.reset_hour {
+                    if hr > 23 {
+                        return Err(format!("{at}.reset_hour: must be 0..=23"));
+                    }
+                }
+                if let Some(day) = &w.weekday {
+                    if !branchyard_support::time::valid_weekday(day) {
+                        return Err(format!("{at}.weekday: unknown weekday {day:?}"));
+                    }
+                }
+                if let Some(dom) = w.day_of_month {
+                    if !(1..=28).contains(&dom) {
+                        return Err(format!("{at}.day_of_month: must be 1..=28"));
+                    }
+                }
+                if let Some(tz) = &w.timezone {
+                    if !branchyard_support::time::valid_timezone(tz) {
+                        return Err(format!("{at}.timezone: unknown IANA time zone {tz:?}"));
+                    }
+                }
+            }
+            other => {
+                return Err(format!(
+                    "{at}.kind: {other:?} is not \"rolling\" or \"calendar\""
+                ))
+            }
+        }
+        if let Some(part) = &w.partition {
+            if !matches!(
+                part.as_str(),
+                "shared" | "per_actor" | "per_branch" | "per_dag"
+            ) {
+                return Err(format!(
+                    "{at}.partition: {part:?} is not \"shared\", \"per_actor\", \"per_branch\" or \"per_dag\""
+                ));
+            }
+        }
+        for model in &w.models {
+            branchyard_provision::models::check_pattern(model)
+                .map_err(|e| format!("{at}.models: {e}"))?;
+        }
+        for backend in &w.backends {
+            if !backends.contains_key(backend) {
+                return Err(format!("{at}.backends: no backend {backend}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The audience of backend `name`'s signed token, when it is called with
-/// one, or why its `auth` and `audience` are refused: a signed token goes
-/// only to an AIPlex backend, needs an audience and no `key`, and a yard
-/// whose tokens' issuer AIPlex cannot fetch keys from, or whose tenant it
-/// cannot name, cannot sign one.
-fn check_auth(name: &str, b: &BackendConfig, signer: &Signer) -> Result<Option<String>, String> {
+/// one, or why its `auth`, `audience` and `token_proxy` are refused.
+fn check_auth(
+    name: &str,
+    b: &BackendConfig,
+    target: &upstream::Target,
+    signer: &Signer,
+) -> Result<Option<String>, String> {
     let at = format!("models.backends.{name}");
+    if b.token_proxy.is_some() && b.auth != Some(BackendAuth::TokenProxy) {
+        return Err(format!(
+            "{at}.token_proxy: is only for auth = \"token-proxy\"; add it, or remove token_proxy"
+        ));
+    }
     match (b.auth, &b.audience) {
         (None, None) => Ok(None),
         (None, Some(_)) => Err(format!(
@@ -1459,9 +2587,13 @@ fn check_auth(name: &str, b: &BackendConfig, signer: &Signer) -> Result<Option<S
         (Some(BackendAuth::TurnToken), Some(audience)) if audience.trim().is_empty() => Err(
             format!("{at}.audience: is empty; write the audience the AIPlex binding expects"),
         ),
-        (Some(BackendAuth::TurnToken), Some(_)) if b.key.is_some() => Err(format!(
-            "{at}: names both key and auth = \"turn-token\": one credential, not two; remove one"
-        )),
+        (Some(BackendAuth::TurnToken), Some(_))
+            if b.key.is_some() || b.key_command.is_some() =>
+        {
+            Err(format!(
+                "{at}: names both key and auth = \"turn-token\": one credential, not two; remove one"
+            ))
+        }
         (Some(BackendAuth::TurnToken), Some(audience)) => {
             federable_issuer(&signer.issuer).map_err(|why| format!("{at}.auth: {why}"))?;
             if !federable_tenant(&signer.tenant) {
@@ -1472,6 +2604,66 @@ fn check_auth(name: &str, b: &BackendConfig, signer: &Signer) -> Result<Option<S
                 ));
             }
             Ok(Some(audience.clone()))
+        }
+        (Some(BackendAuth::TokenProxy), _) if b.control_plane.is_none() => Err(format!(
+            "{at}.auth: auth = \"token-proxy\" goes only to an AIPlex backend: add \
+             control_plane = \"aiplex\""
+        )),
+        (Some(BackendAuth::TokenProxy), Some(_)) => Err(format!(
+            "{at}.audience: is only for auth = \"turn-token\"; remove audience on token-proxy"
+        )),
+        (Some(BackendAuth::TokenProxy), None)
+            if b.key.is_some() || b.key_command.is_some() =>
+        {
+            Err(format!(
+                "{at}: names both a key and auth = \"token-proxy\": one credential, not two; remove one"
+            ))
+        }
+        (Some(BackendAuth::TokenProxy), None) => {
+            match &b.token_proxy {
+                None => {
+                    if target.tls || !matches!(target.host.as_str(), "127.0.0.1" | "::1") {
+                        return Err(format!(
+                            "{at}.url: without token_proxy, auth = \"token-proxy\" requires a \
+                             literal loopback http://127.0.0.1 or http://[::1] url"
+                        ));
+                    }
+                }
+                Some(tp) => {
+                    if let Some(ap) = &tp.access_point {
+                        if !valid_ap_slug(ap) {
+                            return Err(format!(
+                                "{at}.token_proxy.access_point: {ap:?} must be 1 to 64 characters of [A-Za-z0-9][A-Za-z0-9._-]*"
+                            ));
+                        }
+                    } else if b
+                        .url
+                        .as_deref()
+                        .and_then(extract_ap_slug)
+                        .filter(|s| valid_ap_slug(s))
+                        .is_none()
+                    {
+                        return Err(format!(
+                            "{at}.token_proxy: set access_point = \"<id>\" or include /ap/<id> in url"
+                        ));
+                    }
+                    if let Some(ctx) = &tp.context {
+                        if !valid_tp_context(ctx) {
+                            return Err(format!(
+                                "{at}.token_proxy.context: {ctx:?} must start with an ASCII letter or digit and contain no whitespace"
+                            ));
+                        }
+                    }
+                    if let Some(bin) = &tp.binary {
+                        if bin.trim().is_empty() || bin.contains('\0') {
+                            return Err(format!(
+                                "{at}.token_proxy.binary: must not be empty or contain a NUL byte"
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(None)
         }
     }
 }
@@ -1534,7 +2726,7 @@ fn copies(
                  it cannot be hidden from child processes, which need {name} (or Branchyard \
                  reads it itself); take the token out of {name}"
             ));
-        }
+        };
         names.push(name.to_owned());
     }
     names.sort();
@@ -1614,6 +2806,10 @@ pub struct UsageRecord {
     /// Milliseconds since the Unix epoch, when the call ended.
     pub at_ms: u64,
     pub branch: String,
+    /// Root delegation DAG identifier (`by_dag`) captured when the call ended,
+    /// preserved across child branch removal for `per_dag` budgets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dag: Option<String>,
     pub turn: u32,
     /// Who the branch acts for.
     pub subject: String,
@@ -1660,10 +2856,10 @@ pub enum ModelActivity {
         hosts: Vec<String>,
     },
     /// One call: forwarded, or refused before it was.
-    Call(ModelCall),
+    Call(Box<ModelCall>),
     /// The yard's spending in a period passed its alert threshold.
     Alert {
-        /// `day` or `month` (UTC).
+        /// `day`, `month` (UTC), or a configured window's name.
         period: String,
         /// `usd` or `tokens`.
         unit: String,
@@ -1740,8 +2936,6 @@ pub struct ModelCall {
     pub failed_over: Vec<String>,
     /// What the call asked and what came back, as counts and digests, for
     /// a call forwarded to a backend; `None` for one the gateway refused.
-    // Boxed so that `ModelActivity::Call` stays within Clippy's
-    // `large_enum_variant` of the other variants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interception: Option<Box<Interception>>,
     /// With `[models] audit = "contents"`, the file holding this call's
@@ -1750,9 +2944,20 @@ pub struct ModelCall {
     pub audit_file: Option<String>,
     /// For a call sent to a control-plane backend, its id and what the
     /// control plane answered about it; `None` for any other call.
-    // Boxed, as `interception` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_plane: Option<Box<ControlPlaneCall>>,
+    /// Seconds the backend or gateway asked the caller to wait before
+    /// retrying (`Retry-After` or `Retry-After-Ms`), when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after: Option<f64>,
+    /// Control-plane error code (`X-Aiplex-Error-Code`) on a refusal,
+    /// mirrored at the top level alongside `control_plane`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aiplex_error_code: Option<String>,
+    /// Control-plane request id (`X-Aiplex-Request-Id`), mirrored at the
+    /// top level alongside `control_plane`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aiplex_request_id: Option<String>,
 }
 
 /// A call sent to a control-plane backend, as its `model` event records it
@@ -1873,6 +3078,9 @@ impl ModelCall {
             }
         }
         detail.push(format!("{} ms", self.latency_ms));
+        if let Some(secs) = self.retry_after.filter(|s| s.is_finite() && *s > 0.0) {
+            detail.push(format!("retry after {}s", format_retry_seconds(secs)));
+        }
         if let Some(plane) = &self.control_plane {
             if let Some(code) = &plane.error_code {
                 detail.push(format!("code {code}"));
@@ -1888,6 +3096,40 @@ impl ModelCall {
     }
 }
 
+fn format_retry_seconds(secs: f64) -> String {
+    let rounded = secs.round();
+    if (secs - rounded).abs() < 1e-6 {
+        format!("{rounded:.0}")
+    } else {
+        let s = format!("{secs:.3}");
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    }
+}
+
+/// Mint a fresh version-`00` W3C `traceparent` (`00-<trace-id>-<span-id>-01`)
+/// with non-zero random identifiers.
+pub fn fresh_traceparent() -> String {
+    let mut rng = branchyard_support::rng::SplitMix64::from_entropy();
+    let hi = rng.next_u64();
+    let lo = {
+        let v = rng.next_u64();
+        if hi == 0 && v == 0 {
+            1
+        } else {
+            v
+        }
+    };
+    let span = rng.next_u64().max(1);
+    let mut trace_bytes = [0u8; 16];
+    trace_bytes[..8].copy_from_slice(&hi.to_be_bytes());
+    trace_bytes[8..].copy_from_slice(&lo.to_be_bytes());
+    format!(
+        "00-{}-{}-01",
+        hex::encode(trace_bytes),
+        hex::encode(span.to_be_bytes())
+    )
+}
+
 /// What a turn's model access gives its harness.
 pub(crate) enum Prepared {
     /// Through this turn's gateway.
@@ -1901,6 +3143,9 @@ pub(crate) enum Prepared {
         /// policy allows.
         url: String,
         activity: ModelActivity,
+        /// Loopback OTLP provisioning settings when `[models.telemetry]` is
+        /// configured.
+        telemetry: Option<branchyard_provision::Telemetry>,
     },
     /// Direct, with hosts its egress must allow.
     Direct {
@@ -1930,6 +3175,18 @@ const SCRUB: &[&str] = &[
 /// or its parent's environment (`docs/model-gateway.md`, "The credential").
 pub(crate) fn scrub(gateway: &Gateway) -> Result<Vec<String>, String> {
     let mut names: Vec<String> = SCRUB.iter().map(|n| (*n).to_owned()).collect();
+    if gateway.telemetry.is_some() {
+        for var in [
+            "OTEL_EXPORTER_OTLP_HEADERS",
+            "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+            "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
+            "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+        ] {
+            if !names.contains(&var.to_owned()) {
+                names.push(var.to_owned());
+            }
+        }
+    }
     for backend in gateway
         .backends
         .iter()
@@ -2045,6 +3302,10 @@ pub(crate) struct TurnInputs<'a> {
     /// The turn's W3C trace context ([`crate::TaskOptions::trace_parent`]),
     /// which a control-plane backend is sent as `traceparent`.
     pub trace_parent: Option<&'a str>,
+    /// Verified acting principal for this turn, when explicitly supplied on
+    /// [`crate::TaskOptions::actor`] (overrides `record.actor` for followup
+    /// turns invoked by a different principal).
+    pub actor: Option<&'a Actor>,
 }
 
 /// Prepare the turn's model access: `None` when the branch is not on the
@@ -2061,6 +3322,7 @@ pub(crate) fn prepare(
         budget,
         reserved,
         trace_parent,
+        actor: turn_actor,
     } = inputs;
     let Some(access) = record.provision.as_ref().and_then(|p| p.models.clone()) else {
         return Ok(None);
@@ -2094,7 +3356,7 @@ pub(crate) fn prepare(
         }));
     }
     // What the harness starts without, before anything is started for it.
-    let scrub = scrub(&gateway)?;
+    let mut scrub = scrub(&gateway)?;
     let sandboxed = crate::placement::sandboxed(record.provider.as_ref());
     let host = match (sandboxed, &gateway.sandbox_host) {
         (false, _) => match gateway.listen {
@@ -2123,6 +3385,12 @@ pub(crate) fn prepare(
         .signer
         .keys()
         .map_err(|e| format!("could not read the signing key: {e}"))?;
+    let resolved_actor = turn_actor.or(record.actor.as_ref());
+    let subject = resolved_actor.map_or_else(
+        || gateway.signer.subject.trim().to_owned(),
+        |a| a.subject.trim().to_owned(),
+    );
+    let tenant = resolved_actor.map_or_else(|| gateway.signer.tenant.clone(), |a| a.tenant.clone());
     let token = match token {
         Some(token) => token.to_owned(),
         None => {
@@ -2131,10 +3399,10 @@ pub(crate) fn prepare(
             if let Some(deadline) = deadline_ms {
                 exp = exp.min((deadline / 1000).max(now + 1));
             }
-            let actor = record.actor.clone().unwrap_or_else(|| Actor {
-                subject: gateway.signer.subject.clone(),
-                tenant: gateway.signer.tenant.clone(),
-            });
+            let actor = Actor {
+                subject: subject.clone(),
+                tenant: tenant.clone(),
+            };
             let claims = crate::connectors::turn_claims(crate::connectors::TurnToken {
                 issuer: &gateway.signer.issuer,
                 audience: &url,
@@ -2151,14 +3419,35 @@ pub(crate) fn prepare(
         }
     };
     let jwks = keys.jwks().map_err(|e| e.to_string())?;
-    let subject = record
-        .actor
-        .as_ref()
-        .map_or_else(|| gateway.signer.subject.clone(), |a| a.subject.clone());
-    let served: Vec<Api> = [Api::Anthropic, Api::Openai]
+    let served: Vec<Api> = [Api::Anthropic, Api::Openai, Api::Genai, Api::BusinessAiCode]
         .into_iter()
         .filter(|a| gateway.serves_for(*a, &access.allow))
         .collect();
+    if served.contains(&Api::Genai) || served.contains(&Api::BusinessAiCode) {
+        for var in [
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GOOGLE_GENAI_USE_VERTEXAI",
+            "GOOGLE_GENAI_USE_GCA",
+            "AGY_LLM_GATEWAY_URL",
+            "AGY_LLM_GATEWAY_API_KEY",
+        ] {
+            let owned = var.to_owned();
+            if !scrub.contains(&owned) {
+                scrub.push(owned);
+            }
+        }
+    }
+    let use_gateway_telemetry = gateway.telemetry.is_some()
+        && spec
+            .telemetry
+            .as_ref()
+            .is_none_or(|t| t.enabled && t.endpoint.is_none());
+    let minted_trace_parent =
+        (trace_parent.is_none() && use_gateway_telemetry).then(fresh_traceparent);
+    let effective_trace_parent = trace_parent
+        .map(str::to_owned)
+        .or_else(|| minted_trace_parent.clone());
     let by_dag = dag_root_branch(&yard.store(), record).map(|root| gateway.by_branch(&root));
     let window_file = (!sandboxed).then(|| yard.store().context_window(&record.info.name));
     let turn = gateway::TurnState {
@@ -2172,13 +3461,10 @@ pub(crate) fn prepare(
         turn: record.info.turns + 1,
         subject,
         harness: record.info.harness.clone(),
-        trace_parent: trace_parent.map(str::to_owned),
+        trace_parent: effective_trace_parent,
         signer: Arc::clone(&keys),
         issuer: gateway.signer.issuer.clone(),
-        tenant: record
-            .actor
-            .as_ref()
-            .map_or_else(|| gateway.signer.tenant.clone(), |a| a.tenant.clone()),
+        tenant,
         deadline_ms,
         signed: gateway::SignedTokens::default(),
         max_usd: budget.max_usd,
@@ -2218,6 +3504,91 @@ pub(crate) fn prepare(
         env.push(("OPENAI_BASE_URL".to_owned(), format!("{url}/openai/v1")));
         env.push(("OPENAI_API_KEY".to_owned(), token.clone()));
     }
+    if served.contains(&Api::Genai) {
+        env.push(("GOOGLE_GEMINI_BASE_URL".to_owned(), format!("{url}/genai")));
+        env.push(("GEMINI_API_KEY".to_owned(), token.clone()));
+    }
+    if record.info.harness.starts_with("antigravity")
+        && (served.contains(&Api::Genai) || served.contains(&Api::BusinessAiCode))
+    {
+        let agy_prefix = if served.contains(&Api::Genai) {
+            "genai"
+        } else {
+            "google-businessaicode"
+        };
+        env.push((
+            "AGY_LLM_GATEWAY_URL".to_owned(),
+            format!("{url}/{agy_prefix}"),
+        ));
+        env.push(("AGY_LLM_GATEWAY_API_KEY".to_owned(), token.clone()));
+    }
+    let telemetry = gateway
+        .telemetry
+        .as_ref()
+        .filter(|_| use_gateway_telemetry)
+        .map(|tel| {
+            let otlp_url = format!("{url}/otlp");
+            let proto = tel.protocol.as_deref().unwrap_or("http/protobuf");
+            env.push(("OTEL_EXPORTER_OTLP_ENDPOINT".to_owned(), otlp_url.clone()));
+            env.push(("OTEL_EXPORTER_OTLP_PROTOCOL".to_owned(), proto.to_owned()));
+            env.push((
+                "OTEL_EXPORTER_OTLP_HEADERS".to_owned(),
+                format!("Authorization=Bearer {token}"),
+            ));
+            env.push(("BRANCHYARD_OTLP_TOKEN".to_owned(), token.clone()));
+            if proto != "grpc" {
+                for (var, signal) in [
+                    ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "traces"),
+                    ("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "metrics"),
+                    ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "logs"),
+                ] {
+                    env.push((var.to_owned(), format!("{otlp_url}/v1/{signal}")));
+                }
+            }
+            if record.home.is_none() {
+                let harness = record.info.harness.as_str();
+                if harness.starts_with("antigravity") {
+                    env.push(("OTEL_TRACES_EXPORTER".to_owned(), "otlp".to_owned()));
+                    env.push(("OTEL_METRICS_EXPORTER".to_owned(), "otlp".to_owned()));
+                    env.push(("OTEL_LOGS_EXPORTER".to_owned(), "otlp".to_owned()));
+                    env.push(("OTEL_LOG_USER_PROMPTS".to_owned(), "0".to_owned()));
+                } else if harness.starts_with("gemini-cli") {
+                    let gemini_proto = if proto == "grpc" { "grpc" } else { "http" };
+                    env.push(("OTEL_TRACES_EXPORTER".to_owned(), "otlp".to_owned()));
+                    env.push(("OTEL_METRICS_EXPORTER".to_owned(), "otlp".to_owned()));
+                    env.push(("OTEL_LOGS_EXPORTER".to_owned(), "otlp".to_owned()));
+                    env.push(("OTEL_LOG_USER_PROMPTS".to_owned(), "0".to_owned()));
+                    env.push(("GEMINI_TELEMETRY_ENABLED".to_owned(), "true".to_owned()));
+                    env.push(("GEMINI_TELEMETRY_TARGET".to_owned(), "local".to_owned()));
+                    env.push((
+                        "GEMINI_TELEMETRY_LOG_PROMPTS".to_owned(),
+                        "false".to_owned(),
+                    ));
+                    env.push((
+                        "GEMINI_TELEMETRY_OTLP_ENDPOINT".to_owned(),
+                        otlp_url.clone(),
+                    ));
+                    env.push((
+                        "GEMINI_TELEMETRY_OTLP_PROTOCOL".to_owned(),
+                        gemini_proto.to_owned(),
+                    ));
+                } else if harness.starts_with("claude-code") {
+                    env.push(("CLAUDE_CODE_ENABLE_TELEMETRY".to_owned(), "1".to_owned()));
+                    env.push(("OTEL_METRICS_EXPORTER".to_owned(), "otlp".to_owned()));
+                    env.push(("OTEL_LOGS_EXPORTER".to_owned(), "otlp".to_owned()));
+                    env.push(("OTEL_LOG_USER_PROMPTS".to_owned(), "0".to_owned()));
+                }
+            }
+            branchyard_provision::Telemetry {
+                enabled: true,
+                endpoint: Some(otlp_url),
+                protocol: Some(proto.to_owned()),
+                bearer_token_env: Some("BRANCHYARD_OTLP_TOKEN".to_owned()),
+            }
+        });
+    if let Some(tp) = minted_trace_parent {
+        env.push((crate::ENV_TRACEPARENT.to_owned(), tp));
+    }
     env.push((ENV_GATEWAY.to_owned(), url.clone()));
     Ok(Some(Prepared::Gateway {
         gateway: Box::new(running),
@@ -2229,6 +3600,7 @@ pub(crate) fn prepare(
             apis: served,
         },
         url,
+        telemetry,
     }))
 }
 
@@ -2280,20 +3652,27 @@ pub struct UsageTotals {
 
 impl UsageTotals {
     pub fn add(&mut self, row: &UsageRecord) {
-        self.calls += 1;
-        self.input_tokens += row.tokens.input;
-        self.output_tokens += row.tokens.output;
-        self.cache_read_tokens += row.tokens.cache_read;
-        self.cache_write_tokens += row.tokens.cache_write + row.tokens.cache_write_1h;
+        self.calls = self.calls.saturating_add(1);
+        self.input_tokens = self.input_tokens.saturating_add(row.tokens.input);
+        self.output_tokens = self.output_tokens.saturating_add(row.tokens.output);
+        self.cache_read_tokens = self.cache_read_tokens.saturating_add(row.tokens.cache_read);
+        let cw = row
+            .tokens
+            .cache_write
+            .saturating_add(row.tokens.cache_write_1h);
+        self.cache_write_tokens = self.cache_write_tokens.saturating_add(cw);
         match row.cost_usd {
             Some(cost) => self.cost_usd += cost,
-            None => self.unpriced += 1,
+            None => self.unpriced = self.unpriced.saturating_add(1),
         }
     }
 
     /// Every token, as budgets count them.
     pub fn tokens(&self) -> u64 {
-        self.input_tokens + self.output_tokens + self.cache_read_tokens + self.cache_write_tokens
+        self.input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(self.cache_read_tokens)
+            .saturating_add(self.cache_write_tokens)
     }
 }
 
@@ -2593,6 +3972,9 @@ mod tests {
             interception: None,
             audit_file: None,
             control_plane: None,
+            retry_after: None,
+            aiplex_error_code: None,
+            aiplex_request_id: None,
         };
         assert_eq!(
             call.describe(),
@@ -2629,6 +4011,9 @@ mod tests {
             })),
             audit_file: None,
             control_plane: None,
+            retry_after: None,
+            aiplex_error_code: None,
+            aiplex_request_id: None,
         }
     }
 
@@ -3312,6 +4697,9 @@ mod tests {
                 request_id: Some("req-17".into()),
                 error_code: Some("QUOTA_BUDGET_EXHAUSTED".into()),
             })),
+            retry_after: None,
+            aiplex_error_code: None,
+            aiplex_request_id: None,
         };
         assert_eq!(
             call.describe(),

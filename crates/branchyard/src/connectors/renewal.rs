@@ -192,6 +192,9 @@ mod tests {
             by_network: None,
             by_delegation: None,
             by_manifest: Some("blake3:abc".into()),
+            by_dag: None,
+            by_actor: None,
+            act: None,
         }
     }
 

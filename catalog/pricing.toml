@@ -13,6 +13,41 @@
 # it applies to, and entries are sorted by model.
 
 codex_long_context_threshold = 272000
+gemini_long_context_threshold = 200000
+default_context_window = 200000
+beta_1m_context_window = 1000000
+
+[[context_windows]]
+pattern = "*[1m]*"
+tokens = 1000000
+
+[[context_windows]]
+pattern = "gemini-*"
+tokens = 1000000
+
+[[context_windows]]
+pattern = "models/gemini-*"
+tokens = 1000000
+
+[[context_windows]]
+pattern = "gpt-4.1*"
+tokens = 1000000
+
+[[context_windows]]
+pattern = "gpt-5*"
+tokens = 400000
+
+[[context_windows]]
+pattern = "gpt-4o*"
+tokens = 128000
+
+[[context_windows]]
+pattern = "gpt-4-turbo*"
+tokens = 128000
+
+[[context_windows]]
+pattern = "claude-*"
+tokens = 200000
 
 [claude_aliases]
 "claude-opus-4-6-thinking" = "claude-opus-4-6"
@@ -34,6 +69,7 @@ output = 50.0
 cache_read = 1.0
 cache_write = 12.5
 cache_write_1h = 20.0
+context_window = 200000
 
 [[claude]]
 model = "claude-fable-5-1"
@@ -42,6 +78,7 @@ output = 50.0
 cache_read = 0.25
 cache_write = 12.5
 cache_write_1h = 20.0
+context_window = 200000
 
 [[claude]]
 model = "claude-haiku-3"
@@ -50,6 +87,7 @@ output = 1.25
 cache_read = 0.03
 cache_write = 0.3
 cache_write_1h = 0.5
+context_window = 200000
 
 [[claude]]
 model = "claude-haiku-3-5"
@@ -58,6 +96,7 @@ output = 4.0
 cache_read = 0.08
 cache_write = 1.0
 cache_write_1h = 1.6
+context_window = 200000
 
 [[claude]]
 model = "claude-haiku-4-5"
@@ -66,6 +105,7 @@ output = 5.0
 cache_read = 0.1
 cache_write = 1.25
 cache_write_1h = 2.0
+context_window = 200000
 
 [[claude]]
 model = "claude-opus-4"
@@ -74,6 +114,7 @@ output = 75.0
 cache_read = 1.5
 cache_write = 18.75
 cache_write_1h = 30.0
+context_window = 200000
 
 [[claude]]
 model = "claude-opus-4-1"
@@ -82,6 +123,7 @@ output = 75.0
 cache_read = 1.5
 cache_write = 18.75
 cache_write_1h = 30.0
+context_window = 200000
 
 [[claude]]
 model = "claude-opus-4-5"
@@ -90,6 +132,7 @@ output = 25.0
 cache_read = 0.5
 cache_write = 6.25
 cache_write_1h = 10.0
+context_window = 200000
 
 [[claude]]
 model = "claude-opus-4-6"
@@ -98,6 +141,7 @@ output = 25.0
 cache_read = 0.5
 cache_write = 6.25
 cache_write_1h = 10.0
+context_window = 200000
 
 [[claude]]
 model = "claude-opus-4-7"
@@ -106,6 +150,7 @@ output = 25.0
 cache_read = 0.5
 cache_write = 6.25
 cache_write_1h = 10.0
+context_window = 200000
 
 [[claude]]
 model = "claude-opus-4-8"
@@ -114,6 +159,7 @@ output = 25.0
 cache_read = 0.5
 cache_write = 6.25
 cache_write_1h = 10.0
+context_window = 200000
 
 [[claude]]
 model = "claude-opus-5"
@@ -122,6 +168,7 @@ output = 25.0
 cache_read = 0.5
 cache_write = 6.25
 cache_write_1h = 10.0
+context_window = 200000
 
 [[claude]]
 model = "claude-opus-5-5"
@@ -130,6 +177,7 @@ output = 20.0
 cache_read = 0.2
 cache_write = 5.0
 cache_write_1h = 8.0
+context_window = 200000
 
 [[claude]]
 model = "claude-sonnet-3-5"
@@ -138,6 +186,7 @@ output = 15.0
 cache_read = 0.3
 cache_write = 3.75
 cache_write_1h = 6.0
+context_window = 200000
 
 [[claude]]
 model = "claude-sonnet-3-7"
@@ -146,6 +195,7 @@ output = 15.0
 cache_read = 0.3
 cache_write = 3.75
 cache_write_1h = 6.0
+context_window = 200000
 
 [[claude]]
 model = "claude-sonnet-4"
@@ -160,6 +210,7 @@ output_above = 22.5
 cache_read_above = 0.6
 cache_write_above = 7.5
 cache_write_1h_above = 12.0
+context_window = 200000
 
 [[claude]]
 model = "claude-sonnet-4-5"
@@ -174,6 +225,7 @@ output_above = 22.5
 cache_read_above = 0.6
 cache_write_above = 7.5
 cache_write_1h_above = 12.0
+context_window = 200000
 
 [[claude]]
 model = "claude-sonnet-4-6"
@@ -182,6 +234,7 @@ output = 15.0
 cache_read = 0.3
 cache_write = 3.75
 cache_write_1h = 6.0
+context_window = 200000
 
 [[claude]]
 model = "claude-sonnet-5"
@@ -190,66 +243,77 @@ output = 10.0
 cache_read = 0.2
 cache_write = 2.5
 cache_write_1h = 4.0
+context_window = 200000
 
 [[codex]]
 model = "gpt-5"
 input = 1.25
 cached_input = 0.125
 output = 10.0
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.1"
 input = 1.25
 cached_input = 0.125
 output = 10.0
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.1-codex"
 input = 1.25
 cached_input = 0.125
 output = 10.0
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.1-codex-max"
 input = 1.25
 cached_input = 0.125
 output = 10.0
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.2"
 input = 1.75
 cached_input = 0.175
 output = 14.0
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.2-codex"
 input = 1.75
 cached_input = 0.175
 output = 14.0
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.2-pro"
 input = 21.0
 cached_input = 21.0
 output = 168.0
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.3"
 input = 1.75
 cached_input = 0.175
 output = 14.0
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.3-codex"
 input = 1.75
 cached_input = 0.175
 output = 14.0
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.3-codex-spark"
 input = 1.75
 cached_input = 0.175
 output = 14.0
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.4"
@@ -257,18 +321,21 @@ input = 2.5
 cached_input = 0.25
 output = 15.0
 long_context = { input = 5.0, cached_input = 0.5, output = 22.5 }
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.4-mini"
 input = 0.75
 cached_input = 0.075
 output = 4.5
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.4-nano"
 input = 0.2
 cached_input = 0.02
 output = 1.25
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.4-pro"
@@ -276,6 +343,7 @@ input = 30.0
 cached_input = 30.0
 output = 180.0
 long_context = { input = 60.0, cached_input = 60.0, output = 270.0 }
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.5"
@@ -283,6 +351,7 @@ input = 5.0
 cached_input = 0.5
 output = 30.0
 long_context = { input = 10.0, cached_input = 1.0, output = 45.0 }
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.5-pro"
@@ -290,6 +359,7 @@ input = 30.0
 cached_input = 30.0
 output = 180.0
 long_context = { input = 60.0, cached_input = 60.0, output = 270.0 }
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.6-luna"
@@ -297,6 +367,7 @@ input = 0.2
 cached_input = 0.02
 output = 1.2
 long_context = { input = 0.4, cached_input = 0.04, output = 1.8 }
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.6-sol"
@@ -304,6 +375,7 @@ input = 4.0
 cached_input = 0.4
 output = 20.0
 long_context = { input = 8.0, cached_input = 0.8, output = 30.0 }
+context_window = 400000
 
 [[codex]]
 model = "gpt-5.6-terra"
@@ -311,6 +383,7 @@ input = 2.0
 cached_input = 0.2
 output = 12.0
 long_context = { input = 4.0, cached_input = 0.4, output = 18.0 }
+context_window = 400000
 
 [[codex]]
 model = "gpt-6-astra"
@@ -318,6 +391,7 @@ input = 10.0
 cached_input = 1.0
 output = 50.0
 long_context = { input = 20.0, cached_input = 2.0, output = 75.0 }
+context_window = 200000
 
 [[codex]]
 model = "gpt-6-luna"
@@ -325,6 +399,7 @@ input = 0.1
 cached_input = 0.01
 output = 0.5
 long_context = { input = 0.2, cached_input = 0.02, output = 0.75 }
+context_window = 200000
 
 [[codex]]
 model = "gpt-6-sol"
@@ -332,3 +407,70 @@ input = 2.0
 cached_input = 0.2
 output = 10.0
 long_context = { input = 4.0, cached_input = 0.4, output = 15.0 }
+context_window = 200000
+
+[[gemini]]
+model = "gemini-2.0-flash"
+input = 0.1
+cached_input = 0.025
+output = 0.4
+context_window = 1000000
+
+[[gemini]]
+model = "gemini-2.0-flash-lite"
+input = 0.075
+cached_input = 0.01875
+output = 0.3
+context_window = 1000000
+
+[[gemini]]
+model = "gemini-2.5-flash"
+input = 0.3
+cached_input = 0.03
+output = 2.5
+context_window = 1000000
+
+[[gemini]]
+model = "gemini-2.5-flash-lite"
+input = 0.1
+cached_input = 0.01
+output = 0.4
+context_window = 1000000
+
+[[gemini]]
+model = "gemini-2.5-pro"
+input = 1.25
+cached_input = 0.125
+output = 10.0
+long_context = { input = 2.5, cached_input = 0.25, output = 15.0 }
+context_window = 1000000
+
+[[gemini]]
+model = "gemini-3-flash"
+input = 0.5
+cached_input = 0.05
+output = 3.0
+context_window = 1000000
+
+[[gemini]]
+model = "gemini-3-pro"
+input = 2.0
+cached_input = 0.2
+output = 12.0
+long_context = { input = 4.0, cached_input = 0.4, output = 18.0 }
+context_window = 1000000
+
+[[gemini]]
+model = "gemini-3.1-flash-lite"
+input = 0.25
+cached_input = 0.025
+output = 1.5
+context_window = 1000000
+
+[[gemini]]
+model = "gemini-3.1-pro"
+input = 2.0
+cached_input = 0.2
+output = 12.0
+long_context = { input = 4.0, cached_input = 0.4, output = 18.0 }
+context_window = 1000000

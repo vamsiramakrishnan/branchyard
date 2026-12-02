@@ -82,6 +82,8 @@ pub struct ClaudePrice {
     pub cache_write_above: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_1h_above: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
 }
 
 /// Orca's `CodexTokenRates`.
@@ -103,6 +105,16 @@ pub struct CodexPrice {
     pub output: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub long_context: Option<CodexRates>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+}
+
+/// Glob rule mapping model names to their context window limit in tokens.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextWindowRule {
+    pub pattern: String,
+    pub tokens: u64,
 }
 
 /// `catalog/pricing.toml`.
@@ -111,10 +123,20 @@ pub struct CodexPrice {
 pub struct Pricing {
     /// Orca's `LONG_CONTEXT_THRESHOLD_TOKENS` for Codex.
     pub codex_long_context_threshold: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gemini_long_context_threshold: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beta_1m_context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_windows: Vec<ContextWindowRule>,
     pub claude: Vec<ClaudePrice>,
     #[serde(default)]
     pub claude_aliases: BTreeMap<String, String>,
     pub codex: Vec<CodexPrice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gemini: Vec<CodexPrice>,
 }
 
 /// The built-in pricing tables.
@@ -1025,6 +1047,28 @@ pub fn login_of(harness: &str) -> Option<&'static str> {
 
 // Commands.
 
+fn gateway_budget_windows(now: u64) -> Vec<branchyard::models::BudgetWindowStatus> {
+    let Ok(yard) = crate::commands::open() else {
+        return Vec::new();
+    };
+    let Some(gateway) = yard.models() else {
+        return Vec::new();
+    };
+    if gateway.budget.windows.is_empty() {
+        return Vec::new();
+    }
+    let earliest = gateway
+        .budget_window_statuses(&[], now)
+        .iter()
+        .map(|s| s.start_ms)
+        .min()
+        .unwrap_or(now);
+    let Ok(rows) = yard.model_usage(earliest) else {
+        return Vec::new();
+    };
+    gateway.budget_window_statuses(&rows, now)
+}
+
 /// `by usage [--json]`.
 pub fn show(env: &crate::commands::Env, as_json: bool) -> crate::commands::Outcome {
     let cwd = std::env::current_dir()?;
@@ -1035,15 +1079,25 @@ pub fn show(env: &crate::commands::Env, as_json: bool) -> crate::commands::Outco
         .unwrap_or_default();
     let now = now_ms();
     let logins = meter(&config, &vars, now);
+    let budget_windows = gateway_budget_windows(now);
     if as_json {
-        let value = serde_json::json!({
+        let mut value = serde_json::json!({
             "now_ms": now,
             "near_percent": config.near_percent.unwrap_or(DEFAULT_NEAR_PERCENT),
             "logins": logins,
         });
+        if !budget_windows.is_empty() {
+            value["budget_windows"] = serde_json::json!(budget_windows);
+        }
         return crate::commands::print(&crate::json::text(&value));
     }
-    crate::commands::print(&table(&logins, &config, now, env.style()))
+    crate::commands::print(&table_with_gateway(
+        &logins,
+        &budget_windows,
+        &config,
+        now,
+        env.style(),
+    ))
 }
 
 fn percent_text(w: &Window) -> String {
@@ -1064,7 +1118,13 @@ fn reset_text(w: &Window, now: u64) -> String {
 }
 
 /// `by usage`'s table.
-pub fn table(logins: &[Login], config: &UsageConfig, now: u64, style: Style) -> String {
+pub fn table_with_gateway(
+    logins: &[Login],
+    budget_windows: &[branchyard::models::BudgetWindowStatus],
+    config: &UsageConfig,
+    now: u64,
+    style: Style,
+) -> String {
     let near = config.near_percent.unwrap_or(DEFAULT_NEAR_PERCENT);
     let mut rows: Vec<[String; 6]> = vec![[
         "LOGIN".into(),
@@ -1097,6 +1157,26 @@ pub fn table(logins: &[Login], config: &UsageConfig, now: u64, style: Style) -> 
         for note in &login.notes {
             notes.push(format!("{}: {note}", login.label()));
         }
+    }
+    for (i, bw) in budget_windows.iter().enumerate() {
+        let used = match (bw.limit_reached, bw.used_percent) {
+            (true, _) => "full".into(),
+            (false, Some(p)) => format!("{p:.0}%"),
+            (false, None) => "-".into(),
+        };
+        let since_text = format!("since {}", utc_minute(bw.start_ms));
+        rows.push([
+            if i == 0 {
+                "gateway".into()
+            } else {
+                String::new()
+            },
+            format!("{} ({})", bw.name, bw.partition),
+            used,
+            since_text,
+            render::tokens(bw.tokens),
+            render::cost_text(Some(bw.cost_usd)),
+        ]);
     }
     let widths: Vec<usize> = (0..6)
         .map(|c| rows.iter().map(|r| r[c].chars().count()).max().unwrap_or(0))

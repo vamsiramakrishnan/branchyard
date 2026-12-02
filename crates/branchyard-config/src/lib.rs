@@ -1190,20 +1190,6 @@ pub struct ModelsConfig {
     /// it puts new branches on the gateway.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow: Option<Vec<String>>,
-    /// Backends by name: `[models.backends.anthropic] api = "anthropic"`,
-    /// `key = "ANTHROPIC_API_KEY"`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub backends: BTreeMap<String, ModelBackendConfig>,
-    /// Routes by requested model, first match wins: `[[models.routes]]`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub routes: Vec<ModelRouteConfig>,
-    /// Daily and monthly limits (UTC) over every branch of the repository.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget: Option<ModelBudgetConfig>,
-    /// Prices for models the catalog does not price, dollars per million
-    /// tokens, by model id or glob.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub prices: BTreeMap<String, ModelPriceConfig>,
     /// The address a turn's gateway listens on (default `127.0.0.1`);
     /// `0.0.0.0` for sandboxes to reach it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1221,6 +1207,46 @@ pub struct ModelsConfig {
     /// call's request and response to `.branchyard/models/audit/`.
     #[serde(default, skip_serializing_if = "ModelAudit::is_default")]
     pub audit: ModelAudit,
+    /// Extra `X-AIPlex-Tags` key-value pairs merged with Branchyard's
+    /// verified `by_branch`, `by_turn`, `by_harness`, `by_dag`, and `sj_run`
+    /// attribution tags.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tags: BTreeMap<String, String>,
+    /// OpenTelemetry export routed through the turn's model gateway to AIPlex
+    /// or an explicit OTLP endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<ModelTelemetryConfig>,
+    /// Backends by name: `[models.backends.anthropic] api = "anthropic"`,
+    /// `key = "ANTHROPIC_API_KEY"`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub backends: BTreeMap<String, ModelBackendConfig>,
+    /// Routes by requested model, first match wins: `[[models.routes]]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<ModelRouteConfig>,
+    /// Daily, monthly, rolling, and calendar limits over repository model usage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<ModelBudgetConfig>,
+    /// Prices for models the catalog does not price, dollars per million
+    /// tokens, by model id or glob.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub prices: BTreeMap<String, ModelPriceConfig>,
+}
+
+/// `[models.telemetry]`: harness OpenTelemetry export routed through the model
+/// gateway.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelTelemetryConfig {
+    /// Name of a configured `[models.backends.<name>]` whose AIPlex origin and
+    /// auth receive OTLP `/otlp/v1/*` signals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    /// Explicit OTLP collector or AIPlex `/otlp` base URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// OTLP wire protocol: `"http/protobuf"` (default), `"http/json"` or `"grpc"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
 }
 
 /// `[models] audit`.
@@ -1243,15 +1269,33 @@ impl ModelAudit {
     }
 }
 
+/// Managed `aiplex auth token-proxy` subprocess configuration under
+/// `[models.backends.<name>.token_proxy]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelTokenProxyConfig {
+    /// Access-point slug passed to `aiplex auth token-proxy <access_point>`.
+    /// Inferred from `/ap/<access_point>` in `url` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_point: Option<String>,
+    /// Named AIPlex CLI context (`aiplex --context <context> auth token-proxy ...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    /// Executable name or path (defaults to `"aiplex"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<String>,
+}
+
 /// `[models.backends.NAME]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModelBackendConfig {
-    /// `anthropic`, `openai` or `generic`.
+    /// `anthropic`, `openai`, `genai`, `google-businessaicode` or `generic`.
     pub api: String,
     /// Its base URL, where its calls and its credential go. Default: the
-    /// provider's public API, for a plain `anthropic` or `openai` backend
-    /// only; a generic backend and a `control_plane` backend must name one
+    /// provider's public API, for a plain `anthropic`, `openai`, `genai` or
+    /// `google-businessaicode` backend; a generic backend and a `control_plane`
+    /// backend must name one unless managed `token_proxy.access_point` is set
     /// (for AIPlex, `https://<aiplex>/ap/<access point>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -1259,6 +1303,11 @@ pub struct ModelBackendConfig {
     /// a variable of that name. Never the key itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// Dynamic token command (`["gcloud", "auth", "print-identity-token", ...]`),
+    /// run and cached in memory by the parent engine, never exposed to child
+    /// harnesses; trust-gated when defined in a project `branchyard.toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_command: Option<Vec<String>>,
     /// A generic backend's key header (default `authorization`, as
     /// `Bearer <key>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1280,20 +1329,25 @@ pub struct ModelBackendConfig {
     /// final, and a route that names it names only such backends. With
     /// one configured, a plain backend is sent only what a route names for
     /// it, and the model list; the rest goes to an AIPlex backend or is
-    /// refused. An `anthropic` or `openai` backend with a key and no
-    /// `compat`.
+    /// refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_plane: Option<String>,
-    /// `turn-token`: instead of a `key`, the gateway presents a token the
-    /// server signs for each turn, which AIPlex verifies against the
-    /// server's published keys; only on an AIPlex backend, with
-    /// `audience`, on a server whose issuer is a URL AIPlex can fetch keys
-    /// from.
+    /// `turn-token` (a token the server signs for each turn, verified against
+    /// published JWKS) or `token-proxy` (Workload Identity Federation / OIDC
+    /// via a loopback `aiplex auth token-proxy`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<String>,
-    /// The `aud` of that token: the audience the AIPlex binding expects.
+    /// The `aud` of a `turn-token`: the audience the AIPlex binding expects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audience: Option<String>,
+    /// Optional custom `METHOD /path` route allowlist patterns overriding the
+    /// default API wire routes on this backend.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_routes: Vec<String>,
+    /// Optional managed `aiplex auth token-proxy` subprocess settings when
+    /// `auth = "token-proxy"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_proxy: Option<ModelTokenProxyConfig>,
 }
 
 /// `url` as a message or an output may show it: without its user
@@ -1366,6 +1420,62 @@ pub struct ModelRouteConfig {
     /// model. Without it a route never crosses APIs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend_model: Option<String>,
+    /// Optional context-window token limit overriding the catalog's default for
+    /// calls matched by this route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+}
+
+/// One rolling or calendar-aligned budget window in `[[models.budget.windows]]`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelBudgetWindowConfig {
+    /// Window identifier shown in budget alerts and refusals (defaults to
+    /// `window[N]` when omitted).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// `"rolling"` or `"calendar"`.
+    pub kind: String,
+    /// Rolling window duration in hours (`1..=87_600`), required when
+    /// `kind = "rolling"` (e.g. `5`, `24`, `168`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hours: Option<u32>,
+    /// Calendar unit (`"hour"`, `"day"`, `"week"` or `"month"`), required when
+    /// `kind = "calendar"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Hour of day (`0..=23`) at which a calendar `day`, `week` or `month`
+    /// window resets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_hour: Option<u8>,
+    /// Weekday (`"monday"`..`"sunday"` or `"mon"`..`"sun"`) for `unit = "week"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekday: Option<String>,
+    /// Day of month (`1..=28`) for `unit = "month"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_of_month: Option<u8>,
+    /// IANA time zone name (defaults to `"UTC"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    /// Spend partition: `"shared"` (default), `"per_actor"`, `"per_branch"` or
+    /// `"per_dag"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition: Option<String>,
+    /// Optional model globs narrowed to this window (e.g. `["claude-*"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    /// Optional backend names narrowed to this window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backends: Vec<String>,
+    /// Maximum spend in USD within the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_usd: Option<f64>,
+    /// Maximum total tokens within the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_tokens: Option<u64>,
+    /// Share of the window's limit at which an alert is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert_at: Option<f64>,
 }
 
 /// `[models.budget]`.
@@ -1383,6 +1493,9 @@ pub struct ModelBudgetConfig {
     /// The share of a limit at which an alert is recorded (default 0.8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alert_at: Option<f64>,
+    /// Custom rolling and calendar-aligned budget windows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<ModelBudgetWindowConfig>,
 }
 
 /// `[models.prices.MODEL]`, dollars per million tokens.
@@ -1491,6 +1604,13 @@ impl ModelsConfig {
                         add("openai");
                         if route.backend_model.is_some() {
                             add("anthropic");
+                        }
+                    }
+                    "genai" => add("genai"),
+                    "google-businessaicode" => {
+                        add("google-businessaicode");
+                        if backend.control_plane.as_deref() == Some("aiplex") {
+                            add("genai");
                         }
                     }
                     _ => add("generic"),
@@ -1632,16 +1752,54 @@ impl ModelsConfig {
             .collect()
     }
 
+    /// SHA-256 digest (lowercase hex) of host-executed commands in `[models]`
+    /// (`key_command` and managed `token_proxy` subprocess settings); `None`
+    /// when `[models]` spawns no host subprocesses.
+    pub fn commands_digest(&self) -> Option<String> {
+        use sha2::{Digest as _, Sha256};
+        let mut entries = Vec::new();
+        for (name, b) in &self.backends {
+            let managed_tp = b
+                .token_proxy
+                .as_ref()
+                .filter(|_| b.auth.as_deref() == Some("token-proxy"));
+            if b.key_command.is_some() || managed_tp.is_some() {
+                entries.push(serde_json::json!({
+                    "backend": name,
+                    "key_command": b.key_command,
+                    "token_proxy": managed_tp,
+                }));
+            }
+        }
+        if entries.is_empty() {
+            return None;
+        }
+        let encoded = serde_json::to_vec(&entries).ok()?;
+        let mut hasher = Sha256::new();
+        hasher.update(&encoded);
+        Some(hex::encode(hasher.finalize()))
+    }
+
     /// The checks beyond the file's shape. The gateway checks the rest
     /// when `by` builds it.
     pub fn check(&self) -> Result<(), ConfigError> {
         let fail = |key: &str, why: String| Err(ConfigError(format!("models.{key}: {why}")));
         self.access()?;
+        for (tag_key, tag_val) in &self.tags {
+            check_model_tag(tag_key, tag_val)
+                .or_else(|why| fail(&format!("tags.{tag_key}"), why))?;
+        }
         for (name, backend) in &self.backends {
-            if !matches!(backend.api.as_str(), "anthropic" | "openai" | "generic") {
+            if !matches!(
+                backend.api.as_str(),
+                "anthropic" | "openai" | "genai" | "google-businessaicode" | "generic"
+            ) {
                 return fail(
                     &format!("backends.{name}.api"),
-                    format!("{:?} is not anthropic, openai or generic", backend.api),
+                    format!(
+                        "{:?} is not anthropic, openai, genai, google-businessaicode or generic",
+                        backend.api
+                    ),
                 );
             }
             if let Some(key) = &backend.key {
@@ -1654,6 +1812,14 @@ impl ModelsConfig {
                     );
                 }
             }
+            if let Some(argv) = &backend.key_command {
+                check_key_command(argv)
+                    .or_else(|why| fail(&format!("backends.{name}.key_command"), why))?;
+            }
+            for pattern in &backend.allowed_routes {
+                check_allowed_route(pattern)
+                    .or_else(|why| fail(&format!("backends.{name}.allowed_routes"), why))?;
+            }
             if let Some(url) = &backend.url {
                 if !(url.starts_with("http://") || url.starts_with("https://")) {
                     return fail(
@@ -1665,11 +1831,20 @@ impl ModelsConfig {
                     );
                 }
             }
+            let managed_proxy_has_ap = backend.auth.as_deref() == Some("token-proxy")
+                && backend
+                    .token_proxy
+                    .as_ref()
+                    .and_then(|tp| tp.access_point.as_deref())
+                    .is_some();
             // An AIPlex backend has no default address: the provider's public
-            // API would be sent its credential. Its url is where that goes.
+            // API would be sent its credential. Its url is where that goes
+            // (unless a managed token_proxy spawns a loopback proxy for its
+            // named access_point).
             if backend.control_plane.as_deref() == Some("aiplex") && backend.api != "generic" {
                 let looks = "url = \"https://<aiplex>/ap/<access point>\"";
                 match backend.url.as_deref().map(access_point_address) {
+                    None if managed_proxy_has_ap => {}
                     None => {
                         return fail(
                             &format!("backends.{name}.url"),
@@ -1694,16 +1869,21 @@ impl ModelsConfig {
                 Some("aiplex") if backend.api == "generic" => {
                     return fail(
                         &format!("backends.{name}.control_plane"),
-                        "aiplex is for an anthropic or openai backend (an access point serves \
-                         those APIs), not generic"
+                        "aiplex is for an anthropic, openai, genai or google-businessaicode \
+                         backend (an access point serves those APIs), not generic"
                             .into(),
                     )
                 }
-                Some("aiplex") if backend.key.is_none() && backend.auth.is_none() => {
+                Some("aiplex")
+                    if backend.key.is_none()
+                        && backend.key_command.is_none()
+                        && backend.auth.is_none() =>
+                {
                     return fail(
                         &format!("backends.{name}.key"),
                         "a control-plane backend (aiplex) needs a key (the token it is called \
-                         with), or auth = \"turn-token\" with an audience on a server"
+                         with), key_command, auth = \"token-proxy\", or auth = \"turn-token\" \
+                         with an audience on a server"
                             .into(),
                     )
                 }
@@ -1720,6 +1900,18 @@ impl ModelsConfig {
                         format!("{other:?} is not a control plane; the one there is is \"aiplex\""),
                     )
                 }
+            }
+            if backend.key.is_some() && backend.key_command.is_some() {
+                return fail(
+                    &format!("backends.{name}"),
+                    "names both key and key_command: one credential, not two; remove one".into(),
+                );
+            }
+            if backend.token_proxy.is_some() && backend.auth.as_deref() != Some("token-proxy") {
+                return fail(
+                    &format!("backends.{name}.token_proxy"),
+                    "is only for auth = \"token-proxy\"; add it, or remove token_proxy".into(),
+                );
             }
             match (backend.auth.as_deref(), backend.audience.as_deref()) {
                 (None, None) => {}
@@ -1745,7 +1937,9 @@ impl ModelsConfig {
                         "is empty; write the audience the AIPlex binding expects".into(),
                     )
                 }
-                (Some("turn-token"), Some(_)) if backend.key.is_some() => {
+                (Some("turn-token"), Some(_))
+                    if backend.key.is_some() || backend.key_command.is_some() =>
+                {
                     return fail(
                         &format!("backends.{name}"),
                         "names both key and auth = \"turn-token\": one credential, not two; \
@@ -1754,10 +1948,40 @@ impl ModelsConfig {
                     )
                 }
                 (Some("turn-token"), Some(_)) => {}
+                (Some("token-proxy"), _) if backend.control_plane.is_none() => {
+                    return fail(
+                        &format!("backends.{name}.auth"),
+                        "auth = \"token-proxy\" goes only to an AIPlex backend: add \
+                         control_plane = \"aiplex\""
+                            .into(),
+                    )
+                }
+                (Some("token-proxy"), Some(_)) => {
+                    return fail(
+                        &format!("backends.{name}.audience"),
+                        "is only for auth = \"turn-token\"; remove audience on token-proxy".into(),
+                    )
+                }
+                (Some("token-proxy"), None)
+                    if backend.key.is_some() || backend.key_command.is_some() =>
+                {
+                    return fail(
+                        &format!("backends.{name}"),
+                        "names both a key and auth = \"token-proxy\": one credential, not two; \
+                         remove one"
+                            .into(),
+                    )
+                }
+                (Some("token-proxy"), None) => {
+                    check_token_proxy(backend)
+                        .or_else(|why| fail(&format!("backends.{name}.token_proxy"), why))?;
+                }
                 (Some(other), _) => {
                     return fail(
                         &format!("backends.{name}.auth"),
-                        format!("{other:?} is not an auth; the one there is is \"turn-token\""),
+                        format!(
+                            "{other:?} is not an auth; expected \"turn-token\" or \"token-proxy\""
+                        ),
                     )
                 }
                 (None, Some(_)) => {
@@ -1787,6 +2011,12 @@ impl ModelsConfig {
         for (i, route) in self.routes.iter().enumerate() {
             branchyard_provision::models::check_pattern(&route.model)
                 .or_else(|why| fail(&format!("routes[{i}].model"), why))?;
+            if route.context_window == Some(0) {
+                return fail(
+                    &format!("routes[{i}].context_window"),
+                    "must be at least 1 token".into(),
+                );
+            }
             if route.backends.is_empty() {
                 return fail(
                     &format!("routes[{i}].backends"),
@@ -1842,12 +2072,424 @@ impl ModelsConfig {
                 );
             }
         }
-        for model in self.prices.keys() {
+        if let Some(telemetry) = &self.telemetry {
+            check_model_telemetry(telemetry, &self.backends)
+                .or_else(|(sub, why)| fail(&sub, why))?;
+        }
+        if let Some(budget) = &self.budget {
+            check_model_budget(budget, &self.backends).or_else(|(sub, why)| fail(&sub, why))?;
+        }
+        for (model, price) in &self.prices {
             branchyard_provision::models::check_pattern(model)
                 .or_else(|why| fail("prices", why))?;
+            for (field, rate) in [
+                ("input", price.input),
+                ("output", price.output),
+                ("cache_read", price.cache_read),
+                ("cache_write", price.cache_write),
+            ] {
+                if !(rate.is_finite() && rate >= 0.0) {
+                    return fail(
+                        &format!("prices.{model:?}.{field}"),
+                        "must be a finite non-negative number".into(),
+                    );
+                }
+            }
         }
         Ok(())
     }
+}
+
+fn check_model_tag(key: &str, value: &str) -> Result<(), String> {
+    if key.is_empty() || key.len() > 32 {
+        return Err("tag key must be 1 to 32 characters".into());
+    }
+    if !key
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err(format!("tag key {key:?} must match [a-z0-9_]+"));
+    }
+    if matches!(key, "by_branch" | "by_turn" | "by_harness" | "by_dag") {
+        return Err(format!(
+            "tag key {key:?} is set by Branchyard's verified turn state and cannot be overridden"
+        ));
+    }
+    if value.is_empty() || value.len() > 64 {
+        return Err("tag value must be 1 to 64 characters".into());
+    }
+    if !value.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'_' | b'.' | b':' | b'/' | b'@' | b'+' | b'(' | b')' | b'-' | b' '
+            )
+    }) {
+        return Err(format!(
+            "tag value {value:?} may contain only [A-Za-z0-9_.:/@+()-] and space"
+        ));
+    }
+    Ok(())
+}
+
+fn check_key_command(argv: &[String]) -> Result<(), String> {
+    let Some(program) = argv.first() else {
+        return Err("must name at least an executable".into());
+    };
+    if program.trim().is_empty() {
+        return Err("executable must not be empty".into());
+    }
+    if argv.iter().any(|arg| arg.contains('\0')) {
+        return Err("arguments must not contain a NUL byte".into());
+    }
+    Ok(())
+}
+
+fn check_allowed_route(pattern: &str) -> Result<(), String> {
+    let trimmed = pattern.trim();
+    let (method, path) = match trimmed.split_once(' ') {
+        Some((m, p)) => (m.trim(), p.trim()),
+        None => ("*", trimmed),
+    };
+    if !matches!(
+        method,
+        "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "*"
+    ) {
+        return Err(format!(
+            "route pattern {pattern:?} has unknown HTTP method {method:?}"
+        ));
+    }
+    if !path.starts_with('/')
+        || path.contains('\\')
+        || path.chars().any(|c| c.is_whitespace() || c.is_control())
+        || path.split('/').any(|seg| seg == "..")
+    {
+        return Err(format!(
+            "route pattern {pattern:?} must start with '/' and contain no '..', '\\' or whitespace"
+        ));
+    }
+    Ok(())
+}
+
+fn valid_ap_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 64
+        && slug != "."
+        && slug != ".."
+        && slug.as_bytes()[0].is_ascii_alphanumeric()
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn valid_tp_context(ctx: &str) -> bool {
+    !ctx.is_empty()
+        && ctx.len() <= 128
+        && ctx != "."
+        && ctx != ".."
+        && ctx.as_bytes()[0].is_ascii_alphanumeric()
+        && !ctx.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Extract the `<slug>` after `/ap/` in `url`, when present.
+pub fn extract_access_point_slug(url: &str) -> Option<&str> {
+    let path_part = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?
+        .split_once('/')
+        .map(|(_, rest)| rest)?;
+    let rest = path_part
+        .strip_prefix("ap/")
+        .or_else(|| path_part.split("/ap/").nth(1))?;
+    let slug = rest.split(['/', '?', '#']).next()?;
+    (!slug.is_empty()).then_some(slug)
+}
+
+fn check_token_proxy(backend: &ModelBackendConfig) -> Result<(), String> {
+    match &backend.token_proxy {
+        None => {
+            let url = backend.url.as_deref().ok_or_else(|| {
+                "without [models.backends.<name>.token_proxy], auth = \"token-proxy\" requires a \
+                 literal loopback url (http://127.0.0.1:<port>/ap/<id> or http://[::1]:<port>/ap/<id>)"
+                    .to_owned()
+            })?;
+            let host = url_host(url).unwrap_or_default();
+            if !url.starts_with("http://") || !matches!(host.as_str(), "127.0.0.1" | "::1") {
+                return Err(format!(
+                    "without [models.backends.<name>.token_proxy], auth = \"token-proxy\" requires \
+                     a literal loopback http://127.0.0.1 or http://[::1] url, not {:?}",
+                    shown_url(url)
+                ));
+            }
+            Ok(())
+        }
+        Some(tp) => {
+            if let Some(ap) = &tp.access_point {
+                if !valid_ap_slug(ap) {
+                    return Err(format!(
+                        "access_point {ap:?} must be 1 to 64 characters of [A-Za-z0-9._-] starting with an ASCII letter or digit"
+                    ));
+                }
+            } else {
+                let inferred = backend
+                    .url
+                    .as_deref()
+                    .and_then(extract_access_point_slug)
+                    .filter(|s| valid_ap_slug(s));
+                if inferred.is_none() {
+                    return Err(
+                        "set access_point = \"<id>\" or include /ap/<id> in url so Branchyard \
+                         knows which access point to pass to `aiplex auth token-proxy`"
+                            .into(),
+                    );
+                }
+            }
+            if let Some(ctx) = &tp.context {
+                if !valid_tp_context(ctx) {
+                    return Err(format!(
+                        "context {ctx:?} must start with an ASCII letter or digit and contain no whitespace"
+                    ));
+                }
+            }
+            if let Some(bin) = &tp.binary {
+                if bin.trim().is_empty() || bin.contains('\0') {
+                    return Err("binary must not be empty or contain a NUL byte".into());
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn check_model_telemetry(
+    telemetry: &ModelTelemetryConfig,
+    backends: &BTreeMap<String, ModelBackendConfig>,
+) -> Result<(), (String, String)> {
+    if telemetry.backend.is_none() && telemetry.endpoint.is_none() {
+        return Err((
+            "telemetry".into(),
+            "set backend = \"<name>\" or endpoint = \"https://...\"".into(),
+        ));
+    }
+    if telemetry.backend.is_some() && telemetry.endpoint.is_some() {
+        return Err((
+            "telemetry".into(),
+            "set either backend = \"<name>\" or endpoint = \"https://...\", not both (setting both \
+             would send the backend's credential to endpoint)"
+                .into(),
+        ));
+    }
+    if let Some(name) = &telemetry.backend {
+        let Some(backend) = backends.get(name) else {
+            return Err(("telemetry.backend".into(), format!("no backend {name:?}")));
+        };
+        if backend.control_plane.as_deref() != Some("aiplex") && backend.url.is_none() {
+            return Err((
+                "telemetry.backend".into(),
+                format!(
+                    "backend {name:?} has no AIPlex origin or url; set telemetry.endpoint or point \
+                     telemetry.backend at an AIPlex backend"
+                ),
+            ));
+        }
+    }
+    if let Some(ep) = &telemetry.endpoint {
+        access_point_address(ep).map_err(|why| ("telemetry.endpoint".into(), why))?;
+    }
+    if let Some(proto) = &telemetry.protocol {
+        if !matches!(proto.as_str(), "http/protobuf" | "http/json" | "grpc") {
+            return Err((
+                "telemetry.protocol".into(),
+                format!("{proto:?} is not \"http/protobuf\", \"http/json\" or \"grpc\""),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_model_budget(
+    budget: &ModelBudgetConfig,
+    backends: &BTreeMap<String, ModelBackendConfig>,
+) -> Result<(), (String, String)> {
+    for (field, val) in [
+        ("daily_usd", budget.daily_usd),
+        ("monthly_usd", budget.monthly_usd),
+    ] {
+        if let Some(v) = val {
+            if !(v.is_finite() && v >= 0.0) {
+                return Err((
+                    format!("budget.{field}"),
+                    "must be a non-negative number".into(),
+                ));
+            }
+        }
+    }
+    if let Some(a) = budget.alert_at {
+        if !(a.is_finite() && a > 0.0 && a <= 1.0) {
+            return Err(("budget.alert_at".into(), "must be in (0.0, 1.0]".into()));
+        }
+    }
+    let mut seen_names = std::collections::BTreeSet::new();
+    for (i, w) in budget.windows.iter().enumerate() {
+        let key = |f: &str| format!("budget.windows[{i}].{f}");
+        let trimmed = w.name.trim();
+        if (!w.name.is_empty() && trimmed.is_empty()) || w.name.chars().any(char::is_control) {
+            return Err((
+                key("name"),
+                "must not be whitespace-only or contain control characters".into(),
+            ));
+        }
+        let default_label = format!("window[{i}]");
+        let label = if trimmed.is_empty() {
+            default_label.as_str()
+        } else {
+            if !seen_names.insert(trimmed.to_owned()) {
+                return Err((key("name"), format!("duplicate window name {trimmed:?}")));
+            }
+            trimmed
+        };
+        if w.limit_usd.is_none() && w.limit_tokens.is_none() {
+            return Err((
+                format!("budget.windows[{i}]"),
+                format!("({label}) must set limit_usd, limit_tokens, or both"),
+            ));
+        }
+        if let Some(usd) = w.limit_usd {
+            if !(usd.is_finite() && usd >= 0.0) {
+                return Err((key("limit_usd"), "must be a non-negative number".into()));
+            }
+        }
+        if let Some(a) = w.alert_at {
+            if !(a.is_finite() && a > 0.0 && a <= 1.0) {
+                return Err((key("alert_at"), "must be in (0.0, 1.0]".into()));
+            }
+        }
+        match w.kind.as_str() {
+            "rolling" => {
+                match w.hours {
+                    Some(h) if (1..=87_600).contains(&h) => {}
+                    Some(_) => {
+                        return Err((key("hours"), "must be between 1 and 87600 hours".into()))
+                    }
+                    None => {
+                        return Err((
+                            key("hours"),
+                            "kind = \"rolling\" requires hours (e.g. 5, 24, 168)".into(),
+                        ))
+                    }
+                }
+                if w.unit.is_some()
+                    || w.reset_hour.is_some()
+                    || w.weekday.is_some()
+                    || w.day_of_month.is_some()
+                    || w.timezone.is_some()
+                {
+                    return Err((
+                        format!("budget.windows[{i}]"),
+                        "calendar fields (unit, reset_hour, weekday, day_of_month, timezone) apply \
+                         only to kind = \"calendar\""
+                            .into(),
+                    ));
+                }
+            }
+            "calendar" => {
+                if w.hours.is_some() {
+                    return Err((
+                        key("hours"),
+                        "hours applies only to kind = \"rolling\"".into(),
+                    ));
+                }
+                let Some(unit) = w.unit.as_deref() else {
+                    return Err((
+                        key("unit"),
+                        "kind = \"calendar\" requires unit = \"hour\", \"day\", \"week\" or \"month\""
+                            .into(),
+                    ));
+                };
+                if !matches!(unit, "hour" | "day" | "week" | "month") {
+                    return Err((
+                        key("unit"),
+                        format!("{unit:?} is not \"hour\", \"day\", \"week\" or \"month\""),
+                    ));
+                }
+                if let Some(rh) = w.reset_hour {
+                    if rh > 23 {
+                        return Err((key("reset_hour"), "must be 0..=23".into()));
+                    }
+                    if unit == "hour" && rh != 0 {
+                        return Err((
+                            key("reset_hour"),
+                            "reset_hour does not apply to unit = \"hour\"".into(),
+                        ));
+                    }
+                }
+                if let Some(wd) = &w.weekday {
+                    if unit != "week" {
+                        return Err((
+                            key("weekday"),
+                            "weekday applies only to unit = \"week\"".into(),
+                        ));
+                    }
+                    if !branchyard_provision::valid_weekday(wd) {
+                        return Err((
+                            key("weekday"),
+                            format!("{wd:?} is not a weekday (monday..sunday or mon..sun)"),
+                        ));
+                    }
+                }
+                if let Some(dom) = w.day_of_month {
+                    if unit != "month" {
+                        return Err((
+                            key("day_of_month"),
+                            "day_of_month applies only to unit = \"month\"".into(),
+                        ));
+                    }
+                    if !(1..=28).contains(&dom) {
+                        return Err((key("day_of_month"), "must be 1..=28".into()));
+                    }
+                }
+                if let Some(tz) = &w.timezone {
+                    if !branchyard_provision::valid_timezone(tz) {
+                        return Err((
+                            key("timezone"),
+                            format!("{tz:?} is not a known IANA time zone"),
+                        ));
+                    }
+                }
+            }
+            other => {
+                return Err((
+                    key("kind"),
+                    format!("{other:?} is not \"rolling\" or \"calendar\""),
+                ))
+            }
+        }
+        if let Some(part) = &w.partition {
+            if !matches!(
+                part.as_str(),
+                "shared" | "per_actor" | "per_branch" | "per_dag"
+            ) {
+                return Err((
+                    key("partition"),
+                    format!(
+                        "{part:?} is not \"shared\", \"per_actor\", \"per_branch\" or \"per_dag\""
+                    ),
+                ));
+            }
+        }
+        for pat in &w.models {
+            branchyard_provision::models::check_pattern(pat).map_err(|why| (key("models"), why))?;
+        }
+        for b in &w.backends {
+            if b.trim().is_empty() {
+                return Err((key("backends"), "backend name must not be empty".into()));
+            }
+            if !backends.is_empty() && !backends.contains_key(b) {
+                return Err((key("backends"), format!("no backend {b:?}")));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A branch's workspace lifecycle: `[workspace]`.
@@ -3309,6 +3951,10 @@ impl fmt::Display for Source {
 pub struct Effective {
     pub config: ProjectConfig,
     pub sources: BTreeMap<String, Source>,
+    /// SHA-256 digest of `[models]` host commands (`key_command` and managed
+    /// `token_proxy`) defined in the repository's own `Source::Project` layer,
+    /// when present.
+    pub project_models_commands_digest: Option<String>,
 }
 
 /// The variables that override `[remote]`, by key.
@@ -3327,7 +3973,33 @@ pub fn merge(
 ) -> Result<Effective, ConfigError> {
     let mut flat = BTreeMap::new();
     let mut sources = BTreeMap::new();
+    let mut project_touches_model_commands = false;
+    let mut merged_telemetry: Option<ModelTelemetryConfig> = None;
     for (source, layer) in layers {
+        if matches!(source, Source::Project { .. }) {
+            project_touches_model_commands = layer.models.backends.values().any(|b| {
+                b.key_command.is_some()
+                    || b.token_proxy.is_some()
+                    || b.auth.as_deref() == Some("token-proxy")
+            });
+        }
+        if let Some(tel) = &layer.models.telemetry {
+            let mut next = merged_telemetry.unwrap_or_default();
+            if tel.endpoint.is_some() {
+                next.endpoint.clone_from(&tel.endpoint);
+                next.backend = None;
+            }
+            if tel.backend.is_some() {
+                next.backend.clone_from(&tel.backend);
+                if tel.endpoint.is_none() {
+                    next.endpoint = None;
+                }
+            }
+            if tel.protocol.is_some() {
+                next.protocol.clone_from(&tel.protocol);
+            }
+            merged_telemetry = Some(next);
+        }
         for (key, value) in layer.flatten() {
             flat.insert(key.clone(), value);
             sources.insert(key, source.clone());
@@ -3344,9 +4016,19 @@ pub fn merge(
             );
         }
     }
+    let mut config = ProjectConfig::unflatten(&flat)?;
+    if let Some(tel) = merged_telemetry {
+        config.models.telemetry = Some(tel);
+    }
+    let project_models_commands_digest = if project_touches_model_commands {
+        config.models.commands_digest()
+    } else {
+        None
+    };
     Ok(Effective {
-        config: ProjectConfig::unflatten(&flat)?,
+        config,
         sources,
+        project_models_commands_digest,
     })
 }
 
@@ -5569,5 +6251,105 @@ command = ["pnpm build", "pnpm worker"]
             ["cargo", "test", "--", "a b"]
         );
         assert!(split_words("'open").is_err());
+    }
+
+    #[test]
+    fn enterprise_aiplex_backends_telemetry_tags_and_budget_windows_round_trip() {
+        let toml = r#"
+version = 1
+
+[models]
+allow = ["*"]
+
+[models.tags]
+env = "prod"
+sj_run = "run-42"
+
+[models.telemetry]
+backend = "ap-baic"
+protocol = "http/protobuf"
+
+[models.backends.ap-genai]
+api = "genai"
+url = "http://127.0.0.1:19000/ap/ide"
+control_plane = "aiplex"
+auth = "token-proxy"
+allowed_routes = ["POST /v1beta/models/*:*", "GET /v1beta/models"]
+
+[models.backends.ap-baic]
+api = "google-businessaicode"
+url = "https://aiplex.example.com/ap/enterprise"
+control_plane = "aiplex"
+auth = "token-proxy"
+
+[models.backends.ap-baic.token_proxy]
+access_point = "enterprise"
+context = "corp"
+binary = "aiplex"
+
+[models.backends.ap-cmd]
+api = "anthropic"
+url = "https://aiplex.example.com/ap/claude"
+control_plane = "aiplex"
+key_command = ["gcloud", "auth", "print-identity-token", "--audiences=https://aiplex.example.com"]
+
+[[models.routes]]
+model = "gemini-*"
+backends = ["ap-baic", "ap-genai"]
+context_window = 1048576
+
+[[models.routes]]
+model = "claude-*"
+backends = ["ap-cmd"]
+
+[models.budget]
+daily_usd = 50.0
+
+[[models.budget.windows]]
+name = "five-hour-actor"
+kind = "rolling"
+hours = 5
+partition = "per_actor"
+models = ["claude-*"]
+backends = ["ap-cmd"]
+limit_usd = 10.0
+alert_at = 0.75
+
+[[models.budget.windows]]
+name = "weekly-la"
+kind = "calendar"
+unit = "week"
+weekday = "monday"
+reset_hour = 9
+timezone = "America/Los_Angeles"
+partition = "per_dag"
+limit_tokens = 5000000
+"#;
+        let config = parse(toml).unwrap();
+        assert!(config.models.commands_digest().is_some());
+        let rendered = render(&config, "enterprise");
+        let reparsed = parse(&rendered).unwrap();
+        assert_eq!(reparsed, config);
+
+        // Non-loopback token-proxy without [token_proxy] is refused.
+        let bad_tp = "version = 1\n[models.backends.ap]\napi = \"genai\"\n\
+            url = \"https://aiplex.example.com/ap/ide\"\ncontrol_plane = \"aiplex\"\n\
+            auth = \"token-proxy\"\n";
+        assert!(parse(bad_tp).unwrap_err().to_string().contains("loopback"));
+
+        // Reserved turn-state tag keys cannot be overridden statically.
+        let bad_tag = "version = 1\n[models.tags]\nby_branch = \"spoof\"\n";
+        assert!(parse(bad_tag)
+            .unwrap_err()
+            .to_string()
+            .contains("verified turn state"));
+
+        // Invalid timezone in calendar budget window is refused.
+        let bad_tz = "version = 1\n[[models.budget.windows]]\nname = \"w\"\nkind = \"calendar\"\n\
+            unit = \"day\"\ntimezone = \"Mars/Olympus\"\nlimit_usd = 5.0\n";
+        assert!(parse(bad_tz)
+            .unwrap_err()
+            .to_string()
+            .contains("IANA time zone"));
     }
 }

@@ -596,6 +596,8 @@ mod tests {
             url: "http://127.0.0.1:1".into(),
             anthropic: false,
             openai: true,
+            genai: false,
+            business_ai_code: false,
         });
         assert!(active(&context).is_none());
         context.model_gateway = None;

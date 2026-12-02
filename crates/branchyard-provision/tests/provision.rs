@@ -92,6 +92,8 @@ fn telemetry(endpoint: &str) -> Option<Telemetry> {
     Some(Telemetry {
         enabled: true,
         endpoint: Some(endpoint.into()),
+        protocol: None,
+        bearer_token_env: None,
     })
 }
 
@@ -615,6 +617,8 @@ fn claude_telemetry_off_disables_every_exporter() {
     context.telemetry = Some(Telemetry {
         enabled: false,
         endpoint: None,
+        protocol: None,
+        bearer_token_env: None,
     });
     let plan = branchyard_provision::plan(&context).unwrap();
     let env: BTreeMap<_, _> = plan
@@ -974,6 +978,8 @@ fn codex_on_the_model_gateway_gets_a_provider_in_config_toml() {
         url: "http://192.168.127.1:41100".into(),
         anthropic: false,
         openai: true,
+        genai: false,
+        business_ai_code: false,
     });
     let plan = provision(&temp, &context);
     golden("codex-gateway", &temp, &plan);
@@ -1003,6 +1009,8 @@ fn codex_acp_takes_its_model_from_config_toml_and_auth_file_is_checked() {
     context.telemetry = Some(Telemetry {
         enabled: false,
         endpoint: None,
+        protocol: None,
+        bearer_token_env: None,
     });
     let plan = provision(&temp, &context);
     golden("codex-acp-auth-file", &temp, &plan);
@@ -1169,6 +1177,8 @@ fn deepseek_harness_on_the_gateway_gets_a_provider_in_its_patch_file() {
         url: "http://192.168.127.1:41100".into(),
         anthropic: true,
         openai: true,
+        genai: false,
+        business_ai_code: false,
     });
     context.mcp_servers = vec![server("docs")];
     let plan = provision(&temp, &context);
@@ -1816,6 +1826,8 @@ fn codex_on_zai_gets_a_provider_of_its_own_and_the_key_in_its_variable() {
         url: "http://127.0.0.1:41100".into(),
         anthropic: false,
         openai: true,
+        genai: false,
+        business_ai_code: false,
     });
     let plan = branchyard_provision::plan(&gateway).unwrap();
     assert_ne!(plan.auth.as_deref(), Some("zai"));
@@ -1888,4 +1900,80 @@ fn every_login_provisions_for_its_harness_in_a_private_home() {
             }
         }
     }
+}
+
+#[test]
+fn gemini_cli_and_antigravity_on_genai_gateway_write_gateway_settings_and_otlp_http() {
+    let temp = Temp::new();
+    let mut gem = context("gemini-cli", Protocol::Acp);
+    gem.model_gateway = Some(branchyard_provision::models::ModelGateway {
+        url: "http://127.0.0.1:42100".into(),
+        anthropic: false,
+        openai: false,
+        genai: true,
+        business_ai_code: false,
+    });
+    gem.telemetry = Some(Telemetry {
+        enabled: true,
+        endpoint: Some("http://127.0.0.1:42100/otlp".into()),
+        protocol: Some("http/protobuf".into()),
+        bearer_token_env: None,
+    });
+    let gem_plan = provision(&temp, &gem);
+    assert!(!gem_plan.session.skip_acp_auth);
+    let gem_settings: serde_json::Value =
+        serde_json::from_str(&temp.read(".gemini/settings.json")).unwrap();
+    assert_eq!(
+        gem_settings["security"]["auth"]["selectedType"],
+        "gemini-api-key"
+    );
+    assert_eq!(gem_settings["telemetry"]["otlpProtocol"], "http");
+    assert_eq!(gem_settings["telemetry"]["logPrompts"], false);
+
+    let agy_temp = Temp::new();
+    agy_temp.seed(
+        ".gemini/antigravity-cli/settings.json",
+        r#"{"modelProvider": "gemini", "permissions": {"allow": ["command(*)"]}}"#,
+    );
+    let mut agy = context("antigravity", Protocol::Acp);
+    agy.model_gateway = Some(branchyard_provision::models::ModelGateway {
+        url: "http://127.0.0.1:42100/".into(),
+        anthropic: false,
+        openai: false,
+        genai: true,
+        business_ai_code: false,
+    });
+    agy.telemetry = Some(Telemetry {
+        enabled: true,
+        endpoint: Some("http://127.0.0.1:42100/otlp".into()),
+        protocol: Some("http/protobuf".into()),
+        bearer_token_env: None,
+    });
+    let agy_plan = provision(&agy_temp, &agy);
+    assert!(agy_plan.session.skip_acp_auth);
+    for rel in [
+        ".gemini/antigravity-cli/settings.json",
+        ".gemini/antigravity-acp/settings.json",
+    ] {
+        let parsed: serde_json::Value = serde_json::from_str(&agy_temp.read(rel)).unwrap();
+        assert!(parsed.get("modelProvider").is_none(), "{rel}: {parsed}");
+        assert_eq!(parsed["auth"]["type"], "gateway", "{rel}");
+        assert_eq!(parsed["gateway"]["enabled"], true, "{rel}");
+        assert_eq!(
+            parsed["gateway"]["url"], "http://127.0.0.1:42100/genai",
+            "{rel}"
+        );
+        assert_eq!(parsed["gateway"]["wireProtocol"], "genai", "{rel}");
+    }
+    let env: BTreeMap<_, _> = agy_plan
+        .env
+        .iter()
+        .map(|e| (e.name.as_str(), e.value.as_str()))
+        .collect();
+    assert_eq!(env["OTEL_EXPORTER_OTLP_PROTOCOL"], "http/protobuf");
+    assert_eq!(
+        env["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"],
+        "http://127.0.0.1:42100/otlp/v1/logs"
+    );
+    assert_eq!(env["OTEL_LOG_USER_PROMPTS"], "0");
 }

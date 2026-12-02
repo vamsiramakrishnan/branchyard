@@ -113,6 +113,98 @@ pub fn check_signed(config: &Config) -> Result<(), String> {
     })
 }
 
+/// Default `(subject, tenant)` for background or unattributed turns on `repo`
+/// when a turn carries no explicit caller [`crate::config::Principal`].
+fn default_identity_for(config: &Config, repo: &str) -> (String, String) {
+    use std::collections::BTreeSet;
+    let tenant_allows = |tenant: &str| {
+        config
+            .tenants
+            .get(tenant)
+            .is_none_or(|policy| policy.allows_repo(repo))
+    };
+    let principal_allows = |p: &crate::config::Principal| {
+        p.repos.as_ref().is_none_or(|r| r.contains(repo)) && tenant_allows(&p.tenant)
+    };
+    let mut tenants = BTreeSet::new();
+    let mut subjects = BTreeSet::new();
+    let mut has_dynamic_federated = false;
+
+    for token in &config.tokens {
+        let p = config
+            .principals
+            .get(&token.name)
+            .cloned()
+            .unwrap_or_else(|| crate::config::Principal::default_for(&token.name));
+        if principal_allows(&p) {
+            tenants.insert(p.tenant.clone());
+            subjects.insert(p.connector_subject());
+        }
+    }
+    for cred in &config.credentials {
+        if principal_allows(&cred.principal) {
+            tenants.insert(cred.principal.tenant.clone());
+            subjects.insert(cred.principal.connector_subject());
+        }
+    }
+    if let Some(google) = &config.google_identity {
+        for binding in &google.bindings {
+            if principal_allows(&binding.principal) {
+                tenants.insert(binding.principal.tenant.clone());
+                subjects.insert(binding.principal.connector_subject());
+            }
+        }
+    }
+    if let Some(iap) = &config.iap {
+        for binding in &iap.bindings {
+            let tenant = binding
+                .tenant
+                .as_deref()
+                .or(iap.tenant.as_deref())
+                .unwrap_or(DEFAULT_TENANT);
+            if binding.repos.as_ref().is_none_or(|r| r.contains(repo)) && tenant_allows(tenant) {
+                tenants.insert(tenant.to_owned());
+                has_dynamic_federated = true;
+            }
+        }
+    }
+    for oidc in &config.oidc_issuers {
+        for binding in &oidc.bindings {
+            let tenant = binding
+                .tenant
+                .as_deref()
+                .or(oidc.tenant.as_deref())
+                .unwrap_or(DEFAULT_TENANT);
+            if binding.repos.as_ref().is_none_or(|r| r.contains(repo)) && tenant_allows(tenant) {
+                tenants.insert(tenant.to_owned());
+                has_dynamic_federated = true;
+            }
+        }
+    }
+    for (tenant, policy) in &config.tenants {
+        if policy.allows_repo(repo) {
+            tenants.insert(tenant.clone());
+        }
+    }
+
+    let tenant = match tenants.len() {
+        1 => tenants
+            .into_iter()
+            .next()
+            .filter(|t| branchyard::models::federable_tenant(t))
+            .unwrap_or_else(|| DEFAULT_TENANT.to_owned()),
+        _ => DEFAULT_TENANT.to_owned(),
+    };
+    let subject = match (!has_dynamic_federated, subjects.len()) {
+        (true, 1) => subjects
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "server".to_owned()),
+        _ => "server".to_owned(),
+    };
+    (subject, tenant)
+}
+
 /// The gateway for the served repository `repo`; `None` when `models`
 /// names no backend.
 pub fn gateway_for(config: &Config, repo: &str) -> Result<Option<Gateway>, String> {
@@ -120,22 +212,23 @@ pub fn gateway_for(config: &Config, repo: &str) -> Result<Option<Gateway>, Strin
         return Ok(None);
     };
     let engine = branchyard::configure::models_config(models).map_err(|e| e.to_string())?;
+    let (subject, tenant) = default_identity_for(config, repo);
     let signer = match config.connectors.as_ref() {
         Some(c) => Signer {
             issuer: crate::connectors::issuer(config, c),
             key_file: crate::connectors::key_file(config, c),
             jwks_file: Some(crate::connectors::jwks_file(config)),
             signer: crate::connectors::token_signer(config, c),
-            subject: "server".to_owned(),
-            tenant: DEFAULT_TENANT.to_owned(),
+            subject,
+            tenant,
         },
         None => Signer {
             issuer: issuer(config),
             key_file: config.data_dir.join("gateway").join("key"),
             jwks_file: Some(crate::connectors::jwks_file(config)),
             signer: None,
-            subject: "server".to_owned(),
-            tenant: DEFAULT_TENANT.to_owned(),
+            subject,
+            tenant,
         },
     };
     let mut gateway = Gateway::new(&engine, signer, |name| key_source(config, name))

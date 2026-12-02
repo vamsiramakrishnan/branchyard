@@ -156,9 +156,23 @@ impl Provisioner for Gemini {
         let mut names = AUTH.names();
         names.extend(REGION);
         plan.unused_secrets = unused(context, &names);
+        if plan.auth.is_none()
+            && context.private_home
+            && context.model_gateway.as_ref().is_some_and(|gw| gw.genai)
+        {
+            settings.push(JsonEdit::Set(
+                path(&["security", "auth", "selectedType"]),
+                json!("gemini-api-key"),
+            ));
+        }
         if let Some(telemetry) = &context.telemetry {
             let on = telemetry.enabled;
             let endpoint = telemetry.endpoint();
+            let proto = if telemetry.resolved_protocol() == "grpc" {
+                "grpc"
+            } else {
+                "http"
+            };
             for (name, value) in [
                 (
                     "GEMINI_TELEMETRY_ENABLED",
@@ -166,7 +180,7 @@ impl Provisioner for Gemini {
                 ),
                 ("GEMINI_TELEMETRY_TARGET", "local"),
                 ("GEMINI_TELEMETRY_OTLP_ENDPOINT", endpoint),
-                ("GEMINI_TELEMETRY_OTLP_PROTOCOL", "grpc"),
+                ("GEMINI_TELEMETRY_OTLP_PROTOCOL", proto),
                 ("GEMINI_TELEMETRY_LOG_PROMPTS", "false"),
                 ("GEMINI_TELEMETRY_TRACES_ENABLED", "false"),
                 ("GEMINI_TELEMETRY_USE_COLLECTOR", "false"),
@@ -178,7 +192,7 @@ impl Provisioner for Gemini {
                 path(&["telemetry"]),
                 json!({
                     "enabled": on, "target": "local", "otlpEndpoint": endpoint,
-                    "otlpProtocol": "grpc", "logPrompts": false, "traces": false,
+                    "otlpProtocol": proto, "logPrompts": false, "traces": false,
                     "useCollector": false,
                 }),
             ));

@@ -868,7 +868,11 @@
       "ANTHROPIC",
       "CLAUDE",
       "OPENAI",
-      "CODEX"
+      "CODEX",
+      "GEMINI",
+      "GOOGLE_GEMINI",
+      "AGY",
+      "AIPLEX"
     ]
   },
   "profiles": [

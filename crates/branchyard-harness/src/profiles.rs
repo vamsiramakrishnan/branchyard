@@ -87,8 +87,16 @@ impl Profile {
 
     /// A fresh driver launching `command` instead of the profile's own, for
     /// an executable installed under another path.
-    #[allow(clippy::expect_used)] // ratchet: branchyard-harness
     pub fn driver_with(&self, command: Vec<String>) -> Box<dyn Driver> {
+        self.driver_for_auth(command, false)
+    }
+
+    /// A fresh driver launching `command`, omitting `acp_auth_method` when
+    /// `gateway_auth` is `true` (so an ACP agent configured with LLM gateway
+    /// authentication does not force a provider API-key `authenticate`
+    /// handshake).
+    #[allow(clippy::expect_used)] // ratchet: branchyard-harness
+    pub fn driver_for_auth(&self, command: Vec<String>, gateway_auth: bool) -> Box<dyn Driver> {
         match self.protocol {
             Protocol::ClaudeStreamJson => Box::new(ClaudeCode::new(command)),
             Protocol::CodexAppServer => Box::new(Codex::new(command)),
@@ -103,6 +111,9 @@ impl Profile {
                 }
                 if let Some(method) = self.acp_auth_method {
                     driver = driver.with_auth_method(method);
+                }
+                if gateway_auth {
+                    driver = driver.without_auth_method();
                 }
                 if self.acp_models {
                     driver = driver.with_models();
@@ -564,5 +575,43 @@ mod tests {
             let command = format!("`{}`", profile.command.join(" "));
             assert!(matrix.contains(&command), "{command} is not in the matrix");
         }
+    }
+
+    #[test]
+    fn gateway_auth_skips_antigravity_gemini_api_key_acp_authenticate() {
+        let profile = by_id("antigravity-acp").unwrap();
+        let session = crate::NativeSession::new("sess-1").unwrap();
+        let open = crate::Open::new(crate::SessionMode::Resume(session), "/workspace");
+        let init = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": true},
+                "authMethods": [{"id": "gemini-api-key", "name": "Gemini API key"}]
+            }
+        });
+        let auth_err = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "error": {"code": -32000, "message": "auth_required"}
+        });
+
+        let mut stock = profile.driver_for_auth(vec!["agy".into(), "acp".into()], false);
+        stock.open(open.clone()).unwrap();
+        stock.receive(init.to_string().as_bytes());
+        let retry = stock.receive(auth_err.to_string().as_bytes());
+        assert_eq!(retry.frames.len(), 1);
+        assert!(String::from_utf8_lossy(&retry.frames[0]).contains("\"method\":\"authenticate\""));
+
+        let mut gw = profile.driver_for_auth(vec!["agy".into(), "acp".into()], true);
+        gw.open(open).unwrap();
+        gw.receive(init.to_string().as_bytes());
+        let no_auth = gw.receive(auth_err.to_string().as_bytes());
+        assert!(no_auth.frames.is_empty());
+        assert!(matches!(
+            no_auth.events.as_slice(),
+            [crate::Event::OpenFailed { .. }]
+        ));
     }
 }

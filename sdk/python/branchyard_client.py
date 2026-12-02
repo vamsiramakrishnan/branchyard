@@ -54,8 +54,11 @@ authority; what a token may do, the server decides.
 import base64
 import contextlib
 import dataclasses
+import datetime
+import email.utils
 import http.client
 import json
+import math
 import os
 import re
 import select
@@ -70,7 +73,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Callable, Optional, Union
 
 __all__ = [
@@ -101,6 +104,7 @@ __all__ = [
     "Local",
     "LocalError",
     "Message",
+    "ModelCall",
     "NotAllowedError",
     "NotFoundError",
     "NotRunningError",
@@ -147,6 +151,172 @@ _WAIT_CAP = 30.0
 # ---------------------------------------------------------------------------
 # Errors
 
+_AIPLEX_QUOTA_CODES = frozenset(
+    {
+        "QUOTA_BUDGET_EXHAUSTED",
+        "quota_budget_exhausted",
+        "aiplex_quota_exhausted",
+    }
+)
+_MAX_RETRY_AFTER_SECONDS = 86400.0
+
+
+def _parse_numeric_nonneg(value: Any) -> Optional[float]:
+    """Parse an `int`, `float`, or numeric string into a finite non-negative float; `None` otherwise."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            parsed = float(value)
+        except (ValueError, OverflowError):
+            return None
+        return (parsed + 0.0) if math.isfinite(parsed) and parsed >= 0.0 else None
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        parsed = float(text)
+    except (ValueError, OverflowError):
+        return None
+    return (parsed + 0.0) if math.isfinite(parsed) and parsed >= 0.0 else None
+
+
+def _parse_retry_after(value: Any) -> Optional[float]:
+    """Parse a `Retry-After` header or JSON field into `0.0..=86400.0` seconds; `None` when absent or malformed."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        numeric = _parse_numeric_nonneg(value)
+        return numeric if numeric is not None and numeric <= _MAX_RETRY_AFTER_SECONDS else None
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        parsed = float(text)
+    except OverflowError:
+        return None
+    except ValueError:
+        try:
+            when = email.utils.parsedate_to_datetime(text)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=datetime.timezone.utc)
+        delta = (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+        return (delta + 0.0) if math.isfinite(delta) and 0.0 <= delta <= _MAX_RETRY_AFTER_SECONDS else None
+    return (parsed + 0.0) if math.isfinite(parsed) and 0.0 <= parsed <= _MAX_RETRY_AFTER_SECONDS else None
+
+
+def _lower_headers(headers: Optional[dict[str, str]]) -> dict[str, str]:
+    if not headers:
+        return {}
+    return {str(k).lower(): str(v) for k, v in headers.items() if v is not None}
+
+
+def _extract_retry_after(
+    *sources: Optional[JSON],
+    headers: Optional[dict[str, str]] = None,
+) -> Optional[float]:
+    lowered = _lower_headers(headers)
+    if "retry-after" in lowered:
+        parsed = _parse_retry_after(lowered["retry-after"])
+        if parsed is not None:
+            return parsed
+    if "retry-after-ms" in lowered:
+        parsed_ms = _parse_numeric_nonneg(lowered["retry-after-ms"])
+        if parsed_ms is not None:
+            secs = (parsed_ms / 1000.0) + 0.0
+            if math.isfinite(secs) and secs <= _MAX_RETRY_AFTER_SECONDS:
+                return secs
+    retry_keys = ("retry_after", "retry_after_seconds", "last_retry_after")
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        for key in retry_keys:
+            if key in source:
+                parsed = _parse_retry_after(source[key])
+                if parsed is not None:
+                    return parsed
+        for nested_key in ("control_plane", "status", "models"):
+            nested = source.get(nested_key)
+            if isinstance(nested, dict):
+                for key in retry_keys:
+                    if key in nested:
+                        parsed = _parse_retry_after(nested[key])
+                        if parsed is not None:
+                            return parsed
+    return None
+
+
+def _nonempty_str(value: Any) -> Optional[str]:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _extract_aiplex_error_code(
+    code: Optional[str],
+    *sources: Optional[JSON],
+    headers: Optional[dict[str, str]] = None,
+) -> Optional[str]:
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        direct = _nonempty_str(source.get("aiplex_error_code")) or _nonempty_str(source.get("last_aiplex_error_code"))
+        if direct is not None:
+            return direct
+        plane = source.get("control_plane")
+        if isinstance(plane, dict):
+            plane_code = _nonempty_str(plane.get("error_code"))
+            if plane_code is not None:
+                return plane_code
+        for nested_key in ("status", "models"):
+            nested_obj = source.get(nested_key)
+            if isinstance(nested_obj, dict):
+                nested = _nonempty_str(nested_obj.get("aiplex_error_code")) or _nonempty_str(
+                    nested_obj.get("last_aiplex_error_code")
+                )
+                if nested is not None:
+                    return nested
+    lowered = _lower_headers(headers)
+    header_code = _nonempty_str(lowered.get("x-aiplex-error-code"))
+    if header_code is not None:
+        return header_code
+    if isinstance(code, str) and code.strip().lower() in ("quota_budget_exhausted", "aiplex_quota_exhausted"):
+        return "QUOTA_BUDGET_EXHAUSTED"
+    return None
+
+
+def _extract_aiplex_request_id(
+    *sources: Optional[JSON],
+    headers: Optional[dict[str, str]] = None,
+) -> Optional[str]:
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        direct = _nonempty_str(source.get("aiplex_request_id")) or _nonempty_str(source.get("last_aiplex_request_id"))
+        if direct is not None:
+            return direct
+        plane = source.get("control_plane")
+        if isinstance(plane, dict):
+            req_id = _nonempty_str(plane.get("request_id"))
+            if req_id is not None:
+                return req_id
+        for nested_key in ("status", "models"):
+            nested_obj = source.get(nested_key)
+            if isinstance(nested_obj, dict):
+                nested = _nonempty_str(nested_obj.get("aiplex_request_id")) or _nonempty_str(
+                    nested_obj.get("last_aiplex_request_id")
+                )
+                if nested is not None:
+                    return nested
+    lowered = _lower_headers(headers)
+    return _nonempty_str(lowered.get("x-aiplex-request-id"))
+
 
 class BranchyardError(Exception):
     """A refusal or failure, as the server or `by --json` reported it:
@@ -155,7 +325,10 @@ class BranchyardError(Exception):
     attribute read serve both. `message` is for people, `detail` the
     code's extra data (`{}` when it has none), `next` the suggested
     follow-up commands (`()` when none), `status` the HTTP status (0
-    from `by`). `sdk/python/branchyard.py` raises these same classes."""
+    from `by`). When AIPlex or a rate limit caused the failure,
+    `retry_after`, `aiplex_error_code` and `aiplex_request_id` carry
+    what was reported (`None` otherwise). `sdk/python/branchyard.py`
+    raises these same classes."""
 
     # The failed operation, when the error is one's: `OperationFailedError`,
     # and a `Delegator`'s errors over HTTP.
@@ -168,13 +341,27 @@ class BranchyardError(Exception):
         detail: Optional[JSON] = None,
         status: int = 0,
         next: Optional[Sequence[str]] = None,
+        *,
+        retry_after: Any = None,
+        aiplex_error_code: Optional[str] = None,
+        aiplex_request_id: Optional[str] = None,
     ):
         super().__init__(message)
         self.code = code
         self.message = message
-        self.detail = detail or {}
+        self.detail = detail if isinstance(detail, dict) else {}
         self.status = status
         self.next: tuple[str, ...] = tuple(str(h) for h in next) if next else ()
+        parsed_retry = _parse_retry_after(retry_after)
+        self.retry_after: Optional[float] = (
+            parsed_retry if parsed_retry is not None else _extract_retry_after(self.detail)
+        )
+        self.aiplex_error_code: Optional[str] = _nonempty_str(aiplex_error_code) or _extract_aiplex_error_code(
+            code, self.detail
+        )
+        self.aiplex_request_id: Optional[str] = _nonempty_str(aiplex_request_id) or _extract_aiplex_request_id(
+            self.detail
+        )
 
     @property
     def kind(self) -> str:
@@ -335,8 +522,9 @@ class CheckNotStartedError(CheckFailedError):
 
 
 class QuotaExceededError(BranchyardError):
-    """`quota_exceeded` or `rate_limited`; `retry_after` seconds when the
-    server said."""
+    """`quota_exceeded`, `rate_limited`, `QUOTA_BUDGET_EXHAUSTED`,
+    `quota_budget_exhausted` or `aiplex_quota_exhausted`; `retry_after`
+    seconds, `aiplex_error_code` and `aiplex_request_id` when reported."""
 
     def __init__(
         self,
@@ -344,11 +532,22 @@ class QuotaExceededError(BranchyardError):
         message: str,
         detail: Optional[JSON] = None,
         status: int = 0,
-        retry_after=None,
+        retry_after: Any = None,
         next: Optional[Sequence[str]] = None,
+        *,
+        aiplex_error_code: Optional[str] = None,
+        aiplex_request_id: Optional[str] = None,
     ):
-        super().__init__(code, message, detail, status, next=next)
-        self.retry_after: Optional[float] = retry_after
+        super().__init__(
+            code,
+            message,
+            detail,
+            status,
+            next=next,
+            retry_after=retry_after,
+            aiplex_error_code=aiplex_error_code,
+            aiplex_request_id=aiplex_request_id,
+        )
 
 
 class IdempotencyKeyReusedError(BranchyardError):
@@ -376,11 +575,21 @@ class OperationFailedError(BranchyardError):
     and `Reply.wait`."""
 
     def __init__(self, operation: "Operation"):
-        error = operation.error or {}
+        error = operation.error if isinstance(operation.error, dict) else {}
+        code = _nonempty_str(error.get("code")) or _nonempty_str(error.get("kind")) or operation.state
+        message = (
+            _nonempty_str(error.get("message"))
+            or _nonempty_str(error.get("reason"))
+            or f"operation {operation.id} {operation.state}"
+        )
+        detail = error.get("detail") if isinstance(error.get("detail"), dict) else None
         super().__init__(
-            error.get("code", operation.state),
-            error.get("message", f"operation {operation.id} {operation.state}"),
-            error.get("detail"),
+            code,
+            message,
+            detail,
+            retry_after=_extract_retry_after(error, detail),
+            aiplex_error_code=_extract_aiplex_error_code(code, error, detail),
+            aiplex_request_id=_extract_aiplex_request_id(error, detail),
         )
         self.operation = operation
 
@@ -402,7 +611,9 @@ class BranchFailedError(OperationFailedError):
     and `limit` which limit (`budget_exceeded`), None when the status names
     none. `operation` is the finished operation. `branches` holds every
     result branch that ended this way, the first being `branch_info` (a map
-    can have several)."""
+    can have several). When AIPlex refused a call on the branch,
+    `aiplex_error_code`, `aiplex_request_id` and `retry_after` carry the
+    refusal's fields."""
 
     def __init__(self, operation: "Operation", failed: Optional[Sequence["BranchInfo"]] = None):
         branches = list(failed if failed is not None else operation.failed_branches)
@@ -417,11 +628,21 @@ class BranchFailedError(OperationFailedError):
         if len(branches) > 1:
             message += f" (and {len(branches) - 1} more: {', '.join(str(b.get('name', '')) for b in branches[1:])})"
         message += f". {_branch_fix(state, name)}"
+        op_error = operation.error if isinstance(operation.error, dict) else None
+        op_detail = (
+            op_error.get("detail") if isinstance(op_error, dict) and isinstance(op_error.get("detail"), dict) else None
+        )
+        aiplex_code = _extract_aiplex_error_code(state, status.raw, first.raw, op_error, op_detail)
+        aiplex_req = _extract_aiplex_request_id(status.raw, first.raw, op_error, op_detail)
+        retry_after = _extract_retry_after(status.raw, first.raw, op_error, op_detail)
         BranchyardError.__init__(
             self,
             state,
             message,
             {"branch": name, "status": status.raw, "branches": [str(b.get("name", "")) for b in branches]},
+            retry_after=retry_after,
+            aiplex_error_code=aiplex_code,
+            aiplex_request_id=aiplex_req,
         )
         self.operation = operation
         self.branch: str = name
@@ -523,6 +744,9 @@ _BY_CODE: dict[str, Callable[..., BranchyardError]] = {
     "check_not_started": CheckNotStartedError,
     "quota_exceeded": QuotaExceededError,
     "rate_limited": QuotaExceededError,
+    "QUOTA_BUDGET_EXHAUSTED": QuotaExceededError,
+    "quota_budget_exhausted": QuotaExceededError,
+    "aiplex_quota_exhausted": QuotaExceededError,
     "idempotency_key_reused": IdempotencyKeyReusedError,
     "idempotency_conflict": IdempotencyKeyReusedError,
 }
@@ -536,17 +760,26 @@ def error_for(status: int, body: Any, headers: Optional[dict[str, str]] = None) 
     """The exception for an error response: by its `code`, else by its
     status (5xx `ServerError`, the rest `BranchyardError`)."""
     error = body.get("error") if isinstance(body, dict) else None
-    if not isinstance(error, dict) or "code" not in error:
+    raw_code = error.get("code") if isinstance(error, dict) else None
+    if not isinstance(error, dict) or not isinstance(raw_code, str) or not raw_code.strip():
         return TransportError(f"HTTP {status} without an API error body: {str(body)[:200]}")
-    code = str(error["code"])
-    retry_after = None
-    value = (headers or {}).get("retry-after")
-    if value and value.strip().isdigit():
-        retry_after = float(value)
+    code = raw_code.strip()
+    message = _nonempty_str(error.get("message")) or _nonempty_str(error.get("reason")) or code
+    detail = error.get("detail") if isinstance(error.get("detail"), dict) else None
+    retry_after = _extract_retry_after(error, detail, headers=headers)
+    aiplex_error_code = _extract_aiplex_error_code(code, error, detail, headers=headers)
+    aiplex_request_id = _extract_aiplex_request_id(error, detail, headers=headers)
     hints = error.get("next")
-    next_hints = tuple(str(h) for h in hints) if isinstance(hints, list) else None
+    next_hints = tuple(str(h) for h in hints if h is not None) if isinstance(hints, list) else None
     return error_for_code(
-        code, str(error.get("message", code)), error.get("detail"), status, retry_after, next=next_hints
+        code,
+        message,
+        detail,
+        status,
+        retry_after,
+        next=next_hints,
+        aiplex_error_code=aiplex_error_code,
+        aiplex_request_id=aiplex_request_id,
     )
 
 
@@ -555,20 +788,49 @@ def error_for_code(
     message: str,
     detail: Any = None,
     status: int = 0,
-    retry_after: Optional[float] = None,
+    retry_after: Any = None,
     next: Optional[Sequence[str]] = None,
+    *,
+    aiplex_error_code: Optional[str] = None,
+    aiplex_request_id: Optional[str] = None,
 ) -> BranchyardError:
     """The exception for an error `code`, the server's or the `kind` `by
     --json` prints, else by `status` (5xx `ServerError`, the rest
     `BranchyardError`). Both Python modules raise through it."""
     detail = detail if isinstance(detail, dict) else None
     message = _with_fix(code, message, detail)
+    resolved_aiplex_code = _nonempty_str(aiplex_error_code) or _extract_aiplex_error_code(code, detail)
+    resolved_aiplex_req = _nonempty_str(aiplex_request_id) or _extract_aiplex_request_id(detail)
+    parsed_retry = _parse_retry_after(retry_after)
+    resolved_retry = parsed_retry if parsed_retry is not None else _extract_retry_after(detail)
     cls = _BY_CODE.get(code)
+    if cls is None and code.lower() in _AIPLEX_QUOTA_CODES:
+        cls = QuotaExceededError
+    if cls is None and resolved_aiplex_code is not None and resolved_aiplex_code.lower() in _AIPLEX_QUOTA_CODES:
+        cls = QuotaExceededError
     if cls is QuotaExceededError:
-        return QuotaExceededError(code, message, detail, status, retry_after, next=next)
+        return QuotaExceededError(
+            code,
+            message,
+            detail,
+            status,
+            resolved_retry,
+            next=next,
+            aiplex_error_code=resolved_aiplex_code,
+            aiplex_request_id=resolved_aiplex_req,
+        )
     if cls is None:
         cls = ServerError if status >= 500 or code in _BY_FAILURES else BranchyardError
-    return cls(code, message, detail, status, next=next)
+    return cls(
+        code,
+        message,
+        detail,
+        status,
+        next=next,
+        retry_after=resolved_retry,
+        aiplex_error_code=resolved_aiplex_code,
+        aiplex_request_id=resolved_aiplex_req,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -738,6 +1000,21 @@ class Record(dict):
 class Status(Record):
     """A branch's status, `{"state": ..., ...}`, comparing equal to its
     state's name: `status == "ready"`."""
+
+    @property
+    def aiplex_error_code(self) -> Optional[str]:
+        """The AIPlex refusal code recorded on the status, else None."""
+        return _extract_aiplex_error_code(None, self)
+
+    @property
+    def aiplex_request_id(self) -> Optional[str]:
+        """The AIPlex request id recorded on the status, else None."""
+        return _extract_aiplex_request_id(self)
+
+    @property
+    def retry_after(self) -> Optional[float]:
+        """The `Retry-After` delay in seconds recorded on the status, else None."""
+        return _extract_retry_after(self)
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, str):
@@ -968,6 +1245,24 @@ class Inspection(Record):
         reports one (`docs/delegation.md#result-contract`)."""
         return self.get("result")
 
+    @property
+    def aiplex_error_code(self) -> Optional[str]:
+        """The AIPlex refusal code recorded on the branch, its status, or its models summary, else None."""
+        models = self.get("models")
+        return _extract_aiplex_error_code(None, self, self.status.raw, models if isinstance(models, dict) else None)
+
+    @property
+    def aiplex_request_id(self) -> Optional[str]:
+        """The AIPlex request id recorded on the branch, its status, or its models summary, else None."""
+        models = self.get("models")
+        return _extract_aiplex_request_id(self, self.status.raw, models if isinstance(models, dict) else None)
+
+    @property
+    def retry_after(self) -> Optional[float]:
+        """The `Retry-After` delay in seconds recorded on the branch, its status, or its models summary, else None."""
+        models = self.get("models")
+        return _extract_retry_after(self, self.status.raw, models if isinstance(models, dict) else None)
+
 
 class Steer(Record):
     """`Steer`: `id`, `branch`, `by`, `text`, `requested_at_ms`, `state`
@@ -1048,6 +1343,63 @@ class Effect(Record):
     `operation`, `account`, `class`, `state`, `undo`, `approval`, ..."""
 
 
+class ModelCall(Record):
+    """One model call recorded by the turn's model gateway (`ModelCall`):
+    `model`, `api`, `decision`, `status`, `latency_ms`, `streamed`, `backend`,
+    `reason`, `tokens`, `cost_usd`, `control_plane`, `interception`, ...
+    (`docs/model-gateway.md`)."""
+
+    model: str
+    api: str
+    decision: str
+    status: int
+    latency_ms: int
+    streamed: bool
+    backend: Optional[str]
+    reason: Optional[str]
+    cost_usd: Optional[float]
+
+    @property
+    def aiplex_error_code(self) -> Optional[str]:
+        """The AIPlex refusal code (`X-Aiplex-Error-Code`, such as
+        `QUOTA_BUDGET_EXHAUSTED`) when AIPlex refused the call, else None."""
+        return _extract_aiplex_error_code(None, self)
+
+    @property
+    def aiplex_request_id(self) -> Optional[str]:
+        """AIPlex's request id (`X-Aiplex-Request-Id`) for the call when
+        sent to an AIPlex backend, else None."""
+        return _extract_aiplex_request_id(self)
+
+    @property
+    def call_id(self) -> Optional[str]:
+        """Branchyard's call id (`X-Client-Request-Id`) when sent to a
+        control-plane backend, else None."""
+        direct = _nonempty_str(self.get("call_id"))
+        if direct is not None:
+            return direct
+        plane = self.get("control_plane")
+        return _nonempty_str(plane.get("call_id")) if isinstance(plane, dict) else None
+
+    @property
+    def retry_after(self) -> Optional[float]:
+        """The `Retry-After` delay in seconds recorded on a rate-limited or
+        quota-refused call, else None."""
+        return _extract_retry_after(self)
+
+
+def _extract_model_call(event: Mapping[str, Any]) -> Optional[ModelCall]:
+    activity = event.get("activity")
+    model = None
+    if isinstance(activity, dict):
+        model = activity.get("model")
+    elif activity == "model":
+        model = event.get("model")
+    if isinstance(model, dict) and model.get("kind") == "call":
+        return ModelCall(model)
+    return None
+
+
 class FeedEntry(Record):
     """One entry of a repository's feed: `seq`, `branch`, `at_ms`,
     `activity` (an `Activity`, externally tagged: `{"harness": {...}}`,
@@ -1098,6 +1450,12 @@ class FeedEntry(Record):
         cost = value.get("cost_usd") if isinstance(value, dict) else None
         return float(cost) if isinstance(cost, (int, float)) else None
 
+    @property
+    def model_call(self) -> Optional[ModelCall]:
+        """The `ModelCall` when the activity records a call through the model
+        gateway (`{"model": {"kind": "call", ...}}`), else `None`."""
+        return _extract_model_call(self)
+
 
 class BranchEvents(Record):
     """`{"events": [RecordedEvent], "cursor": M}`: pass `cursor` back for
@@ -1109,6 +1467,17 @@ class BranchEvents(Record):
     def events(self) -> list[JSON]:
         """The recorded events of the page, as dicts."""
         return list(self.get("events") or ())
+
+    @property
+    def model_calls(self) -> list[ModelCall]:
+        """The `ModelCall` entries recorded in this event page, in order."""
+        out: list[ModelCall] = []
+        for item in self.events:
+            if isinstance(item, dict):
+                call = _extract_model_call(item)
+                if call is not None:
+                    out.append(call)
+        return out
 
 
 class Operation(Record):
@@ -2709,8 +3078,20 @@ class Local:
             raise LocalError(f"`{' '.join(command)}` exited {done.returncode} without JSON; it said: {said}") from None
         if isinstance(value, dict) and set(value) == {"error"} and isinstance(value["error"], dict):
             refusal = value["error"]
+            code = _nonempty_str(refusal.get("kind")) or _nonempty_str(refusal.get("code")) or "error"
+            message = _nonempty_str(refusal.get("message")) or _nonempty_str(refusal.get("reason")) or code
+            detail = refusal.get("detail")
+            detail_dict = detail if isinstance(detail, dict) else None
+            raw_next = refusal.get("next")
+            hints = tuple(str(h) for h in raw_next if h is not None) if isinstance(raw_next, list) else None
             raise error_for_code(
-                str(refusal.get("kind") or "error"), str(refusal.get("message") or ""), refusal.get("detail")
+                code,
+                message,
+                detail,
+                retry_after=_extract_retry_after(refusal, detail_dict),
+                next=hints,
+                aiplex_error_code=_extract_aiplex_error_code(code, refusal, detail_dict),
+                aiplex_request_id=_extract_aiplex_request_id(refusal, detail_dict),
             )
         return done.returncode, value
 
@@ -4387,11 +4768,21 @@ class Delegator:
     def _done(self, op: Operation) -> Operation:
         op = self._http().client.wait(op)
         if op.failed:
-            error = op.error or {}
+            error = op.error if isinstance(op.error, dict) else {}
+            code = _nonempty_str(error.get("code")) or _nonempty_str(error.get("kind")) or op.state
+            message = (
+                _nonempty_str(error.get("message"))
+                or _nonempty_str(error.get("reason"))
+                or f"operation {op.id} {op.state}"
+            )
+            detail = error.get("detail") if isinstance(error.get("detail"), dict) else None
             raised = error_for_code(
-                str(error.get("code", op.state)),
-                str(error.get("message", f"operation {op.id} {op.state}")),
-                error.get("detail"),
+                code,
+                message,
+                detail,
+                retry_after=_extract_retry_after(error, detail),
+                aiplex_error_code=_extract_aiplex_error_code(code, error, detail),
+                aiplex_request_id=_extract_aiplex_request_id(error, detail),
             )
             raised.operation = op
             raise raised

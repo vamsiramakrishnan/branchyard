@@ -2398,6 +2398,7 @@ pub(crate) fn usage(s: Opened) {
         latency_ms: 812,
         status: 200,
         streamed: true,
+        dag: Some("app/root".into()),
     };
     let (a, b, c) = (
         row("a", 2_000, Some(0.000_307_5)),
@@ -3521,6 +3522,7 @@ pub(crate) fn limits(s: Opened) {
         latency_ms: 1,
         status: 200,
         streamed: false,
+        dag: None,
     };
     refuses(s.usage.put_usage(&usage), "at_ms");
     let tokens = UsageRecord {
@@ -3641,6 +3643,7 @@ pub(crate) fn corrupt(s: Opened) {
         latency_ms: 1,
         status: 200,
         streamed: false,
+        dag: None,
     };
     s.usage.put_usage(&usage).unwrap();
     assert_eq!(s.usage.usage_since(0).unwrap(), [usage]);

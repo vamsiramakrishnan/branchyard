@@ -125,7 +125,7 @@ cargo run -p branchyard-qualify -- --profile gemini-cli-acp --workdir /tmp/qual 
     --max-cost-usd 3 --report docs/qualification/gemini-cli-acp.json
 ```
 
-The work directory must exist. `--command` replaces the executable when it is installed elsewhere. `--model NAME` opens every session on that model, for a profile that offers the `model` capability (the scenarios ask the model to try a tool, and a weak default may answer `DENIED` without trying: agy 1.4.12's `gemini-3.1-pro-low` did, where `gemini-4-argon-high` ran it); it is recorded in the report as `model`. The runner strips <!-- fact:runtime.strip_prefixes -->`ANTHROPIC*`, `CLAUDE*`, `OPENAI*` and `CODEX*`<!-- /fact --> variables unless kept with `--keep-env NAME`. Scenarios make real model calls; `--max-cost-usd` applies only to profiles that report cost. The runner exits non-zero if any scenario fails, and still writes the report.
+The work directory must exist. `--command` replaces the executable when it is installed elsewhere. `--model NAME` opens every session on that model, for a profile that offers the `model` capability (the scenarios ask the model to try a tool, and a weak default may answer `DENIED` without trying: agy 1.4.12's `gemini-3.1-pro-low` did, where `gemini-4-argon-high` ran it); it is recorded in the report as `model`. The runner strips <!-- fact:runtime.strip_prefixes -->`ANTHROPIC*`, `CLAUDE*`, `OPENAI*`, `CODEX*`, `GEMINI*`, `GOOGLE_GEMINI*`, `AGY*` and `AIPLEX*`<!-- /fact --> variables unless kept with `--keep-env NAME`. Scenarios make real model calls; `--max-cost-usd` applies only to profiles that report cost. The runner exits non-zero if any scenario fails, and still writes the report.
 
 Then:
 

@@ -45,12 +45,16 @@ import contextlib
 import ctypes
 import datetime
 import hashlib
+import http.client
 import http.server
 import inspect
 import json
+import math
 import os
 import platform
 import re
+import select
+import shlex
 import shutil
 import signal
 import socket
@@ -59,6 +63,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -69,6 +74,7 @@ from typing import Any, NoReturn
 
 REDACTED = "<redacted>"
 BRANCH = "qualify"
+TOKEN_PROXY_BRANCH = "qualify-tp"
 HARNESS_ID = "gemini-cli"
 TURN_TIMEOUT = 120
 STEP_TIMEOUT = 60
@@ -78,10 +84,19 @@ MODEL_DIRECT = "direct-claude"
 MODEL_UNROUTED = "unrouted-claude"
 MODEL_ROUTED = "mock-claude"
 MODEL_OTHER_CASE = "MOCK-CLAUDE"
+MODEL_GEMINI = "mock-gemini"
 BACKEND_ANTHROPIC = "aiplex-local-anthropic"
 BACKEND_SECOND = "aiplex-local-anthropic-2"
+BACKEND_OPENAI = "aiplex-local-openai"
+BACKEND_OPENAI_SECOND = "aiplex-local-openai-2"
+BACKEND_GENAI = "aiplex-local-genai"
+BACKEND_GENAI_RELAY = "aiplex-genai-relay"
+BACKEND_TOKEN_PROXY_ANTHROPIC = "aiplex-token-proxy-anthropic"
+BACKEND_TOKEN_PROXY_GENAI = "aiplex-token-proxy-genai"
 BACKEND_DIRECT = "direct-anthropic"
+QUOTA_BUDGET_ID = "qualify-cap"
 REFUSED_BACKENDS = (BACKEND_ANTHROPIC, BACKEND_SECOND)
+QUOTA_BACKENDS = (BACKEND_OPENAI, BACKEND_OPENAI_SECOND)
 AIPLEX_BACKENDS = (BACKEND_ANTHROPIC, BACKEND_SECOND)
 FORGED_ID = "forged-id"
 FORGED_TAGS = "by_branch=forged"
@@ -106,6 +121,7 @@ CALL_ID = re.compile(r"[A-Za-z0-9_-]{22}")
 REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 JWT_LIKE = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")
 VALIDATE_OK = re.compile(r"^ok\s+\S*branchyard\.toml\s*$", re.MULTILINE)
+TOKEN_PROXY_LISTENING = re.compile(r"Listening on (http://127\.0\.0\.1:(\d+)/ap/[A-Za-z0-9._-]+)")
 HERMETIC_UNSET = (
     "AGY_ADC_AUTH",
     "ANTHROPIC_VERTEX_PROJECT_ID",
@@ -135,8 +151,9 @@ NOT_DONE = (
     'a Branchyard-signed token (`auth = "turn-token"`): that is scenario 2, a separate run of this script with '
     "`--federated` and a record of its own",
     "a real model or a real coding agent: the providers are AIPlex's mock providers and the harness is a script",
-    "`traceparent`: a local turn has no trace context, so none was sent and AIPlex made its own trace ids",
-    "an AIPlex that is not `aiplex dev` (cloud deployment, real quota, a person's token, an agent's token)",
+    "`traceparent`: a local turn without telemetry has no trace context, so AIPlex made its own trace ids",
+    "an AIPlex that is not `aiplex dev` (cloud deployment, real Google Cloud "
+    "`businessaicode.googleapis.com` subscription, a person's token, an agent's token)",
     "a Branchyard server (`by serve`): only a local yard ran here; scenario 2 runs one",
     "a request that hides its model any other way than the four probed (another spelling of a listed path, a path "
     "outside the list, the pass-through path, a body the gateway cannot read) and the one letter-case variant: "
@@ -186,10 +203,22 @@ CALLS: tuple[tuple[str, str, str, tuple[str, ...], str], ...] = (
     ("f", "anthropic", MODEL_DIRECT, (), "direct"),
     ("g", "anthropic", MODEL_UNROUTED, (), "unrouted"),
 )
-AIPLEX_KINDS = ("allowed", "refused", "unrouted")
+GENAI_CALLS: tuple[tuple[str, str, str, tuple[str, ...], str], ...] = (
+    ("g1", "genai", MODEL_GEMINI, (), "allowed"),
+    ("g2", "genai", MODEL_GEMINI, ("stream",), "allowed"),
+)
+TOKEN_PROXY_CALLS: tuple[tuple[str, str, str, tuple[str, ...], str], ...] = (
+    ("tp1", "anthropic", "mock-claude", (), "allowed"),
+    ("tp2", "genai", MODEL_GEMINI, (), "allowed"),
+)
+QUOTA_CALLS: tuple[tuple[str, str, str, tuple[str, ...], str], ...] = (
+    ("q1", "openai", "mock-gpt", (), "allowed"),
+    ("q2", "openai", "mock-gpt", (), "quota_refused"),
+)
+AIPLEX_KINDS = ("allowed", "refused", "unrouted", "quota_refused")
 REFUSED_KINDS = ("refused", "unrouted")
-KIND = {label: kind for label, _api, _model, _flags, kind in CALLS}
-OPERATION = {"anthropic": "messages", "openai": "chat-completions"}
+KIND = {label: kind for label, _api, _model, _flags, kind in (*CALLS, *GENAI_CALLS, *TOKEN_PROXY_CALLS, *QUOTA_CALLS)}
+OPERATION = {"anthropic": "messages", "openai": "chat-completions", "genai": "generateContent"}
 
 
 def _messages_body(model: str) -> bytes:
@@ -285,8 +314,10 @@ import base64, hashlib, json, os, re, sys, urllib.error, urllib.request
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 digests = [tuple(p.split(":", 1)) for p in os.environ.get("QUALIFY_TOKEN_DIGESTS", "").split(",") if ":" in p]
 port = os.environ.get("QUALIFY_AIPLEX_PORT", "")
+proxy_port = os.environ.get("QUALIFY_PROXY_PORT", "")
 hosts = r"(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)"
 names_aiplex = re.compile(hosts + ":" + re.escape(port) + r"(?!\d)") if port else None
+names_proxy = re.compile(hosts + ":" + re.escape(proxy_port) + r"(?!\d)") if proxy_port else None
 """
     + inspect.getsource(window_hits)
     + r"""
@@ -317,8 +348,11 @@ env = {
     "variables_holding_the_token": sorted(k for k, v in mine.items() if window_hits(v, digests)),
     "jwt_variables": jwt_variables(),
     "variables_naming_aiplex": sorted(k for k, v in mine.items() if names_aiplex and names_aiplex.search(v)),
+    "variables_naming_token_proxy": sorted(k for k, v in mine.items() if names_proxy and names_proxy.search(v)),
     "anthropic_base_url": os.environ.get("ANTHROPIC_BASE_URL"),
     "openai_base_url": os.environ.get("OPENAI_BASE_URL"),
+    "google_gemini_base_url": os.environ.get("GOOGLE_GEMINI_BASE_URL"),
+    "otel_exporter_otlp_endpoint": os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"),
 }
 
 
@@ -375,18 +409,30 @@ def call(label, api, model, stream, forge):
             "content-type": "application/json",
         }
         body = {"model": model, "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]}
+    elif api == "genai":
+        raw_base = os.environ.get("GOOGLE_GEMINI_BASE_URL") or (
+            os.environ["BRANCHYARD_MODEL_GATEWAY"].rstrip("/") + "/genai"
+        )
+        base = raw_base.rstrip("/")
+        if base.endswith("/v1beta"):
+            base = base[:-7]
+        method = "streamGenerateContent?alt=sse" if stream else "generateContent"
+        url = f"{base}/v1beta/models/{model}:{method}"
+        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("ANTHROPIC_API_KEY") or os.environ["OPENAI_API_KEY"]
+        headers = {"x-goog-api-key": key, "content-type": "application/json"}
+        body = {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}
     else:
         url = os.environ["OPENAI_BASE_URL"] + "/chat/completions"
         headers = {"authorization": "Bearer " + os.environ["OPENAI_API_KEY"], "content-type": "application/json"}
         body = {"model": model, "messages": [{"role": "user", "content": "hi"}]}
-    if stream:
+    if stream and api != "genai":
         body["stream"] = True
     if forge:
         headers["X-AIPlex-Tags"] = "by_branch=forged"
         headers["X-Client-Request-Id"] = "forged-id"
     request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
     sent = {k.lower(): v for k, v in request.header_items()}
-    for secret_header in ("x-api-key", "authorization"):
+    for secret_header in ("x-api-key", "authorization", "x-goog-api-key"):
         if secret_header in sent:
             sent[secret_header] = "<omitted>"
     result = {"label": label, "api": api, "model": model, "stream": stream, "forged": forge, "sent_headers": sent}
@@ -396,9 +442,10 @@ def call(label, api, model, stream, forge):
         bytes=len(data),
         aiplex_request_id=got.get("X-Aiplex-Request-Id"),
         aiplex_error_code=got.get("X-Aiplex-Error-Code"),
+        retry_after=got.get("Retry-After"),
         response_header_names=sorted({k.lower() for k in got.keys()}),
         body_head=data[:200].decode("utf-8", "replace"),
-        stream_complete=(b"message_stop" in data or b"[DONE]" in data) if stream else None,
+        stream_complete=(b"message_stop" in data or b"[DONE]" in data or b'"finishReason"' in data) if stream else None,
     )
     return result
 
@@ -785,7 +832,7 @@ def compare_record(
                 f"{label}: the record is not a refusal (status {record.get('status')!r}, "
                 f"error_class {record.get('error_class')!r})"
             )
-    elif OPERATION[str(seen.get("api"))] not in str(record.get("operation")):
+    elif OPERATION[str(seen.get("api"))].lower() not in str(record.get("operation")).lower():
         problems.append(f"{label}: record operation {record.get('operation')!r} is not the {seen.get('api')} wire's")
     if bool(record.get("streaming")) != bool(seen.get("stream")):
         problems.append(f"{label}: record streaming flag is wrong")
@@ -945,6 +992,204 @@ def outage_problems(
         problems.append(f"the event names backends {sorted(names)}")
     if stand_in_after != stand_in_before:
         problems.append(f"the direct provider received {stand_in_after - stand_in_before} request(s) during the outage")
+    return problems
+
+
+def parse_token_proxy_url(text: str) -> str | None:
+    """The loopback URL `aiplex auth token-proxy` prints when it begins serving, or None."""
+    match = TOKEN_PROXY_LISTENING.search(text)
+    return match.group(1) if match else None
+
+
+def positive_seconds(value: Any) -> float | None:
+    """`value` parsed as positive finite seconds, or None."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        parsed = float(value)
+        return parsed if math.isfinite(parsed) and parsed > 0.0 else None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = float(value.strip())
+    except ValueError:
+        return None
+    return parsed if math.isfinite(parsed) and parsed > 0.0 else None
+
+
+def _has_models_telemetry_table(raw_toml: str) -> bool:
+    try:
+        parsed = tomllib.loads(raw_toml)
+    except tomllib.TOMLDecodeError:
+        return False
+    models = parsed.get("models")
+    if not isinstance(models, dict):
+        return False
+    telemetry = models.get("telemetry")
+    if not isinstance(telemetry, dict):
+        return False
+    backend = telemetry.get("backend")
+    endpoint = telemetry.get("endpoint")
+    return (isinstance(backend, str) and bool(backend.strip())) or (
+        isinstance(endpoint, str) and bool(endpoint.strip())
+    )
+
+
+def connect_genai_and_telemetry_problems(
+    written: str,
+    written_telemetry: str,
+    connect_tel_code: int,
+    validate_tel_code: int,
+    validate_tel_out: str,
+) -> list[str]:
+    """Why `aiplex connect local --client branchyard --write` (and `--with-telemetry aiplex`) cannot be called
+    complete: it must write `genai` alongside `anthropic` and `openai`, and `--with-telemetry aiplex` must write
+    `[models.telemetry]` accepted by `by config validate`."""
+    problems = []
+    if 'api = "genai"' not in written or f'model = "{MODEL_GEMINI}"' not in written:
+        problems.append("the written configuration lacks the `genai` backend or `mock-gemini` route")
+    if connect_tel_code != 0:
+        problems.append(f"`aiplex connect ... --with-telemetry aiplex` exited {connect_tel_code}")
+    if not _has_models_telemetry_table(written_telemetry):
+        problems.append("`--with-telemetry aiplex` wrote no `[models.telemetry]` configuration into branchyard.toml")
+    if not validate_ok(validate_tel_code, validate_tel_out):
+        problems.append("`by config validate` did not accept the `--with-telemetry aiplex` configuration")
+    return problems
+
+
+def genai_gateway_problems(
+    calls: Sequence[Mapping[str, Any]],
+    events: Sequence[Mapping[str, Any]],
+    relay_requests: Sequence[Mapping[str, Any]],
+    records: Sequence[Mapping[str, Any]],
+    expected: Mapping[str, str],
+) -> list[str]:
+    """Why the `genai` calls through Branchyard's TurnGateway cannot pass: `x-goog-api-key` accepted locally and
+    stripped upstream, `usageMetadata` metered on both non-streamed and SSE calls, and `X-Aiplex-Request-Id`
+    reconciled in AIPlex's ledger."""
+    problems = []
+    if len(calls) != len(GENAI_CALLS) or len(events) != len(GENAI_CALLS):
+        return [f"{len(calls)} genai answers and {len(events)} events for {len(GENAI_CALLS)} calls"]
+    if len(relay_requests) != len(GENAI_CALLS):
+        problems.append(f"the upstream relay observed {len(relay_requests)} requests, expected {len(GENAI_CALLS)}")
+    for req in relay_requests:
+        headers = req.get("header_names") or []
+        if "x-goog-api-key" in headers or "x-api-key" in headers:
+            problems.append(f"TurnGateway did not strip key headers upstream: {headers}")
+        if "authorization" not in headers:
+            problems.append("TurnGateway did not attach Authorization upstream on genai")
+    if len(records) != len(GENAI_CALLS):
+        problems.append(f"reconciled {len(records)} AIPlex records, expected {len(GENAI_CALLS)}")
+    for (label, _api, model, flags, _kind), call, event in zip(GENAI_CALLS, calls, events, strict=True):
+        sent = call.get("sent_headers") or {}
+        if sent.get("x-goog-api-key") != "<omitted>" or "authorization" in sent:
+            problems.append(f"{label}: harness did not authenticate locally with x-goog-api-key alone")
+        if call.get("status") != 200:
+            problems.append(f"{label}: harness got status {call.get('status')}, not 200")
+        if "stream" in flags and not call.get("stream_complete"):
+            problems.append(f"{label}: streamed genai answer did not complete")
+        tokens = event.get("tokens") or {}
+        if int(tokens.get("input") or 0) <= 0 or int(tokens.get("output") or 0) <= 0:
+            problems.append(f"{label}: usageMetadata tokens were not recorded on the event ({tokens})")
+        problems += compare_event(label, event, {**call, "model": model, "api": "genai"}, "allowed")
+    if len(records) == len(GENAI_CALLS):
+        for (label, _api, model, _flags, _kind), call, event, record in zip(
+            GENAI_CALLS, calls, events, records, strict=True
+        ):
+            problems += compare_record(label, record, event, {**call, "model": model, "api": "genai"}, "allowed")
+            if tags_of(record) != expected:
+                problems.append(f"{label}: record tags {tags_of(record)} != {dict(expected)}")
+    return problems
+
+
+def token_proxy_problems(
+    proxy_url: str | None,
+    by_env: Mapping[str, str],
+    harness_env: Mapping[str, Any],
+    calls: Sequence[Mapping[str, Any]],
+    events: Sequence[Mapping[str, Any]],
+    records: Sequence[Mapping[str, Any]],
+    managed_validate_ok: bool,
+) -> list[str]:
+    """Why `auth = "token-proxy"` cannot pass: `by` and the child harness hold zero static `AIPLEX_TOKEN`, the
+    harness sees neither AIPlex nor the token-proxy port, and `anthropic` + `genai` calls reconcile."""
+    problems = []
+    if not proxy_url or not proxy_url.startswith("http://127.0.0.1:"):
+        problems.append(f"token-proxy did not report a loopback URL ({proxy_url!r})")
+    if "AIPLEX_TOKEN" in by_env:
+        problems.append("AIPLEX_TOKEN was present in `by`'s environment during token-proxy qualification")
+    if not managed_validate_ok:
+        problems.append("`by config validate` rejected managed `token_proxy = { access_point = ... }`")
+    problems += harness_token_problems(harness_env)
+    if not (harness_env.get("helpers_received") or {}).get("aiplex_port"):
+        problems.append("the harness received no AIPlex port, so it could not look for AIPlex's address")
+    if harness_env.get("variables_naming_aiplex"):
+        problems.append(f"{', '.join(harness_env['variables_naming_aiplex'])} names AIPlex")
+    for key in ("anthropic_base_url", "google_gemini_base_url"):
+        if not str(harness_env.get(key)).startswith("http://127.0.0.1:"):
+            problems.append(f"{key} is not a loopback gateway URL")
+    if harness_env.get("variables_naming_token_proxy"):
+        problems.append(f"{', '.join(harness_env['variables_naming_token_proxy'])} names the token-proxy port")
+    if len(calls) != len(TOKEN_PROXY_CALLS) or len(events) != len(TOKEN_PROXY_CALLS):
+        problems.append(f"{len(calls)} answers and {len(events)} events for {len(TOKEN_PROXY_CALLS)} token-proxy calls")
+        return problems
+    for (label, api, model, _flags, _kind), call, event in zip(TOKEN_PROXY_CALLS, calls, events, strict=True):
+        if call.get("status") != 200:
+            problems.append(f"{label}: status {call.get('status')}, not 200")
+        problems += compare_event(label, event, {**call, "model": model, "api": api}, "allowed")
+    if len(records) != len(TOKEN_PROXY_CALLS):
+        problems.append(f"reconciled {len(records)} AIPlex records for {len(TOKEN_PROXY_CALLS)} token-proxy calls")
+    else:
+        for (label, api, model, _flags, _kind), call, event, record in zip(
+            TOKEN_PROXY_CALLS, calls, events, records, strict=True
+        ):
+            problems += compare_record(label, record, event, {**call, "model": model, "api": api}, "allowed")
+    return problems
+
+
+def quotaplex_refusal_problems(
+    calls: Sequence[Mapping[str, Any]],
+    events: Sequence[Mapping[str, Any]],
+    records_for_refused_call: Sequence[Mapping[str, Any]],
+    stand_before: int,
+    stand_after: int,
+) -> list[str]:
+    """Why QuotaPlex's 429 refusal cannot be called authoritative: the first call spends the budget (200), the
+    second is refused 429 with `QUOTA_BUDGET_EXHAUSTED` and a positive `Retry-After`, no second AIPlex backend or
+    plain stand-in is tried, and both `error_code` and `retry_after` are recorded."""
+    problems = []
+    if len(calls) != 2 or len(events) != 2:
+        return [f"{len(calls)} answers and {len(events)} events for 2 QuotaPlex calls"]
+    first_call, refused_call = calls[0], calls[1]
+    first_event, refused_event = events[0], events[1]
+    if first_call.get("status") != 200 or first_event.get("decision") != "allowed":
+        problems.append(f"q1 did not succeed before exhaustion (status {first_call.get('status')})")
+    if refused_call.get("status") != 429 or refused_event.get("status") != 429:
+        problems.append(
+            f"q2 status was {refused_call.get('status')} (event {refused_event.get('status')}), expected 429"
+        )
+    if refused_call.get("aiplex_error_code") is not None:
+        problems.append("X-Aiplex-Error-Code leaked to the child harness instead of being stripped")
+    relayed_retry = positive_seconds(refused_call.get("retry_after"))
+    if relayed_retry is None:
+        problems.append(f"harness did not receive a positive Retry-After header ({refused_call.get('retry_after')!r})")
+    plane = refused_event.get("control_plane") or {}
+    code = plane.get("error_code") or refused_event.get("aiplex_error_code")
+    if refused_event.get("decision") != "refused" or code != "QUOTA_BUDGET_EXHAUSTED":
+        problems.append(f"q2 event is {refused_event.get('decision')!r} with code {code!r}, not QUOTA_BUDGET_EXHAUSTED")
+    event_retry = positive_seconds(
+        refused_event.get("retry_after") or refused_event.get("retry_after_seconds") or plane.get("retry_after")
+    )
+    if event_retry is None:
+        problems.append("q2 event did not record a positive retry_after")
+    if refused_event.get("failed_over"):
+        problems.append(f"TurnGateway retried after QuotaPlex 429: {refused_event.get('failed_over')}")
+    if refused_event.get("backend") not in QUOTA_BACKENDS:
+        problems.append(f"q2 refusal names unexpected backend {refused_event.get('backend')!r}")
+    if len(records_for_refused_call) > 1:
+        problems.append(f"AIPlex holds {len(records_for_refused_call)} records for q2's call id (retried)")
+    if stand_after != stand_before:
+        problems.append(f"the plain stand-in received {stand_after - stand_before} request(s) on QuotaPlex 429")
     return problems
 
 
@@ -1323,6 +1568,96 @@ class StandIn:
         self.thread.join(5)
 
 
+class UpstreamRelay:
+    """A loopback relay in front of `aiplex dev` for `genai` qualification: records only request header names
+    (never values) so we can verify `x-goog-api-key` was stripped upstream while `Authorization` was attached."""
+
+    _HOP_HEADERS = frozenset(
+        {"host", "connection", "transfer-encoding", "content-length", "keep-alive", "date", "server"}
+    )
+
+    def __init__(self, target_port: int) -> None:
+        self.requests: list[dict[str, Any]] = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if length > 0 else b""
+                outer.requests.append(
+                    {
+                        "path": self.path,
+                        "header_names": sorted({k.lower() for k in self.headers}),
+                    }
+                )
+                fwd_headers = {k: v for k, v in self.headers.items() if k.lower() not in UpstreamRelay._HOP_HEADERS}
+                fwd_headers["Content-Length"] = str(len(body))
+                conn = http.client.HTTPConnection("127.0.0.1", target_port, timeout=30)
+                try:
+                    conn.request("POST", self.path, body=body, headers=fwd_headers)
+                    resp = conn.getresponse()
+                    answer = resp.read()
+                    resp_headers = [(k, v) for k, v in resp.getheaders() if k.lower() not in UpstreamRelay._HOP_HEADERS]
+                    status = resp.status
+                finally:
+                    conn.close()
+                self.send_response(status)
+                for k, v in resp_headers:
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = int(self.server.server_address[1])
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        """Stop serving."""
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(5)
+
+
+def _read_first_line(process: subprocess.Popen[bytes], timeout: float) -> str:
+    """Read the first stdout line of a background process within `timeout` seconds."""
+    stdout = process.stdout
+    if stdout is None:
+        return ""
+    deadline = time.monotonic() + timeout
+    buf = bytearray()
+    while b"\n" not in buf:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        ready, _, _ = select.select([stdout], [], [], min(remaining, 0.25))
+        if not ready:
+            if process.poll() is not None:
+                break
+            continue
+        chunk = os.read(stdout.fileno(), 4096)
+        if not chunk:
+            break
+        buf += chunk
+    return buf.split(b"\n", 1)[0].decode("utf-8", "replace")
+
+
+def _drain_stream(stream: Any) -> None:
+    if stream is None:
+        return
+
+    def _consume() -> None:
+        with contextlib.suppress(OSError, ValueError):
+            while stream.read(4096):
+                pass
+
+    threading.Thread(target=_consume, daemon=True).start()
+
+
 @dataclass
 class Result:
     """A finished command, its output already scrubbed."""
@@ -1363,6 +1698,8 @@ class Run:
         self.stop_exits: list[int] = []
         self.groups: set[int] = set()
         self.stand_in: StandIn | None = None
+        self.relay: UpstreamRelay | None = None
+        self.token_proxy: subprocess.Popen[bytes] | None = None
         self.url = ""
         self.port = 0
         self.server: subprocess.Popen[bytes] | None = None
@@ -1436,10 +1773,11 @@ class Run:
     def start_aiplex(self) -> None:
         """Start `aiplex dev` detached; on a taken port retry on another unless one was asked for."""
         attempts = 1 if self.args.port else 4
+        extra = () if self.args.federated else ("--quota-tariff",)
         for _attempt in range(attempts):
             port = self.args.port or free_port()
             self.dev_started = True
-            started = self.aiplex("dev", "--detach", "--no-console", "--port", str(port), timeout=90)
+            started = self.aiplex("dev", "--detach", "--no-console", *extra, "--port", str(port), timeout=90)
             if started.code == 0:
                 self.port = port
                 self.url = f"http://127.0.0.1:{port}"
@@ -1485,21 +1823,41 @@ class Run:
         (self.scratch / "harness.py").write_text(HARNESS)
 
     def add_routes(self, text: str) -> str:
-        """The file `aiplex connect` wrote, plus what this run adds by hand: a second AIPlex backend in the route of
-        the model AIPlex refuses (so that a retry would be visible) and a plain stand-in backend with its own route."""
-        if self.stand_in is None:
-            raise StepError("the stand-in provider is not running")
+        """The file `aiplex connect` wrote, plus what this run adds by hand: second AIPlex backends on `mock-absent`
+        and `mock-gpt` (so that a retry on 404 or QuotaPlex 429 would be visible), a loopback header relay for
+        `mock-gemini` (to verify `x-goog-api-key` is stripped upstream), and a plain stand-in backend."""
+        if self.stand_in is None or self.relay is None:
+            raise StepError("the stand-in provider or upstream relay is not running")
         marker = 'aiplex = "AIPLEX_TOKEN"\n'
         if marker not in text:
             raise StepError(
                 'the written configuration has no `aiplex = "AIPLEX_TOKEN"` secret to put a second one beside'
             )
         text = text.replace(marker, marker + 'direct = "QUALIFY_DIRECT_KEY"\n', 1)
+        text = text.replace(
+            f'model = "mock-gpt"\nbackends = ["{BACKEND_OPENAI}"]\n',
+            f'model = "mock-gpt"\nbackends = ["{BACKEND_OPENAI}", "{BACKEND_OPENAI_SECOND}"]\n',
+            1,
+        )
+        had_gemini_route = f'model = "{MODEL_GEMINI}"' in text
+        if had_gemini_route:
+            text = text.replace(f'backends = ["{BACKEND_GENAI}"]', f'backends = ["{BACKEND_GENAI_RELAY}"]')
         url = f"{self.url}/ap/local"
+        relay_url = f"http://127.0.0.1:{self.relay.port}/ap/local"
+        extra_gemini_route = (
+            ""
+            if had_gemini_route
+            else f'\n[[models.routes]]\nmodel = "{MODEL_GEMINI}"\nbackends = ["{BACKEND_GENAI_RELAY}"]\n'
+        )
         return (
             text
             + f'\n[models.backends.{BACKEND_SECOND}]\napi = "anthropic"\nurl = "{url}"\nkey = "aiplex"\n'
             + 'control_plane = "aiplex"\n'
+            + f'\n[models.backends.{BACKEND_OPENAI_SECOND}]\napi = "openai"\nurl = "{url}"\nkey = "aiplex"\n'
+            + 'control_plane = "aiplex"\n'
+            + f'\n[models.backends.{BACKEND_GENAI_RELAY}]\napi = "genai"\nurl = "{relay_url}"\nkey = "aiplex"\n'
+            + 'control_plane = "aiplex"\n'
+            + extra_gemini_route
             + f'\n[[models.routes]]\nmodel = "{MODEL_ABSENT}"\nbackends = ["{BACKEND_ANTHROPIC}", "{BACKEND_SECOND}"]\n'
             + f'\n[models.backends.{BACKEND_DIRECT}]\napi = "anthropic"\nurl = "http://127.0.0.1:{self.stand_in.port}"\n'
             + 'key = "direct"\n'
@@ -1507,13 +1865,46 @@ class Run:
         )
 
     def connect_and_validate(self) -> bool:
-        """`aiplex connect` writes the configuration; the real Branchyard parser reads it, written and extended."""
+        """`aiplex connect` writes the configuration (plain and `--with-telemetry aiplex`);
+        `by config validate` reads each."""
         config = self.repo / "branchyard.toml"
+        initial = config.read_text()
         connect = self.aiplex("connect", "local", "--client", "branchyard", "--write", "--yes", "--file", str(config))
         written = config.read_text()
         self.observations["connect_output"] = connect.out.strip().splitlines()[-6:]
         self.observations["configuration_written"] = written.splitlines()
         first = self.by("config", "validate")
+
+        tel_dir = self.scratch / "repo-telemetry"
+        tel_dir.mkdir(parents=True, exist_ok=True)
+        for argv in (
+            ["git", "init", "-q", "-b", "main"],
+            ["git", "config", "user.name", "Test"],
+            ["git", "config", "user.email", "test@localhost"],
+        ):
+            self.exec(argv, cwd=tel_dir)
+        tel_config = tel_dir / "branchyard.toml"
+        tel_config.write_text(initial)
+        connect_tel = self.aiplex(
+            "connect", "local", "--client", "branchyard", "--write", "--with-telemetry", "aiplex",
+            "--yes", "--file", str(tel_config),
+        )  # fmt: skip
+        written_tel = tel_config.read_text() if tel_config.exists() else ""
+        val_tel = self.exec([self.args.by, "config", "validate"], cwd=tel_dir, env=self.by_env or self.env)
+        tel_problems = connect_genai_and_telemetry_problems(
+            written, written_tel, connect_tel.code, val_tel.code, val_tel.out
+        )
+        self.check(
+            "connect-genai-and-telemetry",
+            "`aiplex connect local --client branchyard --write` writes the `genai` wire backend and `mock-gemini` "
+            "route alongside `anthropic` and `openai`, and `--with-telemetry aiplex` writes `[models.telemetry]` "
+            "accepted by `by config validate`",
+            not tel_problems,
+            problems=tel_problems,
+            connect_telemetry_exit=connect_tel.code,
+            validate_telemetry=[val_tel.code, val_tel.out.strip()[-120:], val_tel.err.strip()[-200:]],
+        )
+
         config.write_text(self.add_routes(written))
         second = self.by("config", "validate")
         self.observations["validate_output"] = [first.out.strip(), second.out.strip()]
@@ -1555,12 +1946,16 @@ class Run:
 
     def probe_command(self, results: Path, probe_id: str) -> str:
         """The `SH` prompt line that makes the fake agent run the harness for one probe."""
-        return f"SH python3 {self.scratch / 'harness.py'} {results} probe:{probe_id}"
+        harness_py = shlex.quote(str(self.scratch / "harness.py"))
+        return f"SH python3 {harness_py} {shlex.quote(str(results))} {shlex.quote(f'probe:{probe_id}')}"
 
     def harness_command(self, results: Path, calls: Iterable[tuple[str, str, str, tuple[str, ...], str]]) -> str:
         """The `SH` prompt line that makes the fake agent run the harness."""
-        specs = " ".join(f"{label}:{','.join((api, model, *flags))}" for label, api, model, flags, _kind in calls)
-        return f"SH python3 {self.scratch / 'harness.py'} {results} {specs}"
+        harness_py = shlex.quote(str(self.scratch / "harness.py"))
+        specs = " ".join(
+            shlex.quote(f"{label}:{','.join((api, model, *flags))}") for label, api, model, flags, _kind in calls
+        )
+        return f"SH python3 {harness_py} {shlex.quote(str(results))} {specs}"
 
     def read_results(self, results: Path) -> dict[str, Any]:
         """What the harness wrote."""
@@ -1904,6 +2299,210 @@ class Run:
             ],
         )
 
+    def check_genai_gateway(self) -> None:
+        """`genai` / Gemini calls through Branchyard's TurnGateway: `x-goog-api-key` accepted locally, stripped
+        upstream, `usageMetadata` recorded, and `X-Aiplex-Request-Id` reconciled in `aiplex usage records`."""
+        if self.relay is None:
+            raise StepError("the upstream relay is not running")
+        relay_before = len(self.relay.requests)
+        events_before = len(call_events(parse_events(self.by("log", BRANCH, "--json").out)))
+        results = self.scratch / "results-genai.json"
+        send = self.by("send", BRANCH, "--yes", "--", self.harness_command(results, GENAI_CALLS), timeout=TURN_TIMEOUT)
+        if send.code != 0:
+            raise StepError(f"`by send` for genai exited {send.code}: {(send.err or send.out)[-300:]}")
+        calls = self.read_results(results)["calls"]
+        events = call_events(parse_events(self.by("log", BRANCH, "--json").out))[events_before:]
+        show: dict[str, Any] = json.loads(self.by("show", BRANCH, "--json").out)
+        expected = expected_tags(show)
+        relay_seen = self.relay.requests[relay_before:]
+        records: list[dict[str, Any]] = []
+        for event in events:
+            plane = event.get("control_plane") or {}
+            req_id = str(plane.get("request_id") or "")
+            call_id = str(plane.get("call_id") or "")
+            if req_id and call_id:
+                by_req = wait_until(partial(self.find, "--request-id", req_id), RECORD_WAIT)
+                by_cli = self.find("--client-request-id", call_id)
+                if by_req and by_cli and by_req[0].get("id") == by_cli[0].get("id"):
+                    records.append(by_req[0])
+        problems = genai_gateway_problems(calls, events, relay_seen, records, expected)
+        self.check(
+            "genai-gateway",
+            "`genai` calls (`generateContent` and SSE `streamGenerateContent`) authenticate locally with "
+            "`x-goog-api-key` on TurnGateway, have `x-goog-api-key` stripped upstream while `Authorization: Bearer` "
+            "is attached, record `usageMetadata` token counts, and reconcile `X-Aiplex-Request-Id` and "
+            "`X-Client-Request-Id` in `aiplex usage records`",
+            not problems,
+            problems=problems,
+            statuses=[c.get("status") for c in calls],
+            upstream_headers=[r.get("header_names") for r in relay_seen],
+            tokens=[e.get("tokens") for e in events],
+            reconciled_records=len(records),
+        )
+
+    def stop_token_proxy(self) -> None:
+        """Stop a running `aiplex auth token-proxy` child process cleanly."""
+        proc = self.token_proxy
+        if proc is None:
+            return
+        if proc.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+        self.token_proxy = None
+
+    def check_token_proxy(self) -> None:
+        """`auth = "token-proxy"`: `aiplex auth token-proxy local --listen 127.0.0.1:0` and Branchyard's managed
+        `token_proxy = { access_point = "local" }`, with zero static `AIPLEX_TOKEN` in `by` or the child harness."""
+        tp_repo = self.scratch / "repo-token-proxy"
+        tp_repo.mkdir(parents=True, exist_ok=True)
+        for argv in (
+            ["git", "init", "-q", "-b", "main"],
+            ["git", "config", "user.name", "Test"],
+            ["git", "config", "user.email", "test@localhost"],
+        ):
+            self.exec(argv, cwd=tp_repo)
+        (tp_repo / "a.txt").write_text("one\n")
+
+        token = self.secrets[0].reveal()
+        tp_by_env = {
+            **self.env,
+            "QUALIFY_TOKEN_DIGESTS": token_digests(token),
+            "QUALIFY_AIPLEX_PORT": str(self.port),
+        }
+
+        aiplex_bin = json.dumps(str(self.args.aiplex))
+        managed_toml = (
+            'version = 1\n\n[models]\nallow = ["*"]\n\n'
+            f'[models.backends.aiplex-managed-tp]\napi = "genai"\nurl = "{self.url}/ap/local"\n'
+            'control_plane = "aiplex"\nauth = "token-proxy"\n'
+            f'token_proxy = {{ access_point = "local", context = "local", binary = {aiplex_bin} }}\n\n'
+            f'[[models.routes]]\nmodel = "{MODEL_GEMINI}"\nbackends = ["aiplex-managed-tp"]\n'
+        )
+        (tp_repo / "branchyard.toml").write_text(managed_toml)
+        managed_val = self.exec([self.args.by, "config", "validate"], cwd=tp_repo, env=tp_by_env)
+        managed_ok = validate_ok(managed_val.code, managed_val.out)
+
+        proc = subprocess.Popen(
+            [self.args.aiplex, "auth", "token-proxy", "local", "--listen", "127.0.0.1:0"],
+            cwd=self.scratch,
+            env=dict(self.env),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=False,
+            start_new_session=True,
+        )
+        self.groups.add(proc.pid)
+        self.token_proxy = proc
+        try:
+            first_line = _read_first_line(proc, 15.0)
+            _drain_stream(proc.stdout)
+            _drain_stream(proc.stderr)
+            proxy_url = parse_token_proxy_url(first_line)
+            if not proxy_url:
+                raise StepError(f"`aiplex auth token-proxy` printed no loopback URL: {first_line!r}")
+            proxy_port = proxy_url.split(":")[2].split("/", 1)[0]
+            tp_by_env["QUALIFY_PROXY_PORT"] = proxy_port
+            loopback_toml = (
+                'version = 1\n\n[models]\nallow = ["*"]\n\n'
+                f'[models.backends.{BACKEND_TOKEN_PROXY_ANTHROPIC}]\napi = "anthropic"\nurl = "{proxy_url}"\n'
+                'control_plane = "aiplex"\nauth = "token-proxy"\n\n'
+                f'[models.backends.{BACKEND_TOKEN_PROXY_GENAI}]\napi = "genai"\nurl = "{proxy_url}"\n'
+                'control_plane = "aiplex"\nauth = "token-proxy"\n\n'
+                f'[[models.routes]]\nmodel = "mock-claude"\nbackends = ["{BACKEND_TOKEN_PROXY_ANTHROPIC}"]\n\n'
+                f'[[models.routes]]\nmodel = "{MODEL_GEMINI}"\nbackends = ["{BACKEND_TOKEN_PROXY_GENAI}"]\n'
+            )
+            (tp_repo / "branchyard.toml").write_text(loopback_toml)
+            self.exec(["git", "add", "."], cwd=tp_repo)
+            self.exec(["git", "commit", "-q", "-m", "initial"], cwd=tp_repo)
+            results = self.scratch / "results-token-proxy.json"
+            run_tp = self.exec(
+                [
+                    self.args.by, "run", "--name", TOKEN_PROXY_BRANCH, "--harness", HARNESS_ID,
+                    "--command", self.args.fake_agent, "--yes", "--",
+                    self.harness_command(results, TOKEN_PROXY_CALLS),
+                ],
+                timeout=TURN_TIMEOUT,
+                cwd=tp_repo,
+                env=tp_by_env,
+            )  # fmt: skip
+            if run_tp.code != 0:
+                raise StepError(f"`by run` with token-proxy exited {run_tp.code}: {(run_tp.err or run_tp.out)[-300:]}")
+            harness = self.read_results(results)
+            log_tp = self.exec([self.args.by, "log", TOKEN_PROXY_BRANCH, "--json"], cwd=tp_repo, env=tp_by_env)
+            events = call_events(parse_events(log_tp.out))
+            records: list[dict[str, Any]] = []
+            for event in events:
+                plane = event.get("control_plane") or {}
+                req_id = str(plane.get("request_id") or "")
+                call_id = str(plane.get("call_id") or "")
+                if req_id and call_id:
+                    by_req = wait_until(partial(self.find, "--request-id", req_id), RECORD_WAIT)
+                    by_cli = self.find("--client-request-id", call_id)
+                    if by_req and by_cli and by_req[0].get("id") == by_cli[0].get("id"):
+                        records.append(by_req[0])
+            problems = token_proxy_problems(
+                proxy_url, tp_by_env, harness["env"], harness["calls"], events, records, managed_ok
+            )
+            self.check(
+                "token-proxy-zero-static-secret",
+                '`auth = "token-proxy"` (both `aiplex auth token-proxy local --listen 127.0.0.1:0` and managed '
+                '`token_proxy = { access_point = "local" }` validation) runs with zero static `AIPLEX_TOKEN` in '
+                "`by` or the child harness, hides both AIPlex's and the proxy's loopback ports from the child "
+                "harness, and reconciles `anthropic` and `genai` calls in `aiplex usage records`",
+                not problems,
+                problems=problems,
+                managed_validate_ok=managed_ok,
+                statuses=[c.get("status") for c in harness["calls"]],
+                reconciled_records=len(records),
+            )
+        finally:
+            self.stop_token_proxy()
+
+    def check_quotaplex_refusal(self) -> None:
+        """QuotaPlex `429` (`X-Aiplex-Error-Code: QUOTA_BUDGET_EXHAUSTED` + `Retry-After`): authoritative refusal
+        with no fallback to a second AIPlex backend or plain stand-in, recording `error_code` and `retry_after`."""
+        if self.stand_in is None:
+            raise StepError("the stand-in provider is not running")
+        budget = self.aiplex(
+            "budgets", "create", QUOTA_BUDGET_ID, "--unit", "cost", "--currency", "USD",
+            "--amount", "0.001", "--window", "day", "--access-point", "local", "--update",
+        )  # fmt: skip
+        if budget.code != 0:
+            raise StepError(f"`aiplex budgets create` exited {budget.code}: {(budget.err or budget.out)[-300:]}")
+        stand_before = len(self.stand_in.requests)
+        events_before = len(call_events(parse_events(self.by("log", BRANCH, "--json").out)))
+        results = self.scratch / "results-quotaplex.json"
+        send = self.by("send", BRANCH, "--yes", "--", self.harness_command(results, QUOTA_CALLS), timeout=TURN_TIMEOUT)
+        if send.code != 0:
+            raise StepError(f"`by send` for QuotaPlex exited {send.code}: {(send.err or send.out)[-300:]}")
+        calls = self.read_results(results)["calls"]
+        events = call_events(parse_events(self.by("log", BRANCH, "--json").out))[events_before:]
+        refused_event = events[1] if len(events) >= 2 else {}
+        call_id = str((refused_event.get("control_plane") or {}).get("call_id") or "")
+        records = wait_until(partial(self.find, "--client-request-id", call_id), 5.0) if call_id else []
+        problems = quotaplex_refusal_problems(calls, events, records, stand_before, len(self.stand_in.requests))
+        self.check(
+            "quotaplex-429-authoritative",
+            "QuotaPlex `429` (`X-Aiplex-Error-Code: QUOTA_BUDGET_EXHAUSTED` + `Retry-After`) is authoritative: "
+            "after one `0.001` USD call spends the budget, the next call is refused `429` with `Retry-After` "
+            "relayed to the harness, `QUOTA_BUDGET_EXHAUSTED` recorded on the event, and neither the route's "
+            "second AIPlex backend nor the plain stand-in is tried",
+            not problems,
+            problems=problems,
+            statuses=[c.get("status") for c in calls],
+            relayed_retry_after=calls[1].get("retry_after") if len(calls) >= 2 else None,
+            event_control_plane=refused_event.get("control_plane"),
+            event_retry_after=refused_event.get("retry_after"),
+            records_for_refused_call=len(records),
+        )
+
     def check_outage(self) -> None:
         """With AIPlex stopped, a call fails with Branchyard's own error, no other backend is tried, and no
         request reaches the direct provider."""
@@ -2245,6 +2844,7 @@ class Run:
         tags = {
             "by_branch": f"{REPO}/{show.get('name')}",
             "by_harness": str(show.get("harness")),
+            "by_tenant": TENANT,
             "by_turn": str(show.get("turns")),
         }
         callers = set()
@@ -2275,8 +2875,9 @@ class Run:
             )
             self.check(
                 f"record-tags-{label}",
-                f"call {label}: the record's tags are by_branch (`{REPO}/<branch>`, as a server names it), by_turn "
-                "and by_harness with the values Branchyard's own records give",
+                f"call {label}: the record's tags are by_branch (`{REPO}/<branch>`, as a server names it), by_tenant "
+                f"(`{TENANT}`, pinned from the verified JWT), by_turn and by_harness with the values Branchyard's own "
+                "records give",
                 tags_of(record) == tags,
                 expected=tags,
                 observed_tags=tags_of(record),
@@ -2338,6 +2939,7 @@ class Run:
     def cleanup(self) -> dict[str, Any]:
         """Stop `aiplex dev`, give what it started time to go, then stop and name what is left. Safe to call twice."""
         report: dict[str, Any] = {}
+        self.stop_token_proxy()
         self.stop_server()
         if self.dev_started:
             try:
@@ -2362,6 +2964,9 @@ class Run:
         if self.stand_in is not None:
             self.stand_in.close()
             self.stand_in = None
+        if self.relay is not None:
+            self.relay.close()
+            self.relay = None
         self.cleaned = True
         return report
 
@@ -2419,11 +3024,12 @@ def record_versions(run: Run) -> None:
 
 
 def scenario_one(run: Run) -> None:
-    """The stored-token scenario, step by step."""
+    """The stored-token, genai, token-proxy and QuotaPlex scenario, step by step."""
     record_versions(run)
     run.say(f"versions: {run.versions['by']}; {run.versions['aiplex']}")
     run.start_aiplex()
     run.stand_in = StandIn(run.secrets)
+    run.relay = UpstreamRelay(run.port)
     run.make_yard()
     run.turn_env()
     if not step(run, "connect", run.connect_and_validate):
@@ -2437,6 +3043,9 @@ def scenario_one(run: Run) -> None:
     step(run, "records", lambda: run.check_records(harness, events, show))
     step(run, "direct", lambda: run.check_direct(harness))
     step(run, "hidden-models", run.check_hidden_models)
+    step(run, "genai", run.check_genai_gateway)
+    step(run, "token-proxy", run.check_token_proxy)
+    step(run, "quotaplex", run.check_quotaplex_refusal)
     step(run, "outage", run.check_outage)
 
 
@@ -2506,15 +3115,17 @@ set up (a wrong path, a busy --port, an AIPlex build that is dirty or is not --a
 written); 130 interrupted. `aiplex dev stop` always runs.
 
 Covers (scenario 1, a stored token, contract sections 1 to 6 and 8): the configuration `aiplex connect` writes
-and the real `by` parser; both wires, streamed, refused, forged headers; Branchyard's events and AIPlex's records
-joined by id; the refusal's finality; a model no route names going to AIPlex and not to the plain backend;
-a plain backend beside the AIPlex ones; requests that hide their model (another spelling of a path, a path
-outside the list, the pass-through path, an unreadable body) refused by the gateway with nothing reaching the
-plain backend or AIPlex's ledger, and another letter case of an AIPlex-routed model going to AIPlex; an AIPlex
-outage; the token's whereabouts. With --federated, scenario 2 instead (contract section 7): a `by serve`
-server whose AIPlex backends are signed with the server's own token, an agent bound to it in AIPlex, a turn
-run on the server, the key set, and a wrong-audience negative control. Does not cover: a real model or coding agent;
-traceparent; a cloud AIPlex; a Branchyard worker, sandbox or TLS; other operating systems.
+(including `genai` wire routes and `--with-telemetry aiplex`) and the real `by` parser; Anthropic, OpenAI and
+Google GenAI (`genai`, `x-goog-api-key` stripped upstream, `usageMetadata` metered) wires, streamed, refused,
+forged headers; `auth = "token-proxy"` (`aiplex auth token-proxy local --listen 127.0.0.1:0` and managed
+`token_proxy`) with zero static `AIPLEX_TOKEN` in `by` or the child harness; QuotaPlex `429`
+(`QUOTA_BUDGET_EXHAUSTED` + `Retry-After`) authoritative refusal; Branchyard's events and AIPlex's records
+joined by id; a model no route names going to AIPlex and not to the plain backend; a plain backend beside the
+AIPlex ones; requests that hide their model refused by the gateway; an AIPlex outage; the token's whereabouts.
+With --federated, scenario 2 instead (contract section 7): a `by serve` server whose AIPlex backends are signed
+with the server's own token, an agent bound to it in AIPlex, a turn run on the server, the key set, and a
+wrong-audience negative control. Does not cover: a real model or coding agent; live `businessaicode.googleapis.com`;
+a cloud AIPlex; a Branchyard worker, sandbox or TLS; other operating systems.
 The Branchyard commit is recorded as stated, not verified (`by --version` prints none);
 the AIPlex commit is read from the binary and must match --aiplex-commit when that is given.
 """

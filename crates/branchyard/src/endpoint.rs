@@ -763,6 +763,9 @@ mod tests {
                 harnesses: Vec::new(),
             }),
             by_manifest: None,
+            by_dag: None,
+            by_actor: None,
+            act: None,
         }
     }
 

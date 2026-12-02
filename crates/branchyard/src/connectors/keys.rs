@@ -31,6 +31,14 @@ use crate::Error;
 /// (no `by_purpose`) is refused at.
 pub const CONNECT_PURPOSE: &str = "connect";
 
+/// RFC 8693 `act` claim identifying the human or service actor on whose
+/// behalf Branchyard is acting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActorClaim {
+    /// Verified actor subject identifier.
+    pub sub: String,
+}
+
 /// A token's claims, as `docs/connectors.md` lists them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claims {
@@ -64,6 +72,17 @@ pub struct Claims {
     /// not enforce it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_manifest: Option<String>,
+    /// Root branch of the delegation DAG when the turn belongs to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_dag: Option<String>,
+    /// Verified actor subject for `per_actor` quota partitions on federated
+    /// `turn-token` calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_actor: Option<String>,
+    /// RFC 8693 `act` claim (`{"sub": "<actor>"}`) for federated token
+    /// exchange and `per_actor` quota partitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act: Option<ActorClaim>,
 }
 
 /// One Ed25519 key: its id and 32-byte seed.
@@ -451,6 +470,9 @@ mod tests {
             by_network: None,
             by_delegation: None,
             by_manifest: None,
+            by_dag: None,
+            by_actor: None,
+            act: None,
         }
     }
 
