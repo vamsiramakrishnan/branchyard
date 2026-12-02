@@ -3197,14 +3197,12 @@ protocol = "grpc"
         }
     }))
     .unwrap();
-    assert!(
-        models::Gateway::new(
-            &bad_tel_cfg,
-            models::Signer::local(&f.yard).unwrap(),
-            |_| KeySource::Env("AIPLEX_TOKEN".into()),
-        )
-        .is_err()
-    );
+    assert!(models::Gateway::new(
+        &bad_tel_cfg,
+        models::Signer::local(&f.yard).unwrap(),
+        |_| KeySource::Env("AIPLEX_TOKEN".into()),
+    )
+    .is_err());
 
     // 2. Credential helper writing 256 KiB of diagnostic stderr before stdout never deadlocks,
     // and translated routes (`claude-*` -> `backend_model = "gpt-4o"`) count toward
@@ -3264,8 +3262,20 @@ protocol = "grpc"
     f.yard.use_models(gw);
 
     let plan = json!([
-        aiplex_kit::call("t1", "anthropic", "/v1/messages", "claude-sonnet-4-6", false),
-        aiplex_kit::call("t2", "anthropic", "/v1/messages", "claude-sonnet-4-6", false),
+        aiplex_kit::call(
+            "t1",
+            "anthropic",
+            "/v1/messages",
+            "claude-sonnet-4-6",
+            false
+        ),
+        aiplex_kit::call(
+            "t2",
+            "anthropic",
+            "/v1/messages",
+            "claude-sonnet-4-6",
+            false
+        ),
     ]);
     let (_, read) = aiplex_kit::run(&f, "translated-cap", None, &plan);
     let hits = openai_mock.requests().len();
@@ -3279,7 +3289,10 @@ protocol = "grpc"
     let rows = f.yard.model_usage(0).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].model, "gpt-4o");
-    assert_eq!(rows[0].requested_model.as_deref(), Some("claude-sonnet-4-6"));
+    assert_eq!(
+        rows[0].requested_model.as_deref(),
+        Some("claude-sonnet-4-6")
+    );
     let statuses = f.yard.models().unwrap().budget_window_statuses(&rows, now);
     assert!(statuses[0].limit_reached, "{statuses:?}");
 }

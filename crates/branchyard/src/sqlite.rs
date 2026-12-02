@@ -894,8 +894,11 @@ impl Sqlite {
                     .map_err(|e| db("schema", e))?;
             }
             if !usage_cols.iter().any(|name| name == "requested_model") {
-                tx.execute("ALTER TABLE model_usage ADD COLUMN requested_model TEXT", [])
-                    .map_err(|e| db("schema", e))?;
+                tx.execute(
+                    "ALTER TABLE model_usage ADD COLUMN requested_model TEXT",
+                    [],
+                )
+                .map_err(|e| db("schema", e))?;
             }
             upgrade_handoff_columns(tx)?;
             let version: Option<String> = tx

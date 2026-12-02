@@ -1947,7 +1947,10 @@ mod tests {
             .iter()
             .find(|s| s.id == "backend:plain-openai")
             .unwrap();
-        assert!(plain.keys.is_empty(), "expected plain key to be withheld: {plain:?}");
+        assert!(
+            plain.keys.is_empty(),
+            "expected plain key to be withheld: {plain:?}"
+        );
         assert!(
             plain.withheld.iter().any(|w| w.contains("corp-ap")),
             "expected withheld reason naming corp-ap: {:?}",

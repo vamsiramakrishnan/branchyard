@@ -3157,7 +3157,8 @@ fn handle(stream: TcpStream, state: &TurnState) {
         (false, false) => ("failed", reason),
     };
     let tokens = tokens.unwrap_or_default();
-    let requested_model = (!call.model.is_empty() && call.model != priced).then(|| call.model.clone());
+    let requested_model =
+        (!call.model.is_empty() && call.model != priced).then(|| call.model.clone());
     let row = UsageRecord {
         id: attribution.client_request_id.clone(),
         at_ms: now_ms(),
