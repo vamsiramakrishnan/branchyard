@@ -364,6 +364,8 @@ pub(crate) struct Standing<'a> {
     /// The person's own skills, read this turn from the folder the branch
     /// was created with; `None` for a branch created without one.
     pub user_skills: Option<&'a crate::skills::UserSet>,
+    /// Verified shared AIPlex skills read from `.branchyard/aiplex-skills/`.
+    pub aiplex_skills: Option<&'a crate::skills::AiplexSet>,
     /// The digest of the turn manifest written into the home
     /// ([`crate::manifest`]); `None` for a branch without a private home.
     pub manifest: Option<&'a str>,
@@ -406,6 +408,7 @@ pub(crate) fn prepare(
         assignment,
         skills,
         user_skills,
+        aiplex_skills,
         manifest,
         manifest_written,
         allowed_skills,
@@ -467,10 +470,11 @@ pub(crate) fn prepare(
         crate::skills::ForTurn::Staged(set) => Some(set),
         crate::skills::ForTurn::Nothing | crate::skills::ForTurn::Withheld(_) => None,
     };
-    let capabilities = crate::capabilities::stage_from(
+    let capabilities = crate::capabilities::stage_from_with_aiplex(
         &capability_home,
         repository,
         user_skills,
+        aiplex_skills,
         crate::capabilities::Choice {
             chosen: spec.skills.as_deref(),
             allowed: spec.allowed_skills.as_deref(),
@@ -495,7 +499,12 @@ pub(crate) fn prepare(
         Some(home) => crate::tooltree::link_native(home, profile.harness, &capabilities.chosen)?,
         None => Vec::new(),
     };
-    let skill_set = crate::skills::skill_set(capabilities.built_in, skills, user_skills);
+    let skill_set = crate::skills::skill_set_with_aiplex(
+        capabilities.built_in,
+        skills,
+        user_skills,
+        aiplex_skills,
+    );
     // Branchyard's own server first, then the task's, with the variables
     // they take from secrets. A sandboxed harness gets Branchyard's over
     // HTTP, from the turn's endpoint on this host.

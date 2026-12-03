@@ -184,31 +184,52 @@ pub(crate) fn verify_custom(
     manifest: &TurnManifest,
     sources: crate::manifest::Sources<'_>,
 ) -> Result<(), Mismatch> {
-    let staged: HashMap<String, String> = sources
-        .entries()
-        .into_iter()
-        .map(|entry| (entry.id, entry.digest))
-        .collect();
+    let staged = sources.actual_digests();
     for skill in manifest
         .mounted
         .iter()
         .filter(|s| s.source != Source::BuiltIn)
     {
-        let found = staged.get(&skill.id);
-        if found != Some(&skill.digest) {
-            return Err(Mismatch {
-                kind: Kind::Skill,
-                id: skill.id.clone(),
-                expected: skill.digest.clone(),
-                found: found.cloned().unwrap_or_else(|| "none".to_owned()),
-                why: match skill.source {
-                    Source::Repository => {
-                        "the repository's skills at the branch's base commit are other files"
+        match staged.get(&skill.id) {
+            Some((found, None)) if found == &skill.digest => {}
+            Some((found, custom_reason)) => {
+                return Err(Mismatch {
+                    kind: Kind::Skill,
+                    id: skill.id.clone(),
+                    expected: skill.digest.clone(),
+                    found: found.clone(),
+                    why: custom_reason.clone().unwrap_or_else(|| {
+                        match skill.source {
+                            Source::Repository => {
+                                "the repository's skills at the branch's base commit are other files"
+                            }
+                            Source::Aiplex => {
+                                "the cached AIPlex skill under .branchyard/aiplex-skills/ holds other files"
+                            }
+                            _ => "the person's skills folder holds other files",
+                        }
+                        .to_owned()
+                    }),
+                });
+            }
+            None => {
+                return Err(Mismatch {
+                    kind: Kind::Skill,
+                    id: skill.id.clone(),
+                    expected: skill.digest.clone(),
+                    found: "none".to_owned(),
+                    why: match skill.source {
+                        Source::Repository => {
+                            "the repository's skills at the branch's base commit are other files"
+                        }
+                        Source::Aiplex => {
+                            "the cached AIPlex skill under .branchyard/aiplex-skills/ is missing or withheld"
+                        }
+                        _ => "the person's skills folder holds other files",
                     }
-                    _ => "the person's skills folder holds other files",
-                }
-                .to_owned(),
-            });
+                    .to_owned(),
+                });
+            }
         }
     }
     Ok(())
@@ -363,6 +384,7 @@ mod tests {
         let sources = crate::manifest::Sources {
             repository: &repository,
             user: Some(&user),
+            aiplex: None,
         };
         let mut m = manifest(&[]);
         m.mounted.extend(sources.entries());
@@ -379,6 +401,7 @@ mod tests {
             crate::manifest::Sources {
                 repository: &repository,
                 user: Some(&edited),
+                aiplex: None,
             },
         )
         .unwrap_err();
@@ -399,6 +422,7 @@ mod tests {
             crate::manifest::Sources {
                 repository: &withheld,
                 user: Some(&user),
+                aiplex: None,
             },
         )
         .unwrap_err();

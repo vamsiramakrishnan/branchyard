@@ -62,6 +62,10 @@ pub(crate) struct TurnState {
     /// Root branch of this delegation DAG/swarm when the branch belongs to a
     /// delegation tree (`by_dag` correlation tag on AIPlex).
     pub by_dag: Option<String>,
+    /// Short 12-hex digest of the turn's active skill set (`by_skill_set` tag).
+    pub by_skill_set: Option<String>,
+    /// Plus-delimited list of mounted `aiplex:<name>` skills (`by_skills` tag).
+    pub by_skills: Option<String>,
     pub turn: u32,
     pub subject: String,
     /// The harness's catalog id, as the branch records it: the
@@ -1445,25 +1449,41 @@ impl Attribution {
     }
 }
 
+/// Optional correlation tags attached to `X-AIPlex-Tags` beside `by_branch`,
+/// `by_turn`, and `by_harness`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SkillTags<'a> {
+    pub dag: Option<&'a str>,
+    pub skill_set: Option<&'a str>,
+    pub skills: Option<&'a str>,
+    pub sj_run: Option<&'a str>,
+}
+
 /// Build `X-AIPlex-Tags` for `state`, merging `by_branch`, `by_turn`,
-/// `by_harness`, optional `by_dag`, optional Straitjacket `sj_run`, and
-/// configured `[models] tags` (with built-in `by_*` and `sj_run` keys winning).
+/// `by_harness`, optional `by_dag`, optional `by_skill_set` / `by_skills`,
+/// optional Straitjacket `sj_run`, and configured `[models] tags` (with
+/// built-in `by_*` and `sj_run` keys winning).
 fn turn_tags(state: &TurnState) -> Option<String> {
     let sj_run = crate::context_sidecar::active_run_id();
-    tags_full(
+    tags_with_skills(
         &state.by_branch,
         state.turn,
         &state.harness,
-        state.by_dag.as_deref(),
-        sj_run.as_deref(),
+        SkillTags {
+            dag: state.by_dag.as_deref(),
+            skill_set: state.by_skill_set.as_deref(),
+            skills: state.by_skills.as_deref(),
+            sj_run: sj_run.as_deref(),
+        },
         &state.gateway.tags,
     )
 }
 
 /// Whether `id` is a request id both sides keep: 1 to 128 of
-/// `A-Z a-z 0-9 - _ . :`.
+/// `A-Z a-z 0-9 - _ . :`, excluding `.` and `..` dot-segments.
 pub(crate) fn request_id_ok(id: &str) -> bool {
     (1..=128).contains(&id.len())
+        && !matches!(id, "." | "..")
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
@@ -1511,8 +1531,37 @@ fn fit_tag_name(value: &str) -> String {
     format!("{prefix}-{suffix}")
 }
 
+/// Fit a `+`-delimited `by_skills` list (`aiplex:s00+aiplex:s01+...`) into
+/// [`MAX_TAG_VALUE`] (64) bytes cleanly on whole `+` skill boundaries so
+/// downstream ledger ingestion never sees half-sliced or `+-<hash>` skill IDs.
+fn fit_skills_tag(value: &str) -> String {
+    if value.len() <= MAX_TAG_VALUE || value.trim().is_empty() || !tag_chars_ok(value) {
+        return value.to_owned();
+    }
+    let mut out = String::new();
+    for item in value.split('+').filter(|s| !s.is_empty()) {
+        if item.len() > MAX_TAG_VALUE {
+            continue;
+        }
+        let next_len = if out.is_empty() {
+            item.len()
+        } else {
+            out.len() + 1 + item.len()
+        };
+        if next_len > MAX_TAG_VALUE {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('+');
+        }
+        out.push_str(item);
+    }
+    out
+}
+
 /// Full `X-AIPlex-Tags` formatter including `by_dag`, `sj_run`, and custom
 /// `[models] tags`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn tags_full(
     branch: &str,
     turn: u32,
@@ -1521,13 +1570,48 @@ pub(crate) fn tags_full(
     sj_run: Option<&str>,
     extra: &std::collections::BTreeMap<String, String>,
 ) -> Option<String> {
+    tags_with_skills(
+        branch,
+        turn,
+        harness,
+        SkillTags {
+            dag,
+            sj_run,
+            ..SkillTags::default()
+        },
+        extra,
+    )
+}
+
+/// Full `X-AIPlex-Tags` formatter including `by_dag`, `by_skill_set`,
+/// `by_skills`, `sj_run`, and custom `[models] tags`.
+pub(crate) fn tags_with_skills(
+    branch: &str,
+    turn: u32,
+    harness: &str,
+    optional: SkillTags<'_>,
+    extra: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
     let branch = fit_tag_name(branch);
     let turn = turn.to_string();
-    let dag = dag
+    let dag = optional
+        .dag
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(fit_tag_name);
-    let sj = sj_run
+    let skill_set = optional
+        .skill_set
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(fit_tag_name);
+    let skills = optional
+        .skills
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(fit_skills_tag)
+        .filter(|s| !s.is_empty());
+    let sj = optional
+        .sj_run
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(fit_tag_name);
@@ -1538,6 +1622,12 @@ pub(crate) fn tags_full(
     ];
     if let Some(dag) = dag.as_deref() {
         pairs.push(("by_dag", dag));
+    }
+    if let Some(skill_set) = skill_set.as_deref() {
+        pairs.push(("by_skill_set", skill_set));
+    }
+    if let Some(skills) = skills.as_deref() {
+        pairs.push(("by_skills", skills));
     }
     if let Some(sj) = sj.as_deref() {
         pairs.push(("sj_run", sj));
@@ -1554,7 +1644,7 @@ pub(crate) fn tags_full(
 /// `by_dag=<root>`): branch/dag names longer than 64 bytes are safely
 /// shortened with a deterministic hash suffix; invalid or whitespace-only
 /// values are omitted with their key, and keys are dropped from the end until
-/// the whole is at most 512 bytes. `None` when no tag is left.
+/// at most 8 pairs and at most 512 bytes remain. `None` when no tag is left.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn tags_with_dag(
     branch: &str,
@@ -1577,6 +1667,9 @@ pub(crate) fn tags(branch: &str, turn: u32, harness: &str) -> Option<String> {
     tags_with_dag(branch, turn, harness, None)
 }
 
+/// Maximum number of `key=value` pairs AIPlex's `usageledger.MaxTags` accepts.
+const MAX_TAG_PAIRS: usize = 8;
+
 /// `key=value` pairs joined by commas, under [`tags_with_dag`]'s rules.
 fn fit_tags(pairs: &[(&str, &str)]) -> Option<String> {
     let mut parts: Vec<String> = pairs
@@ -1584,7 +1677,7 @@ fn fit_tags(pairs: &[(&str, &str)]) -> Option<String> {
         .filter(|(_, value)| tag_value_ok(value))
         .map(|(key, value)| format!("{key}={value}"))
         .collect();
-    while parts.join(",").len() > MAX_TAGS {
+    while parts.len() > MAX_TAG_PAIRS || parts.join(",").len() > MAX_TAGS {
         parts.pop();
     }
     (!parts.is_empty()).then(|| parts.join(","))

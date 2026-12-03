@@ -386,7 +386,9 @@ pub fn invoked(target: &branchyard_harness::ToolTarget) -> Option<SkillActivity>
             return None;
         }
         let id = match skill.split_once('/') {
-            Some((source, name)) if source == "repository" || source == "user" => {
+            Some((source, name))
+                if source == "repository" || source == "user" || source == "aiplex" =>
+            {
                 format!("{source}:{name}")
             }
             Some(_) => return None,
@@ -434,6 +436,9 @@ mod tests {
                     id: "user:memory-parser".into(),
                     digest: "d-mine".into(),
                     source: Source::User,
+                    aiplex_request_id: None,
+                    aiplex_backend: None,
+                    aiplex_access_point_url: None,
                 },
             ],
             image: None,

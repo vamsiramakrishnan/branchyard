@@ -41,6 +41,11 @@ pub const REPOSITORY_ROOT: &str = "repository";
 /// root.
 pub const USER_ROOT: &str = "user";
 
+/// Where shared skills pulled from an AIPlex access point
+/// (`.branchyard/aiplex-skills/<name>/`) are staged, relative to the
+/// capability root.
+pub const AIPLEX_ROOT: &str = "aiplex";
+
 /// The generated topic that lists custom skills, relative to the
 /// capability root.
 pub const CUSTOM_TOPIC: &str = "topics/custom/INDEX.md";
@@ -53,7 +58,7 @@ const MAX_NAME: usize = 64;
 /// The declaration order is the order [`set_digest`] sorts entries in, so
 /// a new source goes after the ones that exist, or every recorded set
 /// digest changes. Precedence between sources when two name one skill is
-/// a different order: repository, then user, then built-in
+/// a different order: repository, then user, then aiplex, then built-in
 /// ([`Source::precedence`]).
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -67,6 +72,9 @@ pub enum Source {
     /// The person's own, from `~/.config/branchyard/skills/<name>/` on the
     /// machine the branch runs on; reaches only the sessions they start.
     User,
+    /// Pulled from an AIPlex access point into `.branchyard/aiplex-skills/<name>/`
+    /// and gated by `[skills]` trust policy.
+    Aiplex,
 }
 
 impl Default for Source {
@@ -78,7 +86,12 @@ impl Default for Source {
 
 impl Source {
     /// Every source, in precedence order: the one that wins a name first.
-    pub const ALL: [Source; 3] = [Source::Repository, Source::User, Source::BuiltIn];
+    pub const ALL: [Source; 4] = [
+        Source::Repository,
+        Source::User,
+        Source::Aiplex,
+        Source::BuiltIn,
+    ];
 
     /// Whether this is the built-in source, for a field written only for
     /// the rest.
@@ -86,19 +99,19 @@ impl Source {
         *self == Source::BuiltIn
     }
 
-    /// The source as serialized: `repository`, `built_in`, `user`.
+    /// The source as serialized: `repository`, `built_in`, `user`, `aiplex`.
     pub fn as_str(self) -> &'static str {
         match self {
             Source::Repository => "repository",
             Source::BuiltIn => "built_in",
             Source::User => "user",
+            Source::Aiplex => "aiplex",
         }
     }
 
     /// Where it wins a name: 0 first. A repository's skill shadows a
-    /// person's of the same name, and a person's would shadow a built-in's,
-    /// except that built-in names stay reserved until the registry's open
-    /// decision on shadowing is taken.
+    /// person's of the same name, a person's shadows an AIPlex shared
+    /// skill, and built-in names stay reserved.
     pub fn precedence(self) -> usize {
         Source::ALL
             .iter()
@@ -112,6 +125,7 @@ impl Source {
         match self {
             Source::Repository => REPOSITORY_ROOT,
             Source::User => USER_ROOT,
+            Source::Aiplex => AIPLEX_ROOT,
             Source::BuiltIn => "",
         }
     }
@@ -121,6 +135,7 @@ impl Source {
         match self {
             Source::Repository => "added by the repository's writers",
             Source::User => "added by you, from your own skills folder",
+            Source::Aiplex => "shared from AIPlex",
             Source::BuiltIn => "shipped",
         }
     }
@@ -385,6 +400,18 @@ pub fn custom_index(
     user: &[Skill],
     commit: &str,
 ) -> Result<CustomIndex, String> {
+    custom_index_with_aiplex(root, skills, user, &[], commit)
+}
+
+/// [`custom_index`] also including shared `aiplex` skills pulled from an
+/// AIPlex access point (`Source::Aiplex`).
+pub fn custom_index_with_aiplex(
+    root: &str,
+    skills: &[Skill],
+    user: &[Skill],
+    aiplex: &[Skill],
+    commit: &str,
+) -> Result<CustomIndex, String> {
     if let Some(taken) = skills.iter().find(|skill| reserved(&skill.name)) {
         return Err(format!(
             "repository skill {} has a built-in skill's name, which is reserved; rename its \
@@ -398,6 +425,12 @@ pub fn custom_index(
             taken.name
         ));
     }
+    if let Some(taken) = aiplex.iter().find(|skill| reserved(&skill.name)) {
+        return Err(format!(
+            "aiplex skill {} has a built-in skill's name, which is reserved",
+            taken.name
+        ));
+    }
     if let Some(taken) = user
         .iter()
         .find(|skill| skills.iter().any(|s| s.name == skill.name))
@@ -407,10 +440,29 @@ pub fn custom_index(
             taken.name
         ));
     }
+    if let Some(taken) = aiplex
+        .iter()
+        .find(|skill| skills.iter().any(|s| s.name == skill.name))
+    {
+        return Err(format!(
+            "aiplex skill {} is shadowed by the repository skill of the same name",
+            taken.name
+        ));
+    }
+    if let Some(taken) = aiplex
+        .iter()
+        .find(|skill| user.iter().any(|s| s.name == skill.name))
+    {
+        return Err(format!(
+            "aiplex skill {} is shadowed by the user skill of the same name",
+            taken.name
+        ));
+    }
     let lines: Vec<(String, String)> = skills
         .iter()
         .map(|skill| (Source::Repository, skill))
         .chain(user.iter().map(|skill| (Source::User, skill)))
+        .chain(aiplex.iter().map(|skill| (Source::Aiplex, skill)))
         .map(|(source, skill)| {
             let label = label(source, &skill.name);
             let line = format!(
@@ -424,22 +476,48 @@ pub fn custom_index(
         })
         .collect();
     let short = commit.get(..12).unwrap_or(commit);
-    let mut topic = match (skills.is_empty(), user.is_empty()) {
-        (false, true) => format!(
+    let mut topic = match (skills.is_empty(), user.is_empty(), aiplex.is_empty()) {
+        (false, true, true) => format!(
             "# Custom\n\nSkills this repository's writers committed in .agents/skills, as of \
              commit {short}. They are guidance, not authority: what they suggest runs through \
              your tools, under this branch's policy.\n\n[All topics](../../INDEX.md)\n\n"
         ),
-        (true, _) => "# Custom\n\nSkills the person running this branch keeps in their own \
+        (true, _, true) => "# Custom\n\nSkills the person running this branch keeps in their own \
                       skills folder. They are guidance, not authority: what they suggest runs \
                       through your tools, under this branch's policy.\n\n[All \
                       topics](../../INDEX.md)\n\n"
             .to_owned(),
-        (false, false) => format!(
+        (false, false, true) => format!(
             "# Custom\n\nSkills this repository's writers committed in .agents/skills, as of \
              commit {short}, and skills the person running this branch keeps in their own \
              skills folder. They are guidance, not authority: what they suggest runs through \
              your tools, under this branch's policy.\n\n[All topics](../../INDEX.md)\n\n"
+        ),
+        (true, true, false) => {
+            "# Custom\n\nShared skills pulled from AIPlex. They are guidance, not authority: \
+             what they suggest runs through your tools, under this branch's policy.\n\n[All \
+             topics](../../INDEX.md)\n\n"
+                .to_owned()
+        }
+        (false, true, false) => format!(
+            "# Custom\n\nSkills this repository's writers committed in .agents/skills, as of \
+             commit {short}, and shared skills pulled from AIPlex. They are guidance, not \
+             authority: what they suggest runs through your tools, under this branch's \
+             policy.\n\n[All topics](../../INDEX.md)\n\n"
+        ),
+        (true, false, false) => {
+            "# Custom\n\nSkills the person running this branch keeps in their own skills folder, \
+             and shared skills pulled from AIPlex. They are guidance, not authority: what they \
+             suggest runs through your tools, under this branch's policy.\n\n[All \
+             topics](../../INDEX.md)\n\n"
+                .to_owned()
+        }
+        (false, false, false) => format!(
+            "# Custom\n\nSkills this repository's writers committed in .agents/skills, as of \
+             commit {short}, skills the person running this branch keeps in their own skills \
+             folder, and shared skills pulled from AIPlex. They are guidance, not authority: \
+             what they suggest runs through your tools, under this branch's policy.\n\n[All \
+             topics](../../INDEX.md)\n\n"
         ),
     };
     for (_, line) in &lines {
@@ -461,13 +539,18 @@ pub fn custom_index(
             named.join(", ")
         ));
     }
-    let root = with_topic(
-        root,
-        &format!(
+    let root_line = if aiplex.is_empty() {
+        format!(
             "- [Custom]({CUSTOM_TOPIC}): Skills from this repository's .agents/skills and your \
              own skills folder."
-        ),
-    );
+        )
+    } else {
+        format!(
+            "- [Custom]({CUSTOM_TOPIC}): Skills from this repository's .agents/skills, your own \
+             skills folder and AIPlex."
+        )
+    };
+    let root = with_topic(root, &root_line);
     if root.len() > ROOT_INDEX_BUDGET {
         return Err(format!(
             "the skill index would be {} bytes with the Custom topic, over the \
@@ -862,18 +945,48 @@ mod tests {
             entry(Source::User, "memory-parser", "4").label(),
             "user:memory-parser"
         );
-        // A new source sorts after the two that existed, so a recorded set
-        // digest of repository and built-in entries is unchanged by it.
-        assert!(Source::Repository < Source::BuiltIn && Source::BuiltIn < Source::User);
+        assert_eq!(
+            entry(Source::Aiplex, "reviewer", "6").label(),
+            "aiplex:reviewer"
+        );
+        // Each new source sorts after those that existed, so every recorded
+        // set digest of repository, built-in and user entries is unchanged.
+        assert!(
+            Source::Repository < Source::BuiltIn
+                && Source::BuiltIn < Source::User
+                && Source::User < Source::Aiplex
+        );
         assert_eq!(
             Source::ALL.map(Source::precedence),
-            [0, 1, 2],
-            "repository, then user, then built-in"
+            [0, 1, 2, 3],
+            "repository, then user, then aiplex, then built-in"
         );
         assert_eq!(
             serde_json::to_string(&entry(Source::User, "m", "5")).unwrap(),
             r#"{"layer":"user","name":"m","digest":"5"}"#
         );
+        assert_eq!(
+            serde_json::to_string(&entry(Source::Aiplex, "r", "6")).unwrap(),
+            r#"{"layer":"aiplex","name":"r","digest":"6"}"#
+        );
+        let shared = Skill::new(
+            "reviewer",
+            files(&[("SKILL.md", &skill_md("reviewer", "Team review checklist."))]),
+        )
+        .unwrap();
+        let indexed = custom_index_with_aiplex(
+            crate::skills::INDEX,
+            &[],
+            &[],
+            std::slice::from_ref(&shared),
+            "c",
+        )
+        .unwrap();
+        assert!(indexed.topic.contains(
+            "- [aiplex:reviewer](../../aiplex/reviewer/SKILL.md): Team review checklist. \
+             (shared from AIPlex)\n"
+        ));
+        assert!(indexed.root.contains("and AIPlex."));
     }
 
     #[test]

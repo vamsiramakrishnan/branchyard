@@ -108,6 +108,7 @@ with data first (`by fleet advise "<subtask>" --json`).
   single command, without pipes, `&&` or substitutions.
 - **Before you call a delegated task done**, `by obligations <your branch>`
   lists what your subtree still owes. An empty list means nothing is owed.
+- **Skills are fixed at branch creation.** `by skills ls` lists mounted skills; outside a branch, `by skills pull`, `by skills publish`, `by skills share` and `by skills fork` manage AIPlex skills (`pull`/`share`/`fork`/`trust` are refused inside a branch).
 
 ## Reference files
 

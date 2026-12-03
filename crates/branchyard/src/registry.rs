@@ -41,9 +41,10 @@ impl SkillState {
 
 /// What the registry knows about one skill here.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SkillRecord {
-    /// How the tree names it: `pptx`, `repository:style`, `user:memory-parser`.
+    /// How the tree names it: `pptx`, `repository:style`, `user:memory-parser`,
+    /// `aiplex:sql-audit`.
     pub label: String,
     /// Its directory's name.
     pub name: String,
@@ -65,6 +66,21 @@ pub struct SkillRecord {
     /// Its `references/*.md`, the level-3 documents, by path in the bundle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<String>,
+    /// Pulled version for an `aiplex:` skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Canonical `sha256:<64hex>` bundle digest for an `aiplex:` skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aiplex_digest: Option<String>,
+    /// Owner metadata for an `aiplex:` skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<crate::aiplex_sync::ResourceOwner>,
+    /// Visibility for an `aiplex:` skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<crate::aiplex_sync::ShareVisibility>,
+    /// Server-verified trust summary for an `aiplex:` skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<crate::aiplex_sync::TrustSummary>,
 }
 
 /// The repository's skills at the commit a new branch here would start
@@ -91,12 +107,40 @@ pub fn user_skills(dir: &Path, repository: Option<RepositorySkills<'_>>) -> User
     crate::skills::user_for_turn(dir, &staged)
 }
 
+/// Shared AIPlex skills cached under `cache_dir` as a turn here would read
+/// them against `policy`, `repository`, and `user`.
+pub fn aiplex_skills(
+    cache_dir: &Path,
+    policy: &crate::aiplex_sync::SkillsTrustPolicy,
+    repository: Option<RepositorySkills<'_>>,
+    user: Option<&UserSet>,
+) -> crate::skills::AiplexSet {
+    let staged = match repository {
+        Some(RepositorySkills {
+            set,
+            withheld: None,
+        }) => ForTurn::Staged(set.clone()),
+        _ => ForTurn::Nothing,
+    };
+    crate::skills::aiplex_for_turn(cache_dir, policy, &staged, user)
+}
+
 /// Every skill here: the built-in skills, the repository's and the
 /// person's, each with its state. Built-in first, in catalogue order, then
 /// the repository's, then the person's, each in name order.
 pub fn records(
     repository: Option<RepositorySkills<'_>>,
     user: Option<&UserSet>,
+) -> Result<Vec<SkillRecord>, Error> {
+    records_with_aiplex(repository, user, None)
+}
+
+/// [`records`], including cached shared AIPlex skills (`aiplex`) after
+/// `user` skills in precedence order (`Repository > User > Aiplex > BuiltIn`).
+pub fn records_with_aiplex(
+    repository: Option<RepositorySkills<'_>>,
+    user: Option<&UserSet>,
+    aiplex: Option<&crate::skills::AiplexSet>,
 ) -> Result<Vec<SkillRecord>, Error> {
     let mut out = Vec::new();
     for skill in crate::capabilities::catalogued().map_err(Error::State)? {
@@ -112,6 +156,11 @@ pub fn records(
             files: u32::try_from(files.len()).unwrap_or(u32::MAX),
             size: files.iter().map(|(_, c)| c.len() as u64).sum(),
             references: references_of(files.iter().map(|(p, _)| *p)),
+            version: None,
+            aiplex_digest: None,
+            owner: None,
+            visibility: None,
+            trust: None,
         });
     }
     if let Some(RepositorySkills { set, withheld }) = repository {
@@ -135,6 +184,63 @@ pub fn records(
                 files: 0,
                 size: 0,
                 references: Vec::new(),
+                version: None,
+                aiplex_digest: None,
+                owner: None,
+                visibility: None,
+                trust: None,
+            });
+        }
+    }
+    if let Some(aiplex) = aiplex {
+        for item in &aiplex.skills {
+            let mut rec = record_of(&item.skill, Source::Aiplex, None);
+            rec.version = Some(item.meta.version.clone());
+            rec.aiplex_digest = Some(item.meta.aiplex_digest.clone());
+            rec.owner = item.meta.owner.clone();
+            rec.visibility = item.meta.visibility;
+            rec.trust = item.meta.trust.clone();
+            out.push(rec);
+        }
+        for withheld in &aiplex.withheld {
+            let meta = aiplex.withheld_meta.get(&withheld.name);
+            out.push(SkillRecord {
+                label: branchyard_provision::skillset::label(Source::Aiplex, &withheld.name),
+                name: withheld.name.clone(),
+                source: Source::Aiplex,
+                digest: meta
+                    .map(|m| m.branchyard_digest.clone())
+                    .unwrap_or_default(),
+                description: String::new(),
+                state: SkillState::Available,
+                reason: Some(withheld.reason.clone()),
+                files: 0,
+                size: 0,
+                references: Vec::new(),
+                version: meta.map(|m| m.version.clone()),
+                aiplex_digest: meta.map(|m| m.aiplex_digest.clone()),
+                owner: meta.and_then(|m| m.owner.clone()),
+                visibility: meta.and_then(|m| m.visibility),
+                trust: meta.and_then(|m| m.trust.clone()),
+            });
+        }
+        for tampered in &aiplex.tampered {
+            out.push(SkillRecord {
+                label: branchyard_provision::skillset::label(Source::Aiplex, &tampered.name),
+                name: tampered.name.clone(),
+                source: Source::Aiplex,
+                digest: tampered.found_digest.clone(),
+                description: String::new(),
+                state: SkillState::Available,
+                reason: Some(tampered.reason.clone()),
+                files: 0,
+                size: 0,
+                references: Vec::new(),
+                version: None,
+                aiplex_digest: None,
+                owner: None,
+                visibility: None,
+                trust: None,
             });
         }
     }
@@ -156,6 +262,11 @@ fn record_of(skill: &Skill, source: Source, withheld: Option<&str>) -> SkillReco
         files: u32::try_from(skill.files.len()).unwrap_or(u32::MAX),
         size: skill.files.iter().map(|(_, c)| c.len() as u64).sum(),
         references: references_of(skill.files.iter().map(|(p, _)| p.as_str())),
+        version: None,
+        aiplex_digest: None,
+        owner: None,
+        visibility: None,
+        trust: None,
     }
 }
 
@@ -195,11 +306,25 @@ pub fn write_index(
     repository: Option<&RepositorySet>,
     user: Option<&UserSet>,
 ) -> Result<Index, Error> {
+    write_index_with_aiplex(out, chosen, repository, user, None)
+}
+
+/// [`write_index`], also staging verified shared AIPlex skills (`aiplex`) and
+/// writing `.branchyard/tools/trust.json` when any carry a server-verified
+/// ranking boost.
+pub fn write_index_with_aiplex(
+    out: &Path,
+    chosen: Option<&[String]>,
+    repository: Option<&RepositorySet>,
+    user: Option<&UserSet>,
+    aiplex: Option<&crate::skills::AiplexSet>,
+) -> Result<Index, Error> {
     std::fs::create_dir_all(out)?;
-    let staged = crate::capabilities::stage_from(
+    let staged = crate::capabilities::stage_from_with_aiplex(
         out,
         repository,
         user,
+        aiplex,
         crate::capabilities::Choice {
             chosen,
             allowed: None,

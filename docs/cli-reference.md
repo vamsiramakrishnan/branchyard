@@ -1966,7 +1966,7 @@ by skills remove [OPTIONS] <NAME>
 
 Every skill a turn started here may see, with its source, digest and state
 
-The built-in skills (ready), the repository's at HEAD (ready once trusted, else available with the reason) and your own (ready, or withheld by name). A turn mounts every ready skill where linking is free and names the chosen ones in its index (docs/skill-registry.md).
+The built-in skills (ready), the repository's at HEAD (ready once trusted, else available with the reason), your own (ready, or withheld by name), and shared AIPlex skills cached under .branchyard/aiplex-skills (ready once passing [skills] trust gates). A turn mounts every ready skill where linking is free and names the chosen ones in its index (docs/skill-registry.md).
 
 ```text
 by skills list [OPTIONS]
@@ -1974,8 +1974,74 @@ by skills list [OPTIONS]
 
 | Option | What it does |
 |---|---|
-| `--source <SOURCE>` | Only this source: built_in, repository or user (one of `built_in`, `repository`, `user`) |
+| `--source <SOURCE>` | Only this source: built_in, repository, user or aiplex (one of `built_in`, `repository`, `user`, `aiplex`) |
 | `--state <STATE>` | Only this state: ready or available (one of `ready`, `available`) |
+
+### `by skills pull`
+
+Pull a shared skill bundle from AIPlex into .branchyard/aiplex-skills/
+
+Fetches `/ap/<id>/skills/<name>/bundle`, verifies its canonical SHA-256 digest and `[skills]` trust gates fail-closed, and caches it locally under `aiplex:<name>`.
+
+```text
+by skills pull [OPTIONS] <NAME>
+```
+
+| Option | What it does |
+|---|---|
+| `<NAME>` | Shared skill id on AIPlex |
+| `--digest <DIGEST>` | Require an exact canonical `sha256:<64hex>` bundle digest |
+| `--backend <BACKEND>` | AIPlex `[models.backends.<name>]` entry (defaults to `[skills] backend` or sole AIPlex backend) |
+
+### `by skills publish`
+
+Publish a local skill directory to AIPlex SkillsPlex
+
+Validates the bundle locally via `skillset` and creates or publishes a new version on AIPlex with optional group/agent ownership and `--share` grants.
+
+```text
+by skills publish [OPTIONS] <PATH>
+```
+
+| Option | What it does |
+|---|---|
+| `<PATH>` | Local skill directory holding SKILL.md |
+| `--name <NAME>` | Publish under this skill name (default: SKILL.md frontmatter name) |
+| `--visibility <VISIBILITY>` | Sharing visibility: private, shared or tenant (one of `private`, `shared`, `tenant`) (default `private`) |
+| `--group <GROUP>` | Owning group identifier when publishing on behalf of a group |
+| `--agent <AGENT>` | Creating or owning agent identifier when publishing for an agent |
+| `--share <GRANT>` | Sharing grant (`<principal\|group\|agent\|client>:<subject>:<read,use,fork,invoke,manage>`). Repeatable |
+| `--backend <BACKEND>` | AIPlex `[models.backends.<name>]` entry |
+
+### `by skills share`
+
+Update sharing visibility and grants for a skill on AIPlex
+
+```text
+by skills share [OPTIONS] <NAME>
+```
+
+| Option | What it does |
+|---|---|
+| `<NAME>` | Skill id on AIPlex |
+| `--visibility <VISIBILITY>` | Updated visibility: private, shared or tenant (one of `private`, `shared`, `tenant`) |
+| `--grant <GRANT>` | Grant (`<principal\|group\|agent\|client>:<subject>:<read,use,fork,invoke,manage>`). Repeatable |
+| `--backend <BACKEND>` | AIPlex `[models.backends.<name>]` entry |
+
+### `by skills fork`
+
+Fork a shared AIPlex skill into your ownership and pull it locally
+
+```text
+by skills fork [OPTIONS] <NAME> <NEW_NAME>
+```
+
+| Option | What it does |
+|---|---|
+| `<NAME>` | Source skill id on AIPlex |
+| `<NEW_NAME>` | New skill id to create and cache locally |
+| `--visibility <VISIBILITY>` | Visibility for the forked skill: private, shared or tenant (one of `private`, `shared`, `tenant`) |
+| `--backend <BACKEND>` | AIPlex `[models.backends.<name>]` entry |
 
 ### `by skills search`
 
@@ -2003,7 +2069,7 @@ by skills show [OPTIONS] <ID>
 
 | Option | What it does |
 |---|---|
-| `<ID>` | The skill as the tree names it: pptx, repository:style, user:memory-parser |
+| `<ID>` | The skill as the tree names it: pptx, repository:style, user:memory-parser, aiplex:NAME |
 | `--references` | List its `references/*.md`, the documents a search can land on |
 
 ### `by skills usage`

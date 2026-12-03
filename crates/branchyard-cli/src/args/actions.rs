@@ -909,16 +909,115 @@ pub enum SkillsAction {
     /// Every skill a turn started here may see, with its source, digest and state
     ///
     /// The built-in skills (ready), the repository's at HEAD (ready once trusted, else
-    /// available with the reason) and your own (ready, or withheld by name). A turn mounts
-    /// every ready skill where linking is free and names the chosen ones in its index
-    /// (docs/skill-registry.md).
+    /// available with the reason), your own (ready, or withheld by name), and shared AIPlex
+    /// skills cached under .branchyard/aiplex-skills (ready once passing [skills] trust gates).
+    /// A turn mounts every ready skill where linking is free and names the chosen ones in its
+    /// index (docs/skill-registry.md).
     List {
-        /// Only this source: built_in, repository or user
-        #[arg(long, value_name = "SOURCE", value_parser = ["built_in", "repository", "user"])]
+        /// Only this source: built_in, repository, user or aiplex
+        #[arg(
+            long,
+            value_name = "SOURCE",
+            value_parser = ["built_in", "repository", "user", "aiplex"]
+        )]
         source: Option<String>,
         /// Only this state: ready or available
         #[arg(long, value_name = "STATE", value_parser = ["ready", "available"])]
         state: Option<String>,
+    },
+    /// Pull a shared skill bundle from AIPlex into .branchyard/aiplex-skills/
+    ///
+    /// Fetches `/ap/<id>/skills/<name>/bundle`, verifies its canonical SHA-256 digest and
+    /// `[skills]` trust gates fail-closed, and caches it locally under `aiplex:<name>`.
+    Pull {
+        /// Shared skill id on AIPlex
+        #[arg(value_name = "NAME")]
+        name: String,
+        /// Pull a specific skill version
+        #[arg(long, value_name = "VERSION")]
+        version: Option<String>,
+        /// Require an exact canonical `sha256:<64hex>` bundle digest
+        #[arg(long, value_name = "DIGEST")]
+        digest: Option<String>,
+        /// AIPlex `[models.backends.<name>]` entry (defaults to `[skills] backend` or sole AIPlex backend)
+        #[arg(long, value_name = "BACKEND")]
+        backend: Option<String>,
+    },
+    /// Publish a local skill directory to AIPlex SkillsPlex
+    ///
+    /// Validates the bundle locally via `skillset` and creates or publishes a new version on
+    /// AIPlex with optional group/agent ownership and `--share` grants.
+    Publish {
+        /// Local skill directory holding SKILL.md
+        #[arg(value_name = "PATH")]
+        path: PathBuf,
+        /// Publish under this skill name (default: SKILL.md frontmatter name)
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// Version string to publish
+        #[arg(long, default_value = "0.1.0", value_name = "VERSION")]
+        version: String,
+        /// Sharing visibility: private, shared or tenant
+        #[arg(
+            long,
+            default_value = "private",
+            value_name = "VISIBILITY",
+            value_parser = ["private", "shared", "tenant"]
+        )]
+        visibility: String,
+        /// Owning group identifier when publishing on behalf of a group
+        #[arg(long, value_name = "GROUP")]
+        group: Option<String>,
+        /// Creating or owning agent identifier when publishing for an agent
+        #[arg(long, value_name = "AGENT")]
+        agent: Option<String>,
+        /// Sharing grant (`<principal|group|agent|client>:<subject>:<read,use,fork,invoke,manage>`). Repeatable
+        #[arg(long = "share", value_name = "GRANT")]
+        shares: Vec<String>,
+        /// AIPlex `[models.backends.<name>]` entry
+        #[arg(long, value_name = "BACKEND")]
+        backend: Option<String>,
+    },
+    /// Update sharing visibility and grants for a skill on AIPlex
+    Share {
+        /// Skill id on AIPlex
+        #[arg(value_name = "NAME")]
+        name: String,
+        /// Updated visibility: private, shared or tenant
+        #[arg(
+            long,
+            value_name = "VISIBILITY",
+            value_parser = ["private", "shared", "tenant"]
+        )]
+        visibility: Option<String>,
+        /// Grant (`<principal|group|agent|client>:<subject>:<read,use,fork,invoke,manage>`). Repeatable
+        #[arg(long = "grant", value_name = "GRANT")]
+        grants: Vec<String>,
+        /// AIPlex `[models.backends.<name>]` entry
+        #[arg(long, value_name = "BACKEND")]
+        backend: Option<String>,
+    },
+    /// Fork a shared AIPlex skill into your ownership and pull it locally
+    Fork {
+        /// Source skill id on AIPlex
+        #[arg(value_name = "NAME")]
+        name: String,
+        /// New skill id to create and cache locally
+        #[arg(value_name = "NEW_NAME")]
+        new_name: String,
+        /// Source version to fork
+        #[arg(long, value_name = "VERSION")]
+        version: Option<String>,
+        /// Visibility for the forked skill: private, shared or tenant
+        #[arg(
+            long,
+            value_name = "VISIBILITY",
+            value_parser = ["private", "shared", "tenant"]
+        )]
+        visibility: Option<String>,
+        /// AIPlex `[models.backends.<name>]` entry
+        #[arg(long, value_name = "BACKEND")]
+        backend: Option<String>,
     },
     /// Rank the skills a turn here could find against WORDS, with the turn's own ranker
     ///
@@ -937,7 +1036,7 @@ pub enum SkillsAction {
     },
     /// One skill's entry: source, digest, state, size; --references lists its references
     Show {
-        /// The skill as the tree names it: pptx, repository:style, user:memory-parser
+        /// The skill as the tree names it: pptx, repository:style, user:memory-parser, aiplex:NAME
         id: String,
         /// List its `references/*.md`, the documents a search can land on
         #[arg(long)]

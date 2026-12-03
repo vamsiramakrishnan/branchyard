@@ -649,9 +649,43 @@ def is_chosen(doc: Doc, chosen: frozenset[str]) -> bool:
     return (doc.connector or doc.id) in chosen
 
 
-def rank(docs: list[Doc], words: list[str], chosen: frozenset[str] | None = None) -> list[tuple[float, Doc]]:
+TRUST_FILE = "trust.json"
+MAX_TRUST_BOOST = 1.3
+
+
+def trust_boosts(root: Path) -> dict[str, float]:
+    """Bounded (`1.0..=1.3`) server-verified ranking multipliers written by the host engine into
+    `trust.json` for `aiplex:<name>` skills (docs/skill-registry.md). Never reads guest-writable
+    `skills.jsonl`."""
+    data = load_json(root / TRUST_FILE)
+    if not isinstance(data, dict):
+        return {}
+    raw = data.get("boosts")
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, float] = {}
+    for key, val in raw.items():
+        if (
+            isinstance(key, str)
+            and key.startswith("aiplex:")
+            and isinstance(val, (int, float))
+            and not isinstance(val, bool)
+        ):
+            fval = float(val)
+            if math.isfinite(fval) and fval > 1.0:
+                out[key] = min(MAX_TRUST_BOOST, max(1.0, fval))
+    return out
+
+
+def rank(
+    docs: list[Doc],
+    words: list[str],
+    chosen: frozenset[str] | None = None,
+    boosts: dict[str, float] | None = None,
+) -> list[tuple[float, Doc]]:
     """BM25 of the words against each document's weighted fields; then, unless `chosen` is None (`--plain`),
-    a tool's score times TOOL and a chosen tool's times CHOSEN as well.
+    a tool's score times TOOL, a chosen tool's times CHOSEN, and an `aiplex:*` skill's (or its reference's)
+    times its bounded (`1.0..=1.3`) server-verified trust boost.
 
     The corpus statistics (term rarity, average length) are those of the tools: skills, connectors,
     operations and helpers. A reference is scored against them and adds nothing to them, so the
@@ -679,6 +713,8 @@ def rank(docs: list[Doc], words: list[str], chosen: frozenset[str] | None = None
                     score *= TOOL
                 if is_chosen(doc, chosen):
                     score *= CHOSEN
+                if boosts and doc.skill:
+                    score *= min(MAX_TRUST_BOOST, max(1.0, boosts.get(doc.skill, 1.0)))
             scored.append((score, doc))
     scored.sort(key=lambda pair: (-pair[0], pair[1].kind, pair[1].id))
     return scored
@@ -740,7 +776,7 @@ def search(root: Path, words: list[str], limit: int, kind: str | None, plain: bo
     if not docs:
         print(f"nothing to search: {root} holds no skills, connectors or helpers", file=sys.stderr)
         return report(refused) or 1
-    hits = rank(docs, words, None if plain else chosen_tools(root))[:limit]
+    hits = rank(docs, words, None if plain else chosen_tools(root), None if plain else trust_boosts(root))[:limit]
     note(
         root,
         {

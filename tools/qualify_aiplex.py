@@ -602,9 +602,31 @@ def parse_records(text: str) -> list[dict[str, Any]]:
     return [r for r in records or [] if isinstance(r, dict)]
 
 
+def provisioned_skill_set(events: Iterable[Mapping[str, Any]]) -> str | None:
+    """The 12-hex `by_skill_set` digest from the latest `provisioned` event when custom/AIPlex skills were staged."""
+    latest: str | None = None
+    for event in events:
+        if event.get("activity") == "provisioned":
+            skills = event.get("skills")
+            if isinstance(skills, Mapping):
+                entries = skills.get("entries")
+                if isinstance(entries, list) and any(
+                    isinstance(e, Mapping) and (e.get("layer") or e.get("source")) in ("repository", "user", "aiplex")
+                    for e in entries
+                ):
+                    digest = str(skills.get("set") or "")
+                    if digest:
+                        latest = digest[:12]
+    return latest
+
+
 def expected_tags(show: Mapping[str, Any]) -> dict[str, str]:
-    """The tags Branchyard sends, from its own record of the branch (`by show --json`)."""
-    return {"by_branch": str(show["name"]), "by_harness": str(show["harness"]), "by_turn": str(show["turns"])}
+    """The tags Branchyard sends, from its own record of the branch (`by show --json`) and staged skill set."""
+    tags = {"by_branch": str(show["name"]), "by_harness": str(show["harness"]), "by_turn": str(show["turns"])}
+    skill_set = str(show.get("by_skill_set") or "")
+    if skill_set:
+        tags["by_skill_set"] = skill_set
+    return tags
 
 
 def parse_aiplex_version(lines: list[str]) -> tuple[str, bool]:
@@ -1978,8 +2000,11 @@ class Run:
         if run.code != 0:
             raise StepError(f"`by run` exited {run.code}: {(run.err or run.out)[-400:]}")
         harness = self.read_results(results)
-        events = call_events(parse_events(self.by("log", BRANCH, "--json").out))
+        raw_events = parse_events(self.by("log", BRANCH, "--json").out)
+        events = call_events(raw_events)
         show: dict[str, Any] = json.loads(self.by("show", BRANCH, "--json").out)
+        if skill_set := provisioned_skill_set(raw_events):
+            show["by_skill_set"] = skill_set
         text_log = self.by("log", BRANCH)
         self.observations["by_log_text"] = [line for line in text_log.out.splitlines() if "model:" in line]
         self.observations["expected_tags"] = expected_tags(show)
@@ -2311,8 +2336,11 @@ class Run:
         if send.code != 0:
             raise StepError(f"`by send` for genai exited {send.code}: {(send.err or send.out)[-300:]}")
         calls = self.read_results(results)["calls"]
-        events = call_events(parse_events(self.by("log", BRANCH, "--json").out))[events_before:]
+        raw_events = parse_events(self.by("log", BRANCH, "--json").out)
+        events = call_events(raw_events)[events_before:]
         show: dict[str, Any] = json.loads(self.by("show", BRANCH, "--json").out)
+        if skill_set := provisioned_skill_set(raw_events):
+            show["by_skill_set"] = skill_set
         expected = expected_tags(show)
         relay_seen = self.relay.requests[relay_before:]
         records: list[dict[str, Any]] = []
@@ -2744,8 +2772,11 @@ class Run:
         if run.code != 0:
             raise StepError(f"`by run` exited {run.code}: {(run.err or run.out)[-400:]}")
         harness = self.read_results(results)
-        events = call_events(parse_events(self.remote("log", name, "--json").out))
+        raw_events = parse_events(self.remote("log", name, "--json").out)
+        events = call_events(raw_events)
         show: dict[str, Any] = json.loads(self.remote("show", name, "--json").out)
+        if skill_set := provisioned_skill_set(raw_events):
+            show["by_skill_set"] = skill_set
         self.observations.setdefault("by_log_text", {})[name] = [
             line for line in self.remote("log", name).out.splitlines() if "model:" in line
         ]
@@ -2847,6 +2878,8 @@ class Run:
             "by_tenant": TENANT,
             "by_turn": str(show.get("turns")),
         }
+        if skill_set := str(show.get("by_skill_set") or ""):
+            tags["by_skill_set"] = skill_set
         callers = set()
         for call, event in zip(calls, events, strict=False):
             label, kind = call["label"], KIND[call["label"]]

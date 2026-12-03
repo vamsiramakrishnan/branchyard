@@ -1801,6 +1801,69 @@ fn skills_actions_parse_with_json_anywhere() {
         )
     );
     assert!(err("skills index").contains("--out"));
+    assert_eq!(
+        skills("skills list --source aiplex"),
+        (
+            false,
+            SkillsAction::List {
+                source: Some("aiplex".into()),
+                state: None,
+            }
+        )
+    );
+    assert_eq!(
+        skills("skills pull sql-audit --version 1.2.0 --digest sha256:abc --backend plex --json"),
+        (
+            true,
+            SkillsAction::Pull {
+                name: "sql-audit".into(),
+                version: Some("1.2.0".into()),
+                digest: Some("sha256:abc".into()),
+                backend: Some("plex".into()),
+            }
+        )
+    );
+    assert_eq!(
+        skills("skills publish ./my-skill --name sql-audit --version 1.0.0 --visibility shared --group eng --agent reviewer --share group:eng:read,use --backend plex --json"),
+        (
+            true,
+            SkillsAction::Publish {
+                path: "./my-skill".into(),
+                name: Some("sql-audit".into()),
+                version: "1.0.0".into(),
+                visibility: "shared".into(),
+                group: Some("eng".into()),
+                agent: Some("reviewer".into()),
+                shares: vec!["group:eng:read,use".into()],
+                backend: Some("plex".into()),
+            }
+        )
+    );
+    assert_eq!(
+        skills("skills share sql-audit --visibility tenant --grant principal:alice:read,use,fork"),
+        (
+            false,
+            SkillsAction::Share {
+                name: "sql-audit".into(),
+                visibility: Some("tenant".into()),
+                grants: vec!["principal:alice:read,use,fork".into()],
+                backend: None,
+            }
+        )
+    );
+    assert_eq!(
+        skills("skills fork sql-audit my-sql --version 1.0.0 --visibility private --backend plex"),
+        (
+            false,
+            SkillsAction::Fork {
+                name: "sql-audit".into(),
+                new_name: "my-sql".into(),
+                version: Some("1.0.0".into()),
+                visibility: Some("private".into()),
+                backend: Some("plex".into()),
+            }
+        )
+    );
 }
 
 #[test]

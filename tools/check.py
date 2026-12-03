@@ -258,6 +258,8 @@ STEPS = (
     Step("test_release_cut", "controls", (PY, "tests/test_release_cut.py")),
     Step("test_schema_validation", "controls", (PY, "tests/test_schema_validation.py")),
     Step("test_sdk_client", "controls", (PY, "tests/test_sdk_client.py")),
+    Step("test_aiplex_skills_sdk", "controls", (PY, "tests/test_aiplex_skills_sdk.py")),
+    Step("test_carbon_skills_trust_repros", "controls", (PY, "tests/test_carbon_skills_trust_repros.py")),
     # examples/python/ against a built `by` and the fake agent. This job has no cargo build when it
     # runs, so the file skips here; `cargo test --workspace` runs it for real
     # (crates/branchyard-cli/tests/sdk_client.rs), and so does a local run once `by` is built.

@@ -87,8 +87,9 @@ only. If your result_contract has purpose: deliverable and required: true, your 
 answer in the current turn can complete without a Git diff; if it declares a capture manifest \
 (such as outputs/artifacts.json), write that manifest after verifying the files—missing files \
 or invalid hashes fail delivery. When a check output, diff or wake cites a Straitjacket handle, \
-read the full text with `ctx get <ref>`. Your skills and connectors are listed in \
-.branchyard/tools/INDEX.md of your home.";
+read the full text with `ctx get <ref>`. Your skills and connectors (including cached `aiplex:` \
+skills fixed at branch creation; `pull`, `publish`, `share`, `fork` and `trust` cache or policy \
+updates run outside managed turns) are listed in .branchyard/tools/INDEX.md of your home.";
 
 /// What a branch with helpers is also told. It lists the tools of
 /// [`branchyard::operations::Surface::delegation`], so a branch without

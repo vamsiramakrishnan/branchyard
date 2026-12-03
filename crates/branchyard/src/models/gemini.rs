@@ -863,6 +863,8 @@ mod tests {
             branch: "gem".into(),
             by_branch: "gem".into(),
             by_dag: None,
+            by_skill_set: None,
+            by_skills: None,
             turn: 1,
             subject: PERSON.into(),
             harness: "deepseek-harness".into(),

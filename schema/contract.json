@@ -41087,7 +41087,7 @@
               "items": {
                 "$ref": "#/$defs/SkillEntry"
               },
-              "description": "Every skill staged for the turn: built-in, the repository's and\nthe person's own (`user:` labels)."
+              "description": "Every skill staged for the turn: built-in, the repository's, the\nperson's own (`user:` labels) and shared AIPlex skills (`aiplex:` labels)."
             },
             "withheld": {
               "anyOf": [
@@ -41106,6 +41106,20 @@
                 "$ref": "#/$defs/WithheldSkill"
               },
               "description": "The person's own skills that were found and not staged, each with\nwhy: a bad bundle, a built-in's name, or a repository skill of the\nsame name staged before it."
+            },
+            "aiplex_withheld": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/WithheldSkill"
+              },
+              "description": "Shared AIPlex skills in `.branchyard/aiplex-skills/` that were not\nstaged, each with why (`quarantined`, `[skills]` policy gate, or\nshadowed by a repository or user skill)."
+            },
+            "aiplex_pulls": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/AiplexPullAttribution"
+              },
+              "description": "Admitted AIPlex pull provenance keyed by skill name for this turn."
             }
           },
           "required": [
@@ -41153,9 +41167,14 @@
               "type": "string",
               "const": "user",
               "description": "The person's own, from `~/.config/branchyard/skills/<name>/` on the\nmachine the branch runs on; reaches only the sessions they start."
+            },
+            {
+              "type": "string",
+              "const": "aiplex",
+              "description": "Pulled from an AIPlex access point into `.branchyard/aiplex-skills/<name>/`\nand gated by `[skills]` trust policy."
             }
           ],
-          "description": "Where a skill came from (`docs/skill-registry.md`, \"Sources\").\n\nThe declaration order is the order [`set_digest`] sorts entries in, so\na new source goes after the ones that exist, or every recorded set\ndigest changes. Precedence between sources when two name one skill is\na different order: repository, then user, then built-in\n([`Source::precedence`])."
+          "description": "Where a skill came from (`docs/skill-registry.md`, \"Sources\").\n\nThe declaration order is the order [`set_digest`] sorts entries in, so\na new source goes after the ones that exist, or every recorded set\ndigest changes. Precedence between sources when two name one skill is\na different order: repository, then user, then aiplex, then built-in\n([`Source::precedence`])."
         },
         "WithheldSkills": {
           "type": "object",
@@ -41195,6 +41214,33 @@
             "reason"
           ],
           "description": "A skill found and not staged, and why."
+        },
+        "AiplexPullAttribution": {
+          "type": "object",
+          "properties": {
+            "request_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Ledger `request_id` recorded when this skill bundle was pulled."
+            },
+            "backend": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Originating `[models.backends]` name used when pulling or forking this skill."
+            },
+            "access_point_url": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Normalized originating AIPlex access-point URL, when known."
+            }
+          },
+          "description": "Per-turn admitted pull attribution for a staged `aiplex:<name>` skill."
         },
         "ManagedWritten": {
           "type": "object",
@@ -47580,7 +47626,7 @@
               "items": {
                 "$ref": "#/$defs/SkillEntry"
               },
-              "description": "Every skill staged for the turn: built-in, the repository's and\nthe person's own (`user:` labels)."
+              "description": "Every skill staged for the turn: built-in, the repository's, the\nperson's own (`user:` labels) and shared AIPlex skills (`aiplex:` labels)."
             },
             "withheld": {
               "anyOf": [
@@ -47599,6 +47645,20 @@
                 "$ref": "#/$defs/WithheldSkill"
               },
               "description": "The person's own skills that were found and not staged, each with\nwhy: a bad bundle, a built-in's name, or a repository skill of the\nsame name staged before it."
+            },
+            "aiplex_withheld": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/WithheldSkill"
+              },
+              "description": "Shared AIPlex skills in `.branchyard/aiplex-skills/` that were not\nstaged, each with why (`quarantined`, `[skills]` policy gate, or\nshadowed by a repository or user skill)."
+            },
+            "aiplex_pulls": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/AiplexPullAttribution"
+              },
+              "description": "Admitted AIPlex pull provenance keyed by skill name for this turn."
             }
           },
           "required": [
@@ -47646,9 +47706,14 @@
               "type": "string",
               "const": "user",
               "description": "The person's own, from `~/.config/branchyard/skills/<name>/` on the\nmachine the branch runs on; reaches only the sessions they start."
+            },
+            {
+              "type": "string",
+              "const": "aiplex",
+              "description": "Pulled from an AIPlex access point into `.branchyard/aiplex-skills/<name>/`\nand gated by `[skills]` trust policy."
             }
           ],
-          "description": "Where a skill came from (`docs/skill-registry.md`, \"Sources\").\n\nThe declaration order is the order [`set_digest`] sorts entries in, so\na new source goes after the ones that exist, or every recorded set\ndigest changes. Precedence between sources when two name one skill is\na different order: repository, then user, then built-in\n([`Source::precedence`])."
+          "description": "Where a skill came from (`docs/skill-registry.md`, \"Sources\").\n\nThe declaration order is the order [`set_digest`] sorts entries in, so\na new source goes after the ones that exist, or every recorded set\ndigest changes. Precedence between sources when two name one skill is\na different order: repository, then user, then aiplex, then built-in\n([`Source::precedence`])."
         },
         "WithheldSkills": {
           "type": "object",
@@ -47688,6 +47753,33 @@
             "reason"
           ],
           "description": "A skill found and not staged, and why."
+        },
+        "AiplexPullAttribution": {
+          "type": "object",
+          "properties": {
+            "request_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Ledger `request_id` recorded when this skill bundle was pulled."
+            },
+            "backend": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Originating `[models.backends]` name used when pulling or forking this skill."
+            },
+            "access_point_url": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Normalized originating AIPlex access-point URL, when known."
+            }
+          },
+          "description": "Per-turn admitted pull attribution for a staged `aiplex:<name>` skill."
         },
         "ManagedWritten": {
           "type": "object",
@@ -60926,7 +61018,7 @@
               "items": {
                 "$ref": "#/$defs/SkillEntry"
               },
-              "description": "Every skill staged for the turn: built-in, the repository's and\nthe person's own (`user:` labels)."
+              "description": "Every skill staged for the turn: built-in, the repository's, the\nperson's own (`user:` labels) and shared AIPlex skills (`aiplex:` labels)."
             },
             "withheld": {
               "anyOf": [
@@ -60945,6 +61037,20 @@
                 "$ref": "#/$defs/WithheldSkill"
               },
               "description": "The person's own skills that were found and not staged, each with\nwhy: a bad bundle, a built-in's name, or a repository skill of the\nsame name staged before it."
+            },
+            "aiplex_withheld": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/WithheldSkill"
+              },
+              "description": "Shared AIPlex skills in `.branchyard/aiplex-skills/` that were not\nstaged, each with why (`quarantined`, `[skills]` policy gate, or\nshadowed by a repository or user skill)."
+            },
+            "aiplex_pulls": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/AiplexPullAttribution"
+              },
+              "description": "Admitted AIPlex pull provenance keyed by skill name for this turn."
             }
           },
           "required": [
@@ -60992,9 +61098,14 @@
               "type": "string",
               "const": "user",
               "description": "The person's own, from `~/.config/branchyard/skills/<name>/` on the\nmachine the branch runs on; reaches only the sessions they start."
+            },
+            {
+              "type": "string",
+              "const": "aiplex",
+              "description": "Pulled from an AIPlex access point into `.branchyard/aiplex-skills/<name>/`\nand gated by `[skills]` trust policy."
             }
           ],
-          "description": "Where a skill came from (`docs/skill-registry.md`, \"Sources\").\n\nThe declaration order is the order [`set_digest`] sorts entries in, so\na new source goes after the ones that exist, or every recorded set\ndigest changes. Precedence between sources when two name one skill is\na different order: repository, then user, then built-in\n([`Source::precedence`])."
+          "description": "Where a skill came from (`docs/skill-registry.md`, \"Sources\").\n\nThe declaration order is the order [`set_digest`] sorts entries in, so\na new source goes after the ones that exist, or every recorded set\ndigest changes. Precedence between sources when two name one skill is\na different order: repository, then user, then aiplex, then built-in\n([`Source::precedence`])."
         },
         "WithheldSkills": {
           "type": "object",
@@ -61034,6 +61145,33 @@
             "reason"
           ],
           "description": "A skill found and not staged, and why."
+        },
+        "AiplexPullAttribution": {
+          "type": "object",
+          "properties": {
+            "request_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Ledger `request_id` recorded when this skill bundle was pulled."
+            },
+            "backend": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Originating `[models.backends]` name used when pulling or forking this skill."
+            },
+            "access_point_url": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Normalized originating AIPlex access-point URL, when known."
+            }
+          },
+          "description": "Per-turn admitted pull attribution for a staged `aiplex:<name>` skill."
         },
         "ManagedWritten": {
           "type": "object",

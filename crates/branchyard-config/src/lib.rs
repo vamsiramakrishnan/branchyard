@@ -186,6 +186,83 @@ pub struct ProjectConfig {
     /// (docs/messaging.md): `[[messaging.kinds]]`.
     #[serde(default, skip_serializing_if = "MessagingConfig::is_empty")]
     pub messaging: MessagingConfig,
+    /// Shared AIPlex skills (`by skills pull | publish | share | fork`) and
+    /// fail-closed trust policy gates enforced at pull and before turn staging.
+    #[serde(default, skip_serializing_if = "SkillsConfig::is_empty")]
+    pub skills: SkillsConfig,
+}
+
+/// Allowed `min_trust_tier` values in `[skills]`. `"quarantined"` is never
+/// accepted as a minimum policy threshold and quarantined skills are always
+/// withheld fail-closed.
+pub const ALLOWED_MIN_TRUST_TIERS: &[&str] = &["unverified", "emerging", "trusted", "verified"];
+
+/// `[skills]`: AIPlex shared skill backend selection and fail-closed trust
+/// gates enforced both at `by skills pull` and before staging cached
+/// `aiplex:<name>` skills onto any turn.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsConfig {
+    /// Name of a `[models.backends.<name>]` entry with `control_plane = "aiplex"`.
+    /// When unset and exactly one AIPlex backend is configured, `by skills`
+    /// commands resolve to that backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    /// Minimum AIPlex trust tier required to pull or stage a shared skill:
+    /// `"unverified"`, `"emerging"`, `"trusted"`, or `"verified"`. Rejects
+    /// `"quarantined"` and unknown values fail-closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^(unverified|emerging|trusted|verified)$"))]
+    pub min_trust_tier: Option<String>,
+    /// Minimum deduplicated managed uses (`trust.deduplicated_uses`) required
+    /// to pull or stage a shared skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_verified_uses: Option<u64>,
+    /// Minimum distinct principals (`trust.distinct_non_owner_principals` or
+    /// `trust.distinct_principals`) required to pull or stage a shared skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_distinct_principals: Option<u64>,
+    /// Whether `trust.attested` must be `true` to pull or stage a shared skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_attested: Option<bool>,
+}
+
+impl SkillsConfig {
+    /// Whether no `[skills]` option is configured.
+    pub fn is_empty(&self) -> bool {
+        self == &SkillsConfig::default()
+    }
+
+    /// Validate `[skills]` settings fail-closed.
+    pub fn check(&self) -> Result<(), ConfigError> {
+        if let Some(backend) = &self.backend {
+            let trimmed = backend.trim();
+            if trimmed.is_empty()
+                || trimmed != backend
+                || backend.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err(ConfigError(
+                    "skills.backend: must be a non-empty backend name without whitespace".into(),
+                ));
+            }
+        }
+        if let Some(tier) = &self.min_trust_tier {
+            if tier == "quarantined" {
+                return Err(ConfigError(
+                    "skills.min_trust_tier: \"quarantined\" is not allowed; quarantined skills \
+                     are always withheld. Use one of unverified, emerging, trusted, verified"
+                        .into(),
+                ));
+            }
+            if !ALLOWED_MIN_TRUST_TIERS.contains(&tier.as_str()) {
+                return Err(ConfigError(format!(
+                    "skills.min_trust_tier: {tier:?} is not one of {}",
+                    ALLOWED_MIN_TRUST_TIERS.join(", ")
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// `[images]`: the default sandbox image of each provider, digest-pinned.
@@ -2110,7 +2187,10 @@ fn check_model_tag(key: &str, value: &str) -> Result<(), String> {
     {
         return Err(format!("tag key {key:?} must match [a-z0-9_]+"));
     }
-    if matches!(key, "by_branch" | "by_turn" | "by_harness" | "by_dag") {
+    if matches!(
+        key,
+        "by_branch" | "by_turn" | "by_harness" | "by_dag" | "by_skill_set" | "by_skills"
+    ) {
         return Err(format!(
             "tag key {key:?} is set by Branchyard's verified turn state and cannot be overridden"
         ));
@@ -3803,6 +3883,7 @@ impl ProjectConfig {
                 return fail("microsandbox.max_kept_minutes", "must be at least 1".into());
             }
         }
+        self.skills.check()?;
         Ok(())
     }
 
@@ -3968,8 +4049,20 @@ pub const REMOTE_VARIABLES: &[(&str, &str)] = &[
     ("remote.ca_file", "BRANCHYARD_CA_FILE"),
 ];
 
+fn skills_tier_rank(tier: &str) -> Option<u8> {
+    match tier {
+        "unverified" => Some(1),
+        "emerging" => Some(2),
+        "trusted" => Some(3),
+        "verified" => Some(4),
+        _ => None,
+    }
+}
+
 /// Merge layers, later ones winning key by key, then the variables `env`
-/// returns (only [`REMOTE_VARIABLES`] are asked for).
+/// returns (only [`REMOTE_VARIABLES`] are asked for). `[skills]` trust-floor
+/// thresholds merge monotonically so a project `branchyard.toml` can only
+/// tighten, never weaken, the user's `[skills]` policy.
 pub fn merge(
     layers: &[(Source, ProjectConfig)],
     env: impl Fn(&str) -> Option<String>,
@@ -3978,6 +4071,10 @@ pub fn merge(
     let mut sources = BTreeMap::new();
     let mut project_touches_model_commands = false;
     let mut merged_telemetry: Option<ModelTelemetryConfig> = None;
+    let mut skills_min_tier: Option<(String, Source)> = None;
+    let mut skills_min_uses: Option<(u64, Source)> = None;
+    let mut skills_min_principals: Option<(u64, Source)> = None;
+    let mut skills_require_attested: Option<(bool, Source)> = None;
     for (source, layer) in layers {
         if matches!(source, Source::Project { .. }) {
             project_touches_model_commands = layer.models.backends.values().any(|b| {
@@ -4003,6 +4100,47 @@ pub fn merge(
             }
             merged_telemetry = Some(next);
         }
+        if let Some(tier) = &layer.skills.min_trust_tier {
+            let replace = match &skills_min_tier {
+                None => true,
+                Some((prev, _)) => match (skills_tier_rank(prev), skills_tier_rank(tier)) {
+                    (Some(prev_r), Some(next_r)) => next_r >= prev_r,
+                    // Preserve invalid tier strings so `SkillsConfig::check` rejects fail-closed.
+                    (_, None) => true,
+                    (None, Some(_)) => false,
+                },
+            };
+            if replace {
+                skills_min_tier = Some((tier.clone(), source.clone()));
+            }
+        }
+        if let Some(uses) = layer.skills.min_verified_uses {
+            if skills_min_uses
+                .as_ref()
+                .is_none_or(|(prev, _)| uses >= *prev)
+            {
+                skills_min_uses = Some((uses, source.clone()));
+            }
+        }
+        if let Some(principals) = layer.skills.min_distinct_principals {
+            if skills_min_principals
+                .as_ref()
+                .is_none_or(|(prev, _)| principals >= *prev)
+            {
+                skills_min_principals = Some((principals, source.clone()));
+            }
+        }
+        if let Some(attested) = layer.skills.require_attested {
+            let replace = match &skills_require_attested {
+                None => true,
+                Some((prev, _)) => !*prev || attested,
+            };
+            if replace {
+                let effective =
+                    skills_require_attested.as_ref().is_some_and(|(p, _)| *p) || attested;
+                skills_require_attested = Some((effective, source.clone()));
+            }
+        }
         for (key, value) in layer.flatten() {
             flat.insert(key.clone(), value);
             sources.insert(key, source.clone());
@@ -4022,6 +4160,22 @@ pub fn merge(
     let mut config = ProjectConfig::unflatten(&flat)?;
     if let Some(tel) = merged_telemetry {
         config.models.telemetry = Some(tel);
+    }
+    if let Some((tier, src)) = skills_min_tier {
+        config.skills.min_trust_tier = Some(tier);
+        sources.insert("skills.min_trust_tier".to_owned(), src);
+    }
+    if let Some((uses, src)) = skills_min_uses {
+        config.skills.min_verified_uses = Some(uses);
+        sources.insert("skills.min_verified_uses".to_owned(), src);
+    }
+    if let Some((principals, src)) = skills_min_principals {
+        config.skills.min_distinct_principals = Some(principals);
+        sources.insert("skills.min_distinct_principals".to_owned(), src);
+    }
+    if let Some((attested, src)) = skills_require_attested {
+        config.skills.require_attested = Some(attested);
+        sources.insert("skills.require_attested".to_owned(), src);
     }
     let project_models_commands_digest = if project_touches_model_commands {
         config.models.commands_digest()
@@ -6633,5 +6787,87 @@ limit_tokens = 5000000
         assert_eq!(tel2.backend.as_deref(), Some("proj-ap"));
         assert_eq!(tel2.endpoint, None);
         assert!(eff2.project_models_commands_digest.is_some());
+    }
+
+    #[test]
+    fn skills_config_validates_fail_closed_and_merges_layers() {
+        for tier in ALLOWED_MIN_TRUST_TIERS {
+            let parsed = parse(&format!(
+                "[skills]\nbackend = \"aiplex\"\nmin_trust_tier = {tier:?}\n\
+                 min_verified_uses = 5\nmin_distinct_principals = 2\nrequire_attested = true\n"
+            ))
+            .unwrap();
+            assert_eq!(parsed.skills.backend.as_deref(), Some("aiplex"));
+            assert_eq!(parsed.skills.min_trust_tier.as_deref(), Some(*tier));
+            assert_eq!(parsed.skills.min_verified_uses, Some(5));
+            assert_eq!(parsed.skills.min_distinct_principals, Some(2));
+            assert_eq!(parsed.skills.require_attested, Some(true));
+        }
+
+        // Fail-closed rejection of "quarantined", unknown tiers, empty backend, and reserved tags.
+        let quarantined = parse("[skills]\nmin_trust_tier = \"quarantined\"\n").unwrap_err();
+        assert!(
+            quarantined
+                .to_string()
+                .contains("\"quarantined\" is not allowed"),
+            "{quarantined}"
+        );
+        let unknown = parse("[skills]\nmin_trust_tier = \"gold\"\n").unwrap_err();
+        assert!(
+            unknown.to_string().contains("skills.min_trust_tier"),
+            "{unknown}"
+        );
+        let empty_backend = parse("[skills]\nbackend = \"  \"\n").unwrap_err();
+        assert!(
+            empty_backend.to_string().contains("skills.backend"),
+            "{empty_backend}"
+        );
+        let reserved_tag = parse("[models.tags]\nby_skill_set = \"abc\"\n").unwrap_err();
+        assert!(
+            reserved_tag.to_string().contains("by_skill_set"),
+            "{reserved_tag}"
+        );
+
+        // Layer merging + Source tracking.
+        let user_layer = parse(
+            "[skills]\nbackend = \"user-ap\"\nmin_trust_tier = \"emerging\"\nmin_verified_uses = 3\n",
+        )
+        .unwrap();
+        let proj_layer =
+            parse("[skills]\nmin_trust_tier = \"trusted\"\nrequire_attested = true\n").unwrap();
+        let eff = merge(
+            &[
+                (
+                    Source::User {
+                        path: "/u/config.toml".into(),
+                    },
+                    user_layer,
+                ),
+                (
+                    Source::Project {
+                        path: "/p/branchyard.toml".into(),
+                    },
+                    proj_layer,
+                ),
+            ],
+            |_| None,
+        )
+        .unwrap();
+        assert_eq!(eff.config.skills.backend.as_deref(), Some("user-ap"));
+        assert_eq!(eff.config.skills.min_trust_tier.as_deref(), Some("trusted"));
+        assert_eq!(eff.config.skills.min_verified_uses, Some(3));
+        assert_eq!(eff.config.skills.require_attested, Some(true));
+        assert_eq!(
+            eff.sources.get("skills.backend"),
+            Some(&Source::User {
+                path: "/u/config.toml".into()
+            })
+        );
+        assert_eq!(
+            eff.sources.get("skills.min_trust_tier"),
+            Some(&Source::Project {
+                path: "/p/branchyard.toml".into()
+            })
+        );
     }
 }

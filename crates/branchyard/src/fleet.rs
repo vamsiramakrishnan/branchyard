@@ -1023,31 +1023,51 @@ impl Rng {
         (-2.0 * u.ln()).sqrt() * (2.0 * std::f64::consts::PI * v).cos()
     }
 
-    /// Gamma(shape, 1), Marsaglia and Tsang; boosted for shape < 1.
+    /// Gamma(shape, 1), Marsaglia and Tsang; non-recursively boosted for
+    /// `shape < 1` over clamped finite `[1e-3, 1e6]`.
     fn gamma(&mut self, shape: f64) -> f64 {
-        if shape < 1.0 {
-            return self.gamma(shape + 1.0) * self.uniform().powf(1.0 / shape);
-        }
-        let d = shape - 1.0 / 3.0;
+        let shape = clean_beta_shape(shape);
+        let boosted = if shape < 1.0 { shape + 1.0 } else { shape };
+        let d = boosted - 1.0 / 3.0;
         let c = 1.0 / (9.0 * d).sqrt();
-        loop {
+        let base = loop {
             let x = self.normal();
+            if !x.is_finite() {
+                continue;
+            }
             let v = (1.0 + c * x).powi(3);
-            if v <= 0.0 {
+            if !v.is_finite() || v <= 0.0 {
                 continue;
             }
             let u = self.uniform();
             if u.ln() < 0.5 * x * x + d - d * v + d * v.ln() {
-                return d * v;
+                break d * v;
             }
+        };
+        if shape < 1.0 {
+            base * self.uniform().powf(1.0 / shape)
+        } else {
+            base
         }
     }
 
-    /// Beta(a, b).
+    /// Beta(a, b) with sanitized finite shape bounds `[1e-3, 1e6]` and
+    /// zero/overflow fallback to the distribution mean `a / (a + b)`.
     pub fn beta(&mut self, a: f64, b: f64) -> f64 {
+        let a = clean_beta_shape(a);
+        let b = clean_beta_shape(b);
         let x = self.gamma(a);
         let y = self.gamma(b);
-        x / (x + y)
+        let denom = x + y;
+        if denom == 0.0 || !denom.is_finite() {
+            return (a / (a + b)).clamp(0.0, 1.0);
+        }
+        let sample = x / denom;
+        if sample.is_finite() {
+            sample.clamp(0.0, 1.0)
+        } else {
+            (a / (a + b)).clamp(0.0, 1.0)
+        }
     }
 }
 
@@ -1114,6 +1134,146 @@ fn over_budget(max_usd: Option<f64>, stats: Option<&CandidateStats>) -> Option<S
     }
 }
 
+/// Maximum total pseudocount weight (`alpha0 + beta0 - 2.0 <= 10.0`, i.e., up
+/// to `10.0` effective managed runs on top of the uniform `(1.0, 1.0)` Laplace
+/// prior) seeded from an AIPlex `AgentPlex` [`crate::aiplex_sync::TrustSummary`]
+/// so local repository outcomes continue to dominate quickly.
+pub const MAX_TRUST_PRIOR_WEIGHT: f64 = 10.0;
+
+const MIN_BETA_SHAPE: f64 = 1e-3;
+const MAX_BETA_SHAPE: f64 = 1e6;
+
+fn clean_beta_shape(v: f64) -> f64 {
+    if v.is_finite() && v > 0.0 {
+        v.clamp(MIN_BETA_SHAPE, MAX_BETA_SHAPE)
+    } else {
+        1.0
+    }
+}
+
+fn deserialize_beta_shape<'de, D>(deserializer: D) -> Result<f64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = f64::deserialize(deserializer)?;
+    Ok(clean_beta_shape(raw))
+}
+
+/// Beta conjugate prior `Beta(alpha0, beta0)` for a fleet candidate's success
+/// rate before local repository outcomes are observed. Defaults to the uniform
+/// Laplace prior `(1.0, 1.0)` (`expected = 0.5`).
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BetaPrior {
+    /// Prior success shape parameter (`> 0.0`).
+    #[serde(deserialize_with = "deserialize_beta_shape")]
+    pub alpha0: f64,
+    /// Prior failure shape parameter (`> 0.0`).
+    #[serde(deserialize_with = "deserialize_beta_shape")]
+    pub beta0: f64,
+}
+
+impl Default for BetaPrior {
+    fn default() -> Self {
+        BetaPrior {
+            alpha0: 1.0,
+            beta0: 1.0,
+        }
+    }
+}
+
+impl BetaPrior {
+    /// Construct a sanitized prior, clamping finite positive shapes into
+    /// `[1e-3, 1e6]` and defaulting non-positive or non-finite shapes to `1.0`.
+    pub fn new(alpha0: f64, beta0: f64) -> Self {
+        BetaPrior {
+            alpha0: clean_beta_shape(alpha0),
+            beta0: clean_beta_shape(beta0),
+        }
+    }
+
+    /// Derive a bounded informed cold-start prior from a server-verified AIPlex
+    /// [`crate::aiplex_sync::TrustSummary`]. Quarantined or unverified
+    /// zero-use summaries fall back cleanly: quarantined gets a conservative
+    /// `(1.0, 1.0 + MAX_TRUST_PRIOR_WEIGHT)` prior, zero-use unverified stays
+    /// `(1.0, 1.0)`, and managed summaries add at most
+    /// [`MAX_TRUST_PRIOR_WEIGHT`] pseudocounts scaled by `deduplicated_uses`
+    /// and `success_rate` (or `trust_score`).
+    pub fn from_aiplex_trust(trust: &crate::aiplex_sync::TrustSummary) -> Self {
+        if trust.is_quarantined() {
+            return BetaPrior::new(1.0, 1.0 + MAX_TRUST_PRIOR_WEIGHT);
+        }
+        let weight = (trust.deduplicated_uses as f64).min(MAX_TRUST_PRIOR_WEIGHT);
+        if weight <= 0.0 {
+            return BetaPrior::default();
+        }
+        let default_rate = match trust.tier {
+            crate::aiplex_sync::TrustTier::Quarantined => 0.0,
+            crate::aiplex_sync::TrustTier::Unverified => 0.5,
+            crate::aiplex_sync::TrustTier::Emerging => 0.65,
+            crate::aiplex_sync::TrustTier::Trusted => 0.80,
+            crate::aiplex_sync::TrustTier::Verified => 0.90,
+        };
+        let rate = trust
+            .success_rate
+            .or(trust.trust_score)
+            .filter(|r| r.is_finite())
+            .map_or(default_rate, |r| r.clamp(0.0, 1.0));
+        BetaPrior::new(1.0 + weight * rate, 1.0 + weight * (1.0 - rate))
+    }
+
+    /// Whether this prior differs from the uninformative `(1.0, 1.0)` default.
+    pub fn is_informed(&self) -> bool {
+        let p = BetaPrior::new(self.alpha0, self.beta0);
+        (p.alpha0 - 1.0).abs() > 1e-9 || (p.beta0 - 1.0).abs() > 1e-9
+    }
+
+    /// Posterior mean `(alpha0 + successes) / (alpha0 + beta0 + successes + failures)`.
+    pub fn posterior_mean(&self, successes: f64, failures: f64) -> f64 {
+        let p = BetaPrior::new(self.alpha0, self.beta0);
+        let s = if successes.is_finite() && successes >= 0.0 {
+            successes
+        } else {
+            0.0
+        };
+        let f = if failures.is_finite() && failures >= 0.0 {
+            failures
+        } else {
+            0.0
+        };
+        let denom = p.alpha0 + p.beta0 + s + f;
+        if denom <= 0.0 || !denom.is_finite() {
+            0.5
+        } else {
+            ((p.alpha0 + s) / denom).clamp(0.0, 1.0)
+        }
+    }
+}
+
+/// Look up a candidate's [`BetaPrior`] in `priors` by full `candidate.label()`
+/// first, then by `candidate.harness`, sanitizing shapes and defaulting to `(1.0, 1.0)`.
+pub(crate) fn candidate_prior(
+    priors: &BTreeMap<String, BetaPrior>,
+    candidate: &FleetCandidate,
+) -> BetaPrior {
+    priors
+        .get(&candidate.label())
+        .or_else(|| priors.get(&candidate.harness))
+        .map(|p| BetaPrior::new(p.alpha0, p.beta0))
+        .unwrap_or_default()
+}
+
+/// Inputs to [`plan_with_priors`].
+pub(crate) struct PlanInput<'a> {
+    pub kind: TaskKind,
+    pub kind_source: &'a str,
+    pub matched: Vec<String>,
+    pub entry_name: &'a str,
+    pub entry: &'a FleetEntry,
+    pub history: &'a [CandidateStats],
+    pub priors: &'a BTreeMap<String, BetaPrior>,
+}
+
 /// Choose `attempts` candidates from `entry`: each available and within
 /// budget; with probability `entry.exploration` one at random, otherwise
 /// the highest draw from Beta(1 + successes, 1 + failures) of its recorded
@@ -1121,6 +1281,7 @@ fn over_budget(max_usd: Option<f64>, stats: Option<&CandidateStats>) -> Option<S
 /// picks without replacement; more attempts than candidates start another
 /// round.
 #[allow(clippy::too_many_arguments)] // ratchet: branchyard
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn plan(
     kind: TaskKind,
     kind_source: &str,
@@ -1132,6 +1293,39 @@ pub(crate) fn plan(
     attempts: u32,
     seed: u64,
 ) -> Result<Route, Error> {
+    plan_with_priors(
+        PlanInput {
+            kind,
+            kind_source,
+            matched,
+            entry_name,
+            entry,
+            history,
+            priors: &BTreeMap::new(),
+        },
+        available,
+        attempts,
+        seed,
+    )
+}
+
+/// [`plan`], seeding each candidate's Thompson-sampling Beta distribution with
+/// its informed [`BetaPrior`] in `input.priors` (`Beta(alpha0 + successes, beta0 + failures)`).
+pub(crate) fn plan_with_priors(
+    input: PlanInput<'_>,
+    available: Availability<'_>,
+    attempts: u32,
+    seed: u64,
+) -> Result<Route, Error> {
+    let PlanInput {
+        kind,
+        kind_source,
+        matched,
+        entry_name,
+        entry,
+        history,
+        priors,
+    } = input;
     let mut rng = Rng::new(seed);
     let find = |c: &FleetCandidate| {
         history.iter().find(|s| {
@@ -1182,9 +1376,11 @@ pub(crate) fn plan(
         } else {
             let mut best: Option<(usize, f64)> = None;
             for (at, index) in pool.iter().enumerate() {
-                let stats = find(&entry.candidates[*index]);
+                let cand = &entry.candidates[*index];
+                let stats = find(cand);
                 let (s, f) = stats.map_or((0.0, 0.0), |s| (s.successes, s.failures));
-                let draw = rng.beta(1.0 + s, 1.0 + f);
+                let prior = candidate_prior(priors, cand);
+                let draw = rng.beta(prior.alpha0 + s, prior.beta0 + f);
                 if best.is_none_or(|(_, top)| draw > top) {
                     best = Some((at, draw));
                 }
@@ -1192,13 +1388,26 @@ pub(crate) fn plan(
             let Some((at, draw)) = best else {
                 return Err(Error::State("the candidate pool is empty".into()));
             };
-            let stats = find(&entry.candidates[pool[at]]);
-            let history = match stats {
-                Some(s) if s.runs > 0 => format!(
+            let picked_cand = &entry.candidates[pool[at]];
+            let stats = find(picked_cand);
+            let prior = candidate_prior(priors, picked_cand);
+            let history = match (stats, prior.is_informed()) {
+                (Some(s), true) if s.runs > 0 => format!(
+                    "{} recorded {kind} outcome{}, {:.1} successes + informed prior {:.2}",
+                    s.runs,
+                    if s.runs == 1 { "" } else { "s" },
+                    s.successes,
+                    prior.posterior_mean(0.0, 0.0)
+                ),
+                (Some(s), false) if s.runs > 0 => format!(
                     "{} recorded {kind} outcome{}, {:.1} successes",
                     s.runs,
                     if s.runs == 1 { "" } else { "s" },
                     s.successes
+                ),
+                (_, true) => format!(
+                    "no recorded {kind} outcomes; informed AIPlex prior {:.2}",
+                    prior.posterior_mean(0.0, 0.0)
                 ),
                 _ => format!("no recorded {kind} outcomes"),
             };
@@ -1381,6 +1590,7 @@ pub(crate) fn route(
         ))
     })?;
     let history = stats(&yard.store().outcomes().outcomes(Some(kind))?);
+    let priors = yard.fleet_priors();
     let notes = std::sync::Mutex::new(Vec::<String>::new());
     let note = |text: String| {
         let mut seen = notes.lock_recovering("route notes");
@@ -1399,13 +1609,16 @@ pub(crate) fn route(
             &note,
         ),
     };
-    let mut route = plan(
-        kind,
-        source,
-        matched,
-        entry_name,
-        entry,
-        &history,
+    let mut route = plan_with_priors(
+        PlanInput {
+            kind,
+            kind_source: source,
+            matched,
+            entry_name,
+            entry,
+            history: &history,
+            priors: &priors,
+        },
         &available,
         attempts.or(how.attempts).unwrap_or(entry.attempts).max(1),
         how.seed.unwrap_or_else(fresh_seed),
@@ -1639,6 +1852,7 @@ pub(crate) fn advise(
         }
     }
     let rows = yard.store().outcomes().outcomes(Some(kind))?;
+    let priors = yard.fleet_priors();
     let history: Vec<CandidateStats> = candidates
         .iter()
         .filter_map(|c| pooled(&rows, kind, c))
@@ -1658,11 +1872,19 @@ pub(crate) fn advise(
     };
     let mut advised = Vec::new();
     let mut eligible = Vec::new();
+    let mut any_informed_prior = false;
     for candidate in &candidates {
         let stats = history
             .iter()
             .find(|s| candidate.same_arm(&s.harness, s.model.as_deref(), s.effort.as_deref()))
             .cloned();
+        let prior = candidate_prior(&priors, candidate);
+        if prior.is_informed() {
+            any_informed_prior = true;
+        }
+        let (s, f) = stats
+            .as_ref()
+            .map_or((0.0, 0.0), |st| (st.successes, st.failures));
         let reason = allowed(candidate)
             .and_then(|()| {
                 availability(
@@ -1683,7 +1905,7 @@ pub(crate) fn advise(
             candidate: candidate.clone(),
             available: reason.is_none(),
             reason,
-            expected: stats.as_ref().map_or(0.5, CandidateStats::expected),
+            expected: prior.posterior_mean(s, f),
             stats,
         });
     }
@@ -1700,13 +1922,16 @@ pub(crate) fn advise(
                 },
                 ..FleetEntry::default()
             };
-            plan(
-                kind,
-                source,
-                matched.clone(),
-                &entry,
-                &among,
-                &history,
+            plan_with_priors(
+                PlanInput {
+                    kind,
+                    kind_source: source,
+                    matched: matched.clone(),
+                    entry_name: &entry,
+                    entry: &among,
+                    history: &history,
+                    priors: &priors,
+                },
                 &|_| Ok(()),
                 1,
                 seed,
@@ -1719,10 +1944,17 @@ pub(crate) fn advise(
     let risk = risk_words(prompt);
     let mut notes = Vec::new();
     if history.is_empty() {
-        notes.push(format!(
-            "no recorded {kind} outcomes in this repository: every P(OK) is the 0.50 prior, so \
-             prefer the cheapest candidate that can do the work, and say why"
-        ));
+        if any_informed_prior {
+            notes.push(format!(
+                "no recorded {kind} outcomes in this repository: candidates with AIPlex trust \
+                 data use informed Beta priors"
+            ));
+        } else {
+            notes.push(format!(
+                "no recorded {kind} outcomes in this repository: every P(OK) is the 0.50 prior, so \
+                 prefer the cheapest candidate that can do the work, and say why"
+            ));
+        }
     }
     if !risk.is_empty() {
         notes.push(format!(

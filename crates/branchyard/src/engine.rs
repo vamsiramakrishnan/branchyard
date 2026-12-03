@@ -793,9 +793,17 @@ fn run(
         .user_skills
         .as_deref()
         .map(|dir| crate::skills::user_for_turn(dir, &skills));
+    let aiplex_cache = crate::aiplex_sync::cache_dir(turn.yard.root());
+    let aiplex_skills = crate::skills::aiplex_for_turn(
+        &aiplex_cache,
+        &turn.yard.skills_policy(),
+        &skills,
+        user_skills.as_ref(),
+    );
     let sources = crate::manifest::Sources {
         repository: &skills,
         user: user_skills.as_ref(),
+        aiplex: Some(&aiplex_skills),
     };
     let manifest = crate::manifest::settle(
         turn.yard,
@@ -909,6 +917,50 @@ fn run(
         },
         None => None,
     };
+    // Active skill-set digest (`by_skill_set`) and mounted AIPlex skill labels
+    // (`by_skills`) forwarded in `X-AIPlex-Tags` on every downstream LLM call,
+    // matching `Activity::Provisioned`'s `skills.set` digest.
+    let by_skill_set = {
+        let spec = scoped.provision.as_ref();
+        let choice = crate::capabilities::Choice {
+            chosen: spec.and_then(|p| p.skills.as_deref()),
+            allowed: spec.and_then(|p| p.allowed_skills.as_deref()),
+            mount_ready: crate::providers::of(record.provider.as_ref())
+                .mounts_ready_skills(turn.yard),
+        };
+        let staged = choice.staged().ok().flatten();
+        let staged_built_in: Vec<branchyard_provision::skillset::SkillEntry> =
+            crate::capabilities::catalogued()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|skill| staged.as_ref().is_none_or(|set| set.contains(skill.name)))
+                .map(branchyard_provision::skillset::built_in_entry)
+                .collect();
+        let turn_set = crate::skills::skill_set_with_aiplex(
+            staged_built_in,
+            &skills,
+            user_skills.as_ref(),
+            Some(&aiplex_skills),
+        );
+        let has_active_skills = choice.chosen.is_some()
+            || matches!(skills, crate::skills::ForTurn::Staged(ref s) if !s.skills.is_empty())
+            || user_skills.as_ref().is_some_and(|u| !u.skills.is_empty())
+            || !aiplex_skills.skills.is_empty();
+        has_active_skills.then(|| turn_set.set.get(..12).unwrap_or(&turn_set.set).to_owned())
+    };
+    let by_skills = {
+        let names: Vec<String> = aiplex_skills
+            .skills
+            .iter()
+            .map(|s| {
+                branchyard_provision::skillset::label(
+                    branchyard_provision::skillset::Source::Aiplex,
+                    &s.skill.name,
+                )
+            })
+            .collect();
+        (!names.is_empty()).then(|| names.join("+"))
+    };
     // The model gateway, on the same token when the turn has one; it
     // stops when this function returns, after the harness is gone.
     let models = match crate::models::prepare(
@@ -922,6 +974,8 @@ fn run(
             reserved: delegation::reserved(&store, record),
             trace_parent: turn.options.trace_parent.as_deref(),
             actor: turn.options.actor.as_ref(),
+            by_skill_set: by_skill_set.as_deref(),
+            by_skills: by_skills.as_deref(),
         },
     ) {
         Ok(models) => models,
@@ -1035,6 +1089,7 @@ fn run(
             assignment: assignment.as_deref(),
             skills: &skills,
             user_skills: user_skills.as_ref(),
+            aiplex_skills: Some(&aiplex_skills),
             manifest: record.home.as_ref().map(|_| manifest_digest.as_str()),
             manifest_written,
             allowed_skills: turn.options.allowed_skills.as_deref(),

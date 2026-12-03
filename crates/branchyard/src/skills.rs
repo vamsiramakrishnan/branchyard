@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 
 use branchyard_provision::skillset;
 pub use branchyard_provision::skillset::{
-    frontmatter, reserved, Frontmatter, Skill, SkillEntry, Source,
+    check_name, frontmatter, reserved, Frontmatter, Skill, SkillEntry, Source,
 };
 use branchyard_workspace::Git;
 use serde::{Deserialize, Serialize};
@@ -153,6 +153,85 @@ pub struct BranchSkills {
     pub withheld: Option<String>,
 }
 
+/// One verified shared AIPlex skill ready to stage under `aiplex/<name>/`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AiplexSkill {
+    /// Checked skill files and `BLAKE3` digest.
+    pub skill: Skill,
+    /// Sidecar metadata (`version`, `aiplex_digest`, `owner`, `trust`, `request_id`).
+    pub meta: crate::aiplex_sync::AiplexSkillMeta,
+}
+
+impl AiplexSkill {
+    /// Its [`SkillEntry`] under [`Source::Aiplex`].
+    pub fn entry(&self) -> SkillEntry {
+        self.skill.entry(Source::Aiplex)
+    }
+
+    /// Bounded server-verified discovery boost (`1.0..=1.3`) from `meta.trust`.
+    pub fn ranking_boost(&self) -> f64 {
+        self.meta
+            .trust
+            .as_ref()
+            .map_or(1.0, crate::aiplex_sync::TrustSummary::ranking_boost)
+    }
+}
+
+/// A cached AIPlex skill whose `aiplex-meta.json` passed `[skills]` trust
+/// policy, but whose on-disk files were locally tampered with so they no
+/// longer match `meta.branchyard_digest` or `meta.aiplex_digest`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TamperedAiplexSkill {
+    /// Skill directory name.
+    pub name: String,
+    /// Admitted `branchyard_digest` from `aiplex-meta.json`.
+    pub expected_digest: String,
+    /// Actual `BLAKE3` digest found on disk (or `"tampered"` when unreadable
+    /// or canonical SHA-256 mismatched).
+    pub found_digest: String,
+    /// Explanation surfaced in `bundle_mismatch`.
+    pub reason: String,
+}
+
+/// Shared AIPlex skills read from `.branchyard/aiplex-skills/` for a turn or
+/// registry query.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AiplexSet {
+    /// Verified, policy-passing skills staged under `aiplex/<name>/`, in name order.
+    pub skills: Vec<AiplexSkill>,
+    /// Skills withheld by `[skills]` policy, quarantine, shadowing, reserved
+    /// name, or missing metadata sidecar.
+    pub withheld: Vec<WithheldSkill>,
+    /// Optional metadata sidecar for withheld skills, so `by skills ls` and
+    /// `by skills show` still report their `trust` and `owner`.
+    pub withheld_meta: BTreeMap<String, crate::aiplex_sync::AiplexSkillMeta>,
+    /// Cached skills whose on-disk files were locally tampered with, caught
+    /// fail-closed by `bundles::verify_custom` (`bundle_mismatch`).
+    pub tampered: Vec<TamperedAiplexSkill>,
+}
+
+impl AiplexSet {
+    /// Each staged skill's [`SkillEntry`] under [`Source::Aiplex`].
+    pub fn entries(&self) -> Vec<SkillEntry> {
+        self.skills.iter().map(AiplexSkill::entry).collect()
+    }
+}
+
+/// Per-turn admitted pull attribution for a staged `aiplex:<name>` skill.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiplexPullAttribution {
+    /// Ledger `request_id` recorded when this skill bundle was pulled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// Originating `[models.backends]` name used when pulling or forking this skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    /// Normalized originating AIPlex access-point URL, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_point_url: Option<String>,
+}
+
 /// The skills a turn ran with, as its `Provisioned` activity records them
 /// on every turn, changed on disk or not.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -161,8 +240,8 @@ pub struct SkillSet {
     /// BLAKE3 over `entries`' sources, names and digests, in source and
     /// name order.
     pub set: String,
-    /// Every skill staged for the turn: built-in, the repository's and
-    /// the person's own (`user:` labels).
+    /// Every skill staged for the turn: built-in, the repository's, the
+    /// person's own (`user:` labels) and shared AIPlex skills (`aiplex:` labels).
     pub entries: Vec<SkillEntry>,
     /// The repository's skills that were found and not staged, and why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -172,6 +251,14 @@ pub struct SkillSet {
     /// same name staged before it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub user_withheld: Vec<WithheldSkill>,
+    /// Shared AIPlex skills in `.branchyard/aiplex-skills/` that were not
+    /// staged, each with why (`quarantined`, `[skills]` policy gate, or
+    /// shadowed by a repository or user skill).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aiplex_withheld: Vec<WithheldSkill>,
+    /// Admitted AIPlex pull provenance keyed by skill name for this turn.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aiplex_pulls: BTreeMap<String, AiplexPullAttribution>,
 }
 
 /// Repository skills a turn did not stage.
@@ -551,10 +638,21 @@ pub(crate) fn for_turn(root: &Path, skills: Option<&BranchSkills>) -> ForTurn {
 
 /// The record of a turn that staged `built_in`, what `repository` says,
 /// and the person's own `user` skills when the branch has a folder.
+#[cfg(test)]
 pub(crate) fn skill_set(
     built_in: Vec<SkillEntry>,
     repository: &ForTurn,
     user: Option<&UserSet>,
+) -> SkillSet {
+    skill_set_with_aiplex(built_in, repository, user, None)
+}
+
+/// [`skill_set`] also including shared AIPlex skills (`aiplex`).
+pub(crate) fn skill_set_with_aiplex(
+    built_in: Vec<SkillEntry>,
+    repository: &ForTurn,
+    user: Option<&UserSet>,
+    aiplex: Option<&AiplexSet>,
 ) -> SkillSet {
     let mut entries = built_in;
     let withheld = match repository {
@@ -572,11 +670,42 @@ pub(crate) fn skill_set(
         }
         None => Vec::new(),
     };
+    let mut aiplex_pulls = BTreeMap::new();
+    let aiplex_withheld = match aiplex {
+        Some(aiplex) => {
+            entries.extend(aiplex.entries());
+            for item in &aiplex.skills {
+                let req_id = item
+                    .meta
+                    .request_id
+                    .as_deref()
+                    .filter(|id| crate::models::gateway::request_id_ok(id))
+                    .map(str::to_owned);
+                if req_id.is_some()
+                    || item.meta.backend.is_some()
+                    || item.meta.access_point_url.is_some()
+                {
+                    aiplex_pulls.insert(
+                        item.skill.name.clone(),
+                        AiplexPullAttribution {
+                            request_id: req_id,
+                            backend: item.meta.backend.clone(),
+                            access_point_url: item.meta.access_point_url.clone(),
+                        },
+                    );
+                }
+            }
+            aiplex.withheld.clone()
+        }
+        None => Vec::new(),
+    };
     SkillSet {
         set: skillset::set_digest(&entries),
         entries,
         withheld,
         user_withheld,
+        aiplex_withheld,
+        aiplex_pulls,
     }
 }
 
@@ -716,6 +845,295 @@ pub(crate) fn user_for_turn(dir: &Path, repository: &ForTurn) -> UserSet {
             });
         } else {
             kept.push(skill);
+        }
+    }
+    set.skills = kept;
+    set.withheld.sort_by(|a, b| a.name.cmp(&b.name));
+    set
+}
+
+/// Discover any skill names under `dir` (`.branchyard/aiplex-skills`) that are
+/// tracked in the enclosing git repository's index or `HEAD` tree.
+fn git_tracked_aiplex_skills(dir: &Path) -> std::collections::BTreeSet<String> {
+    let mut tracked = std::collections::BTreeSet::new();
+    for args in [
+        &["ls-files", "-z", "--", "."][..],
+        &["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", "."][..],
+    ] {
+        let Ok(out) = git(dir).args(args).run_bytes() else {
+            continue;
+        };
+        for record in out.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+            let rel = String::from_utf8_lossy(record);
+            if let Some(first) = rel.split('/').next().filter(|s| !s.is_empty()) {
+                tracked.insert(first.to_owned());
+            }
+        }
+    }
+    tracked
+}
+
+/// Read cached AIPlex skills under `dir` (`.branchyard/aiplex-skills/`),
+/// enforcing `policy` fail-closed, refusing git-tracked or receiptless cache
+/// entries, and verifying `meta.aiplex_digest`, `meta.trust.digest`, and
+/// `meta.branchyard_digest` (`BLAKE3`).
+pub fn read_aiplex(dir: &Path, policy: &crate::aiplex_sync::SkillsTrustPolicy) -> AiplexSet {
+    let mut set = AiplexSet::default();
+    let listing = match std::fs::read_dir(dir) {
+        Ok(listing) => listing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return set,
+        Err(error) => {
+            set.withheld.push(WithheldSkill {
+                name: "*".into(),
+                reason: format!("{} could not be read: {error}", dir.display()),
+            });
+            return set;
+        }
+    };
+    let mut names: Vec<(String, PathBuf)> = Vec::new();
+    for entry in listing.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        names.push((name, entry.path()));
+    }
+    if names.is_empty() {
+        return set;
+    }
+    names.sort();
+    let git_tracked = git_tracked_aiplex_skills(dir);
+    for (name, path) in names {
+        let Ok(fs_meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if fs_meta.file_type().is_symlink() {
+            set.withheld.push(WithheldSkill {
+                name,
+                reason: "is a symbolic link; cached AIPlex skills must be plain directories".into(),
+            });
+            continue;
+        }
+        if !fs_meta.is_dir() {
+            continue;
+        }
+        if skillset::reserved(&name) {
+            set.withheld.push(WithheldSkill {
+                reason: format!("{name} is a built-in skill's name, which is reserved"),
+                name,
+            });
+            continue;
+        }
+        if git_tracked.contains(&name) {
+            set.withheld.push(WithheldSkill {
+                name,
+                reason: "tracked in git; .branchyard/aiplex-skills must be pulled locally via \
+                         `by skills pull`, never committed to a repository"
+                    .into(),
+            });
+            continue;
+        }
+        let meta = match crate::aiplex_sync::read_cached_meta(dir, &name) {
+            Ok(meta) => meta,
+            Err(why) => {
+                set.withheld.push(WithheldSkill { name, reason: why });
+                continue;
+            }
+        };
+        match crate::aiplex_sync::verify_pull_receipt(dir, &name, &meta) {
+            crate::aiplex_sync::PullReceiptState::Verified => {}
+            crate::aiplex_sync::PullReceiptState::Missing => {
+                set.withheld.push(WithheldSkill {
+                    name,
+                    reason: "untrusted worktree cache entry without a local `by skills pull` \
+                             receipt; run `by skills pull` to verify from AIPlex"
+                        .into(),
+                });
+                continue;
+            }
+            crate::aiplex_sync::PullReceiptState::Tampered {
+                expected_branchyard_digest,
+            } => {
+                set.tampered.push(TamperedAiplexSkill {
+                    name,
+                    expected_digest: expected_branchyard_digest,
+                    found_digest: meta.branchyard_digest,
+                    reason: "the cached aiplex-meta.json sidecar does not match the local pull \
+                             receipt"
+                        .into(),
+                });
+                continue;
+            }
+        }
+        if !crate::aiplex_sync::valid_sha256_digest(&meta.aiplex_digest) {
+            set.tampered.push(TamperedAiplexSkill {
+                name,
+                expected_digest: meta.branchyard_digest,
+                found_digest: format!("invalid-sha256:{}", meta.aiplex_digest),
+                reason: "the cached aiplex-meta.json sidecar has an invalid sha256:<64hex> \
+                         aiplex_digest"
+                    .into(),
+            });
+            continue;
+        }
+        if let Some(t) = &meta.trust {
+            if !t.digest.is_empty() && t.digest != meta.aiplex_digest {
+                set.tampered.push(TamperedAiplexSkill {
+                    name,
+                    expected_digest: meta.branchyard_digest,
+                    found_digest: format!("mismatched-trust-digest:{}", t.digest),
+                    reason: "the cached AIPlex skill trust summary digest does not match \
+                             aiplex_digest"
+                        .into(),
+                });
+                continue;
+            }
+        }
+        if let Err(why) = policy.evaluate(meta.trust.as_ref()) {
+            set.withheld_meta.insert(name.clone(), meta);
+            set.withheld.push(WithheldSkill {
+                name,
+                reason: format!("withheld by [skills] trust policy: {why}"),
+            });
+            continue;
+        }
+        match crate::aiplex_sync::read_cached_files(&name, &path) {
+            Ok((skill, canonical)) => {
+                let trust_digest_mismatch = meta
+                    .trust
+                    .as_ref()
+                    .is_some_and(|t| !t.digest.is_empty() && t.digest != canonical);
+                if canonical != meta.aiplex_digest
+                    || skill.digest != meta.branchyard_digest
+                    || trust_digest_mismatch
+                {
+                    let found_digest = if skill.digest != meta.branchyard_digest {
+                        skill.digest
+                    } else if trust_digest_mismatch {
+                        format!(
+                            "mismatched-trust-digest:{}",
+                            meta.trust.as_ref().map_or("", |t| t.digest.as_str())
+                        )
+                    } else {
+                        format!("tampered-sha256:{canonical}")
+                    };
+                    set.tampered.push(TamperedAiplexSkill {
+                        name,
+                        expected_digest: meta.branchyard_digest,
+                        found_digest,
+                        reason: "the cached AIPlex skill files in .branchyard/aiplex-skills do \
+                                 not match their verified sidecar digests"
+                            .into(),
+                    });
+                } else {
+                    set.skills.push(AiplexSkill { skill, meta });
+                }
+            }
+            Err(why) => {
+                set.tampered.push(TamperedAiplexSkill {
+                    name,
+                    expected_digest: meta.branchyard_digest,
+                    found_digest: "tampered".into(),
+                    reason: format!(
+                        "the cached AIPlex skill in .branchyard/aiplex-skills was modified or \
+                         corrupted: {why}"
+                    ),
+                });
+            }
+        }
+    }
+    set
+}
+
+/// Cached AIPlex skills for one turn: [`read_aiplex`] over `dir` under `policy`,
+/// precedence (`Repository > User > Aiplex > BuiltIn`), and graceful trimming
+/// to fit [`skillset::DETAIL_INDEX_BUDGET`] (`8,192` bytes).
+pub(crate) fn aiplex_for_turn(
+    dir: &Path,
+    policy: &crate::aiplex_sync::SkillsTrustPolicy,
+    repository: &ForTurn,
+    user: Option<&UserSet>,
+) -> AiplexSet {
+    let mut set = read_aiplex(dir, policy);
+    let (repo_skills, commit): (&[Skill], &str) = match repository {
+        ForTurn::Staged(s) => (&s.skills, s.commit.as_str()),
+        ForTurn::Nothing | ForTurn::Withheld(_) => (&[], ""),
+    };
+    let user_skills: &[Skill] = user.map_or(&[], |u| &u.skills);
+    let repo_names: Vec<&str> = repo_skills.iter().map(|sk| sk.name.as_str()).collect();
+    let user_names: Vec<&str> = user_skills.iter().map(|sk| sk.name.as_str()).collect();
+    let mut kept = Vec::new();
+    for item in std::mem::take(&mut set.skills) {
+        let name = item.skill.name.as_str();
+        if repo_names.contains(&name) {
+            let reason = format!(
+                "shadowed by {}: a repository's skill comes before AIPlex",
+                skillset::label(Source::Repository, name)
+            );
+            set.withheld_meta.insert(item.skill.name.clone(), item.meta);
+            set.withheld.push(WithheldSkill {
+                name: item.skill.name,
+                reason,
+            });
+        } else if user_names.contains(&name) {
+            let reason = format!(
+                "shadowed by {}: your own skill comes before AIPlex",
+                skillset::label(Source::User, name)
+            );
+            set.withheld_meta.insert(item.skill.name.clone(), item.meta);
+            set.withheld.push(WithheldSkill {
+                name: item.skill.name,
+                reason,
+            });
+        } else {
+            kept.push(item);
+        }
+    }
+    // Shadowed skills do not block a turn even if tampered; non-shadowed tampered
+    // entries stay in `set.tampered` so `bundles::verify_custom` fails `bundle_mismatch`.
+    set.tampered.retain(|t| {
+        !repo_names.contains(&t.name.as_str()) && !user_names.contains(&t.name.as_str())
+    });
+    if !kept.is_empty() {
+        let all_plain: Vec<Skill> = kept.iter().map(|s| s.skill.clone()).collect();
+        if skillset::custom_index_with_aiplex("", repo_skills, user_skills, &all_plain, commit)
+            .is_err()
+        {
+            // Prioritize higher-trust skills first when trimming to fit DETAIL_INDEX_BUDGET.
+            kept.sort_by(|a, b| {
+                b.ranking_boost()
+                    .total_cmp(&a.ranking_boost())
+                    .then_with(|| a.skill.name.cmp(&b.skill.name))
+            });
+            let mut fitted: Vec<AiplexSkill> = Vec::new();
+            let mut fitted_plain: Vec<Skill> = Vec::new();
+            for item in kept {
+                fitted_plain.push(item.skill.clone());
+                if skillset::custom_index_with_aiplex(
+                    "",
+                    repo_skills,
+                    user_skills,
+                    &fitted_plain,
+                    commit,
+                )
+                .is_ok()
+                {
+                    fitted.push(item);
+                } else {
+                    fitted_plain.pop();
+                    let reason = format!(
+                        "withheld: the custom skill index reached its {} byte budget",
+                        skillset::DETAIL_INDEX_BUDGET
+                    );
+                    set.withheld_meta.insert(item.skill.name.clone(), item.meta);
+                    set.withheld.push(WithheldSkill {
+                        name: item.skill.name,
+                        reason,
+                    });
+                }
+            }
+            fitted.sort_by(|a, b| a.skill.name.cmp(&b.skill.name));
+            kept = fitted;
         }
     }
     set.skills = kept;

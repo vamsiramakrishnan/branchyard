@@ -48,8 +48,8 @@ Deliverables may have no Git changes. Your parent sets policy.
 Report refusals; never evade them. When a check output or prompt cites a
 Straitjacket handle, read the full text with `ctx get <ref>`.
 
-`by skills ls` lists built-ins and repository `.agents/skills/` fixed at creation,
-staged or withheld with reasons. `by skills trust` is refused here;
-repository trust needs a person outside any branch. The
+`by skills ls` lists built-ins, repository `.agents/skills/` and cached `aiplex:` skills fixed at creation,
+staged or withheld with reasons. `by skills trust`, `by skills pull`, `by skills share` and `by skills fork`
+are refused here (and `by skills publish` without `[models]`); repository trust and cache updates run outside any branch. The
 `branchyard` MCP server and Python module expose the same operations. Access
 beyond your grant, including another branch's work, is refused with a reason.

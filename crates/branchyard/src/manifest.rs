@@ -25,8 +25,9 @@ use crate::connectors::GrantEntry;
 use crate::skills::{ForTurn, Source, UserSet};
 use crate::{Envelope, Error, Yard};
 
-/// The repository's and the person's skills a turn stages, read for the
-/// turn ([`crate::skills::for_turn`], [`crate::skills::user_for_turn`]),
+/// The repository's, the person's and shared AIPlex skills a turn stages,
+/// read for the turn ([`crate::skills::for_turn`],
+/// [`crate::skills::user_for_turn`], [`crate::skills::aiplex_for_turn`]),
 /// which the manifest records beside the built-in ones.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sources<'a> {
@@ -35,26 +36,92 @@ pub(crate) struct Sources<'a> {
     /// The person's own skills; `None` for a branch created without a
     /// folder.
     pub user: Option<&'a UserSet>,
+    /// Verified shared AIPlex skills from `.branchyard/aiplex-skills/`.
+    pub aiplex: Option<&'a crate::skills::AiplexSet>,
 }
 
 impl Sources<'_> {
-    /// The manifest entries of both sources: the repository's staged
-    /// skills (none when withheld), then the person's.
+    /// The manifest entries of all custom sources: the repository's staged
+    /// skills (none when withheld), the person's, and shared AIPlex skills
+    /// (carrying the admitted `branchyard_digest` from `aiplex-meta.json`
+    /// even when locally tampered, so [`crate::bundles::verify_custom`]
+    /// rejects tampered files with `bundle_mismatch`).
     pub fn entries(&self) -> Vec<ManifestSkill> {
         let repository = match self.repository {
             ForTurn::Staged(set) => set.entries(),
             ForTurn::Nothing | ForTurn::Withheld(_) => Vec::new(),
         };
         let user = self.user.map(UserSet::entries).unwrap_or_default();
-        repository
+        let mut out: Vec<ManifestSkill> = repository
             .into_iter()
             .chain(user)
             .map(|entry| ManifestSkill {
                 id: entry.label(),
                 digest: entry.digest,
                 source: entry.source,
+                aiplex_request_id: None,
+                aiplex_backend: None,
+                aiplex_access_point_url: None,
             })
-            .collect()
+            .collect();
+        if let Some(aiplex_set) = self.aiplex {
+            for item in &aiplex_set.skills {
+                let entry = item.skill.entry(Source::Aiplex);
+                out.push(ManifestSkill {
+                    id: entry.label(),
+                    digest: entry.digest,
+                    source: Source::Aiplex,
+                    aiplex_request_id: item
+                        .meta
+                        .request_id
+                        .as_deref()
+                        .filter(|id| crate::models::gateway::request_id_ok(id))
+                        .map(str::to_owned),
+                    aiplex_backend: item.meta.backend.clone(),
+                    aiplex_access_point_url: item.meta.access_point_url.clone(),
+                });
+            }
+            for tampered in &aiplex_set.tampered {
+                out.push(ManifestSkill {
+                    id: branchyard_provision::skillset::label(Source::Aiplex, &tampered.name),
+                    digest: tampered.expected_digest.clone(),
+                    source: Source::Aiplex,
+                    aiplex_request_id: None,
+                    aiplex_backend: None,
+                    aiplex_access_point_url: None,
+                });
+            }
+        }
+        out
+    }
+
+    /// Actual on-disk `(digest, optional_tamper_reason)` keyed by skill label,
+    /// checked against [`TurnManifest::mounted`] in [`crate::bundles::verify_custom`].
+    pub fn actual_digests(&self) -> std::collections::HashMap<String, (String, Option<String>)> {
+        let repository = match self.repository {
+            ForTurn::Staged(set) => set.entries(),
+            ForTurn::Nothing | ForTurn::Withheld(_) => Vec::new(),
+        };
+        let user = self.user.map(UserSet::entries).unwrap_or_default();
+        let aiplex = self
+            .aiplex
+            .map(crate::skills::AiplexSet::entries)
+            .unwrap_or_default();
+        let mut map: std::collections::HashMap<String, (String, Option<String>)> = repository
+            .into_iter()
+            .chain(user)
+            .chain(aiplex)
+            .map(|entry| (entry.label(), (entry.digest, None)))
+            .collect();
+        if let Some(aiplex_set) = self.aiplex {
+            for tampered in &aiplex_set.tampered {
+                map.insert(
+                    branchyard_provision::skillset::label(Source::Aiplex, &tampered.name),
+                    (tampered.found_digest.clone(), Some(tampered.reason.clone())),
+                );
+            }
+        }
+        map
     }
 }
 
@@ -120,6 +187,18 @@ pub struct ManifestSkill {
     /// every entry was a built-in skill, and written only for the rest.
     #[serde(default, skip_serializing_if = "Source::is_built_in")]
     pub source: Source,
+    /// Ledger `request_id` recorded when this exact `aiplex:<name>` skill
+    /// version was pulled, used for version-exact outcome feedback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aiplex_request_id: Option<String>,
+    /// Originating `[models.backends]` name recorded when this `aiplex:<name>`
+    /// skill was pulled, used to route outcome feedback to the right backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aiplex_backend: Option<String>,
+    /// Normalized originating AIPlex access-point URL for this `aiplex:<name>`
+    /// skill, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aiplex_access_point_url: Option<String>,
 }
 
 impl ManifestSkill {
@@ -129,6 +208,9 @@ impl ManifestSkill {
             id: id.into(),
             digest: digest.into(),
             source: Source::BuiltIn,
+            aiplex_request_id: None,
+            aiplex_backend: None,
+            aiplex_access_point_url: None,
         }
     }
 }
@@ -236,10 +318,11 @@ impl TurnManifest {
             .map(|skill| skill.id.as_str())
             .collect();
         built_in.sort_unstable();
-        let custom: Vec<&ManifestSkill> = self
+        let custom: Vec<(&Source, &str, &str)> = self
             .mounted
             .iter()
             .filter(|skill| skill.source != Source::BuiltIn)
+            .map(|skill| (&skill.source, skill.id.as_str(), skill.digest.as_str()))
             .collect();
         serde_json::json!({
             "actor": self.actor,
@@ -525,6 +608,9 @@ mod tests {
             id: "user:memory-parser".into(),
             digest: "u1".into(),
             source: Source::User,
+            aiplex_request_id: None,
+            aiplex_backend: None,
+            aiplex_access_point_url: None,
         });
         assert!(!m.same_tools(&mine));
         let mut edited = mine.clone();
@@ -535,6 +621,9 @@ mod tests {
             id: "repository:style".into(),
             digest: "r1".into(),
             source: Source::Repository,
+            aiplex_request_id: None,
+            aiplex_backend: None,
+            aiplex_access_point_url: None,
         });
         assert!(!m.same_tools(&repository));
         assert_eq!(mine.mounted_from(Source::User).count(), 1);
@@ -567,6 +656,9 @@ mod tests {
                 id: "repository:style".into(),
                 digest: "r1".into(),
                 source: Source::Repository,
+                aiplex_request_id: None,
+                aiplex_backend: None,
+                aiplex_access_point_url: None,
             },
         ];
         let text = serde_json::to_string(&m).unwrap();

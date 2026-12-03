@@ -38,6 +38,7 @@ from typing import Any, Optional, Union
 
 __all__ = [
     "Advice",
+    "AiplexClient",
     "ApprovalAsk",
     "ArtifactRef",
     "Asked",
@@ -71,6 +72,7 @@ __all__ = [
     "ScratchArea",
     "ScratchLock",
     "Sent",
+    "SkillsTrustPolicy",
     "Spawned",
     "StaleRevisionError",
     "Status",
@@ -87,6 +89,7 @@ __all__ = [
     "ask",
     "brief",
     "cancel",
+    "canonical_skill_bundle_digest",
     "check",
     "children",
     "create_scratch",
@@ -112,6 +115,11 @@ __all__ = [
     "send",
     "share_artifact",
     "share_scratch",
+    "skills_fork",
+    "skills_list",
+    "skills_publish",
+    "skills_pull",
+    "skills_share",
     "spawn",
     "steer",
     "unlock_scratch",
@@ -126,6 +134,7 @@ __all__ = [
 # `code` (the same value), `message` and `detail`. Branchyard installs both
 # modules for a delegating turn.
 from branchyard_client import (
+    AiplexClient,
     BranchyardError,
     CheckFailedError,
     CheckNotStartedError,
@@ -138,6 +147,7 @@ from branchyard_client import (
     NotRunningError,
     QuotaExceededError,
     RunningError,
+    SkillsTrustPolicy,
     StaleRevisionError,
     SteerRefusedError,
     UnsupportedError,
@@ -146,6 +156,7 @@ from branchyard_client import (
     _extract_model_call,
     _extract_retry_after,
     _nonempty_str,
+    canonical_skill_bundle_digest,
     error_for_code,
 )
 
@@ -1451,3 +1462,95 @@ def lock_scratch(name: str) -> ScratchLock:
 def unlock_scratch(name: str) -> None:
     """Release scratch area `name`'s lock if your branch holds it."""
     _run(["scratch", "unlock", name])
+
+
+def skills_list(*, source: Optional[str] = None, state: Optional[str] = None) -> dict[str, Any]:
+    """List skills visible in this repository (`by skills list --json`)."""
+    args = ["skills", "list"]
+    if source is not None:
+        args += ["--source", source]
+    if state is not None:
+        args += ["--state", state]
+    return dict(_run(args))
+
+
+def skills_pull(
+    name: str,
+    *,
+    version: Optional[str] = None,
+    digest: Optional[str] = None,
+    backend: Optional[str] = None,
+) -> dict[str, Any]:
+    """Pull and verify a shared AIPlex skill bundle (`by skills pull --json`)."""
+    args = ["skills", "pull", name]
+    if version is not None:
+        args += ["--version", version]
+    if digest is not None:
+        args += ["--digest", digest]
+    if backend is not None:
+        args += ["--backend", backend]
+    return dict(_run(args))
+
+
+def skills_publish(
+    path: str,
+    *,
+    name: Optional[str] = None,
+    version: str = "0.1.0",
+    visibility: str = "private",
+    group: Optional[str] = None,
+    agent: Optional[str] = None,
+    shares: Optional[list[str]] = None,
+    backend: Optional[str] = None,
+) -> dict[str, Any]:
+    """Validate and publish a local skill directory to AIPlex (`by skills publish --json`)."""
+    args = ["skills", "publish", path, "--version", version, "--visibility", visibility]
+    if name is not None:
+        args += ["--name", name]
+    if group is not None:
+        args += ["--group", group]
+    if agent is not None:
+        args += ["--agent", agent]
+    for share in shares or ():
+        args += ["--share", share]
+    if backend is not None:
+        args += ["--backend", backend]
+    return dict(_run(args))
+
+
+def skills_share(
+    name: str,
+    *,
+    visibility: Optional[str] = None,
+    grants: Optional[list[str]] = None,
+    backend: Optional[str] = None,
+) -> dict[str, Any]:
+    """Update visibility and grants for an AIPlex skill (`by skills share --json`)."""
+    args = ["skills", "share", name]
+    if visibility is not None:
+        args += ["--visibility", visibility]
+    for grant in grants or ():
+        args += ["--grant", grant]
+    if backend is not None:
+        args += ["--backend", backend]
+    return dict(_run(args))
+
+
+def skills_fork(
+    name: str,
+    new_name: str,
+    *,
+    version: Optional[str] = None,
+    visibility: Optional[str] = None,
+    backend: Optional[str] = None,
+) -> dict[str, Any]:
+    """Fork a shared AIPlex skill and pull it locally (`by skills fork --json`)."""
+    args = ["skills", "fork", name, new_name]
+    if version is not None:
+        args += ["--version", version]
+    if visibility is not None:
+        args += ["--visibility", visibility]
+    if backend is not None:
+        args += ["--backend", backend]
+    return dict(_run(args))
+
