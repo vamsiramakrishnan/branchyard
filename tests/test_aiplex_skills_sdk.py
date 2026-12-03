@@ -307,6 +307,23 @@ class AiplexSkillsSdkTests(unittest.TestCase):
             )
             self.assertEqual(ver_res.version, "1.1.0")
 
+            # Explicit grants=[] without visibility change must call PUT /skills/{id}/shares with {"grants": []}!
+            before_revoke = len(state["requests"])
+            revoke_res = client.publish_skill_version(
+                "sql-audit",
+                [("SKILL.md", "---\nname: sql-audit\ndescription: v3.\n---\n")],
+                version="1.2.0",
+                grants=[],
+            )
+            self.assertEqual(revoke_res.version, "1.2.0")
+            put_shares = [
+                r
+                for r in state["requests"][before_revoke:]
+                if r[0] == "PUT" and r[1] == "/ap/team/skills/sql-audit/shares"
+            ]
+            self.assertEqual(len(put_shares), 1)
+            self.assertEqual(put_shares[0][3], {"grants": []})
+
             # AgentPlex create, share, fork, and trust-gated invoke.
             agent = client.create_shared_agent(
                 "migration-bot",
