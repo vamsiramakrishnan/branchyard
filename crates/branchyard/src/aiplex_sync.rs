@@ -811,7 +811,7 @@ pub struct FeedbackReceipt {
 
 /// Metadata sidecar persisted at `.branchyard/aiplex-skills/<name>/aiplex-meta.json`.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AiplexSkillMeta {
     /// Pulled skill version string.
     pub version: String,
@@ -831,6 +831,12 @@ pub struct AiplexSkillMeta {
     /// AIPlex ledger request id from the bundle pull, for outcome feedback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// Originating `[models.backends]` name used when pulling or forking this skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    /// Normalized originating AIPlex access-point URL (`https://<host>/ap/<id>`), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_point_url: Option<String>,
     /// Unix epoch milliseconds when the bundle was cached.
     pub fetched_at_ms: u64,
 }
@@ -1097,6 +1103,33 @@ fn read_pull_receipt_by_digest(
     )?;
     (receipt.skill_name == name && receipt.meta.branchyard_digest == branchyard_digest)
         .then_some(receipt.meta)
+}
+
+fn read_latest_pull_receipt_for_digest(
+    cache_root: &Path,
+    name: &str,
+    branchyard_digest: &str,
+) -> Option<AiplexSkillMeta> {
+    let path = receipt_file_for(cache_root, name);
+    let raw = branchyard_support::best_effort(
+        "read latest aiplex pull receipt for outcome feedback",
+        std::fs::read_to_string(&path),
+    )?;
+    let receipt = branchyard_support::best_effort(
+        "parse latest aiplex pull receipt for outcome feedback",
+        serde_json::from_str::<LocalPullReceipt>(&raw),
+    )?;
+    (receipt.skill_name == name && receipt.meta.branchyard_digest == branchyard_digest)
+        .then_some(receipt.meta)
+}
+
+fn read_verified_pull_receipt_for_digest(
+    cache_root: &Path,
+    name: &str,
+    branchyard_digest: &str,
+) -> Option<AiplexSkillMeta> {
+    read_pull_receipt_by_digest(cache_root, name, branchyard_digest)
+        .or_else(|| read_latest_pull_receipt_for_digest(cache_root, name, branchyard_digest))
 }
 
 pub(crate) fn verify_pull_receipt(
@@ -1380,6 +1413,16 @@ impl AiplexClient {
     /// Name of the resolved backend.
     pub fn backend_name(&self) -> &str {
         &self.backend_name
+    }
+
+    fn origin_backend_and_ap(&self) -> (Option<String>, Option<String>) {
+        match &self.auth {
+            ClientAuth::Gateway { backend, .. } => (
+                Some(backend.name.clone()),
+                Some(normalize_ap_url(&backend.url)),
+            ),
+            ClientAuth::Static { ap_url, .. } => (None, Some(normalize_ap_url(ap_url))),
+        }
     }
 
     /// Resolve `(target_for_ap, bearer_header_opt, can_retry_401)` for an
@@ -1672,6 +1715,7 @@ impl AiplexClient {
         }
         let bundle = self.fetch_skill_bundle(name, version, digest)?;
         let skill = verify_skill_bundle(name, &bundle, digest, policy, None)?;
+        let (backend, access_point_url) = self.origin_backend_and_ap();
         let meta = AiplexSkillMeta {
             version: bundle.version,
             aiplex_digest: bundle.digest,
@@ -1680,6 +1724,8 @@ impl AiplexClient {
             visibility: bundle.visibility,
             trust: bundle.trust,
             request_id: bundle.request_id,
+            backend,
+            access_point_url,
             fetched_at_ms: now_ms(),
         };
         let dir = write_cached_skill(cache_root, &skill, &meta)?;
@@ -1840,6 +1886,7 @@ impl AiplexClient {
         } else {
             bundle.trust
         };
+        let (backend, access_point_url) = self.origin_backend_and_ap();
         let meta = AiplexSkillMeta {
             version: bundle.version,
             aiplex_digest: disk_aiplex_digest,
@@ -1848,6 +1895,8 @@ impl AiplexClient {
             visibility: bundle.visibility.or(visibility),
             trust,
             request_id: bundle.request_id,
+            backend,
+            access_point_url,
             fetched_at_ms: now_ms(),
         };
         let dir = write_cached_skill(cache_root, &skill, &meta)?;
@@ -2029,11 +2078,18 @@ impl AiplexClient {
     }
 }
 
+struct SkillFeedbackAttribution {
+    backend: Option<String>,
+    access_point_url: Option<String>,
+    request_id: String,
+}
+
 /// Collect all recorded AIPlex `request_id`s associated with `branch` (from
 /// mounted `aiplex:<name>` skills whose version digest matches the branch's
-/// `TurnManifest` / `Activity::Provisioned` record, and recorded model gateway
-/// calls to the resolved AIPlex backend) and post verified branch outcome
-/// feedback (`+1.0` on `merged`/`judged_best`/`ready`, `-1.0` on `failed`).
+/// `TurnManifest` / `Activity::Provisioned` record and user-scoped pull receipt,
+/// and recorded model gateway calls to configured AIPlex backends) and post
+/// verified branch outcome feedback (`+1.0` on `merged`/`judged_best`/`ready`,
+/// `-1.0` on `failed`).
 pub fn report_aiplex_skill_outcomes(
     yard: &Yard,
     branch: &str,
@@ -2043,32 +2099,33 @@ pub fn report_aiplex_skill_outcomes(
 ) -> Result<Vec<FeedbackReceipt>, Error> {
     let feedback = OutcomeFeedback::for_branch_outcome(outcome_label, comment.map(str::to_owned))?;
     let handle = yard.branch(branch)?;
-    let mut request_ids = BTreeSet::new();
+    let mut skill_attributions = Vec::new();
     let mut unmatched_model_calls = Vec::new();
     let cache_root = cache_dir(yard.root());
 
     if let Some(manifest) = handle.manifest()? {
         for skill in manifest.mounted_from(skillset::Source::Aiplex) {
-            if let Some(req_id) = skill
-                .aiplex_request_id
-                .as_deref()
-                .filter(|id| models::gateway::request_id_ok(id))
-            {
-                request_ids.insert(req_id.to_owned());
-                continue;
-            }
             let short_name = skill.id.strip_prefix("aiplex:").unwrap_or(&skill.id);
-            let resolved_meta = branchyard_support::best_effort(
-                "read cached AIPlex skill metadata for outcome feedback",
-                read_cached_meta(&cache_root, short_name),
-            )
-            .filter(|m| m.branchyard_digest == skill.digest)
-            .or_else(|| read_pull_receipt_by_digest(&cache_root, short_name, &skill.digest));
-            if let Some(req_id) = resolved_meta
-                .and_then(|m| m.request_id)
+            let verified_meta =
+                read_verified_pull_receipt_for_digest(&cache_root, short_name, &skill.digest);
+            let req_id = verified_meta
+                .as_ref()
+                .and_then(|m| m.request_id.as_deref())
+                .or(skill.aiplex_request_id.as_deref())
                 .filter(|id| models::gateway::request_id_ok(id))
-            {
-                request_ids.insert(req_id);
+                .map(str::to_owned);
+            if let Some(request_id) = req_id {
+                skill_attributions.push(SkillFeedbackAttribution {
+                    backend: verified_meta
+                        .as_ref()
+                        .and_then(|m| m.backend.clone())
+                        .or_else(|| skill.aiplex_backend.clone()),
+                    access_point_url: verified_meta
+                        .as_ref()
+                        .and_then(|m| m.access_point_url.clone())
+                        .or_else(|| skill.aiplex_access_point_url.clone()),
+                    request_id,
+                });
             }
         }
     }
@@ -2080,19 +2137,21 @@ pub fn report_aiplex_skill_outcomes(
                     .iter()
                     .filter(|e| e.source == skillset::Source::Aiplex)
                 {
-                    let resolved_meta = branchyard_support::best_effort(
-                        "read cached AIPlex skill metadata for outcome feedback",
-                        read_cached_meta(&cache_root, &entry.name),
-                    )
-                    .filter(|m| m.branchyard_digest == entry.digest)
-                    .or_else(|| {
-                        read_pull_receipt_by_digest(&cache_root, &entry.name, &entry.digest)
-                    });
-                    if let Some(req_id) = resolved_meta
-                        .and_then(|m| m.request_id)
-                        .filter(|id| models::gateway::request_id_ok(id))
-                    {
-                        request_ids.insert(req_id);
+                    if let Some(meta) = read_verified_pull_receipt_for_digest(
+                        &cache_root,
+                        &entry.name,
+                        &entry.digest,
+                    ) {
+                        if let Some(request_id) = meta
+                            .request_id
+                            .filter(|id| models::gateway::request_id_ok(id))
+                        {
+                            skill_attributions.push(SkillFeedbackAttribution {
+                                backend: meta.backend,
+                                access_point_url: meta.access_point_url,
+                                request_id,
+                            });
+                        }
                     }
                 }
             }
@@ -2109,36 +2168,131 @@ pub fn report_aiplex_skill_outcomes(
             _ => {}
         }
     }
-    if request_ids.is_empty() && unmatched_model_calls.is_empty() {
+    if skill_attributions.is_empty() && unmatched_model_calls.is_empty() {
         return Ok(Vec::new());
     }
-    let client = AiplexClient::from_yard(yard, backend_override)?;
-    let same_ap_backends: BTreeSet<String> = match &client.auth {
-        ClientAuth::Gateway { gateway, backend } => {
-            let target_ap = normalize_ap_url(&backend.url);
-            gateway
-                .backends
-                .iter()
-                .filter(|b| {
-                    b.control_plane == Some(ControlPlane::Aiplex)
-                        && normalize_ap_url(&b.url) == target_ap
-                })
-                .map(|b| b.name.clone())
-                .collect()
+
+    if let Some(explicit_backend) = backend_override {
+        let client = AiplexClient::from_yard(yard, Some(explicit_backend))?;
+        let (_, client_ap) = client.origin_backend_and_ap();
+        let same_ap_backends: BTreeSet<String> = match &client.auth {
+            ClientAuth::Gateway { gateway, backend } => {
+                let target_ap = normalize_ap_url(&backend.url);
+                gateway
+                    .backends
+                    .iter()
+                    .filter(|b| {
+                        b.control_plane == Some(ControlPlane::Aiplex)
+                            && normalize_ap_url(&b.url) == target_ap
+                    })
+                    .map(|b| b.name.clone())
+                    .collect()
+            }
+            ClientAuth::Static { .. } => BTreeSet::from([client.backend_name().to_owned()]),
+        };
+        let mut request_ids = BTreeSet::new();
+        for attr in skill_attributions {
+            let matches = match (&attr.access_point_url, &attr.backend) {
+                (Some(ap), _) => client_ap.as_deref() == Some(normalize_ap_url(ap).as_str()),
+                (None, Some(b)) => same_ap_backends.contains(b),
+                (None, None) => true,
+            };
+            if matches {
+                request_ids.insert(attr.request_id);
+            }
         }
-        ClientAuth::Static { .. } => BTreeSet::from([client.backend_name().to_owned()]),
+        for (call_backend, req_id) in unmatched_model_calls {
+            if call_backend
+                .as_deref()
+                .is_some_and(|name| same_ap_backends.contains(name))
+            {
+                request_ids.insert(req_id);
+            }
+        }
+        let mut receipts = Vec::new();
+        for req_id in request_ids {
+            receipts.push(client.post_feedback(&req_id, &feedback)?);
+        }
+        return Ok(receipts);
+    }
+
+    let gateway = yard.models().ok_or_else(|| {
+        Error::Config(
+            "no [models.backends] entry with control_plane = \"aiplex\" is configured".into(),
+        )
+    })?;
+    let aiplex_backends: Vec<&Backend> = gateway
+        .backends
+        .iter()
+        .filter(|b| b.control_plane == Some(ControlPlane::Aiplex))
+        .collect();
+    if aiplex_backends.is_empty() {
+        return Err(Error::Config(
+            "no [models.backends] entry has control_plane = \"aiplex\"".into(),
+        ));
+    }
+
+    let mut batches: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
+    let mut record_for_backend = |b: &Backend, req_id: String| {
+        let ap_key = normalize_ap_url(&b.url);
+        let entry = batches
+            .entry(ap_key)
+            .or_insert_with(|| (b.name.clone(), BTreeSet::new()));
+        entry.1.insert(req_id);
     };
-    for (call_backend, req_id) in unmatched_model_calls {
-        if call_backend
-            .as_deref()
-            .is_some_and(|name| same_ap_backends.contains(name))
-        {
-            request_ids.insert(req_id);
+
+    for attr in skill_attributions {
+        if attr.backend.is_none() && attr.access_point_url.is_none() {
+            let fallback_client = AiplexClient::from_yard(yard, None)?;
+            if let Some(b) = aiplex_backends
+                .iter()
+                .copied()
+                .find(|b| b.name == fallback_client.backend_name)
+            {
+                record_for_backend(b, attr.request_id);
+            }
+            continue;
+        }
+        let mut matched: Option<&Backend> = None;
+        if let Some(b_name) = &attr.backend {
+            if let Some(b) = aiplex_backends.iter().copied().find(|b| b.name == *b_name) {
+                if attr
+                    .access_point_url
+                    .as_deref()
+                    .is_none_or(|ap| normalize_ap_url(&b.url) == normalize_ap_url(ap))
+                {
+                    matched = Some(b);
+                }
+            }
+        }
+        if matched.is_none() {
+            if let Some(ap) = &attr.access_point_url {
+                let norm_ap = normalize_ap_url(ap);
+                matched = aiplex_backends
+                    .iter()
+                    .copied()
+                    .find(|b| normalize_ap_url(&b.url) == norm_ap);
+            }
+        }
+        if let Some(b) = matched {
+            record_for_backend(b, attr.request_id);
         }
     }
+
+    for (call_backend, req_id) in unmatched_model_calls {
+        if let Some(b_name) = call_backend {
+            if let Some(b) = aiplex_backends.iter().copied().find(|b| b.name == b_name) {
+                record_for_backend(b, req_id);
+            }
+        }
+    }
+
     let mut receipts = Vec::new();
-    for req_id in request_ids {
-        receipts.push(client.post_feedback(&req_id, &feedback)?);
+    for (_ap_key, (backend_name, request_ids)) in batches {
+        let client = AiplexClient::from_yard(yard, Some(&backend_name))?;
+        for req_id in request_ids {
+            receipts.push(client.post_feedback(&req_id, &feedback)?);
+        }
     }
     Ok(receipts)
 }

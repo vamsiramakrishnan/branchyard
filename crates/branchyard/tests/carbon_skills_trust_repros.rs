@@ -154,6 +154,7 @@ fn repro_2a_git_committed_aiplex_cache_in_untrusted_repo_mounts_and_boosts_witho
         }),
         request_id: None,
         fetched_at_ms: 1,
+        ..AiplexSkillMeta::default()
     };
     let forged_dir = f.root.join(".branchyard/aiplex-skills/forged-skill");
     fs::create_dir_all(&forged_dir).unwrap();
@@ -266,6 +267,7 @@ fn repro_2b_read_aiplex_and_fork_accept_mismatched_trust_digest() {
         }),
         request_id: None,
         fetched_at_ms: 1,
+        ..AiplexSkillMeta::default()
     };
     aiplex_sync::write_cached_skill(&cache_root, &evil_skill, &spliced_meta).unwrap();
 
@@ -963,6 +965,7 @@ fn repro_8a_fifty_aiplex_skills_corrupt_by_skills_tag_and_exceed_aiplex_max_tags
             trust: None,
             request_id: None,
             fetched_at_ms: 1,
+            ..AiplexSkillMeta::default()
         };
         aiplex_sync::write_cached_skill(&cache_root, &sk, &meta).unwrap();
     }
@@ -1040,6 +1043,7 @@ fn repro_8b_sixty_five_cached_aiplex_skills_hard_fail_every_turn_over_detail_ind
             trust: None,
             request_id: None,
             fetched_at_ms: 1,
+            ..AiplexSkillMeta::default()
         };
         aiplex_sync::write_cached_skill(&cache_root, &sk, &meta).unwrap();
     }
@@ -1487,6 +1491,7 @@ fn codex_pr83_oversized_skill_label_is_omitted_without_corrupting_or_dropping_la
             }),
             fetched_at_ms: 1_700_000_000_000,
             request_id: Some(format!("req-{name}")),
+            ..AiplexSkillMeta::default()
         };
         aiplex_sync::write_cached_skill(&cache_root, &sk, &meta).unwrap();
     }
@@ -1702,4 +1707,257 @@ fn codex_pr83_upgrading_cached_skill_to_v2_retains_v1_request_id_for_outcome_fee
             "/api/v1/usage/records/req-pull-v2/feedback".to_owned(),
         ]
     );
+}
+
+#[test]
+fn codex_pr83_tampered_cached_meta_request_id_ignored_during_outcome_feedback() {
+    let f = Fixture::new();
+    let feedback_paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let fb_srv = feedback_paths.clone();
+
+    let md = skill_md("audit-guard", "Audit guard.", "Verify receipt.");
+    let sha = aiplex_sync::canonical_skill_bundle_digest(&[("SKILL.md", md.as_bytes())]);
+
+    let mock = MockHttp::start(move |req: &branchyard_testkit::Request| {
+        if req.method == "GET" && req.path == "/ap/team/skills/audit-guard/bundle" {
+            return Response::json(
+                200,
+                &json!({
+                    "id": "audit-guard",
+                    "name": "audit-guard",
+                    "version": "1.0.0",
+                    "digest": sha,
+                    "visibility": "tenant",
+                    "request_id": "req-authentic-pull",
+                    "files": [{"path": "SKILL.md", "content": md}],
+                }),
+            )
+            .header("X-Aiplex-Request-Id", "req-authentic-pull");
+        }
+        if req.method == "POST" && req.path.starts_with("/api/v1/usage/records/") {
+            fb_srv.lock().unwrap().push(req.path.clone());
+            return Response::json(200, &json!({"ok": true}));
+        }
+        Response::json(404, &json!({"error": "not found"}))
+    });
+
+    let tok_file = f.dir.join("plex.tok");
+    fs::write(&tok_file, "aiplex-token-r4-1\n").unwrap();
+    fs::write(
+        f.root.join("branchyard.toml"),
+        format!(
+            "[secrets]\nK = \"@{}\"\n\
+             [models.backends.plex]\n\
+             url = \"{}/ap/team\"\n\
+             api = \"anthropic\"\n\
+             control_plane = \"aiplex\"\n\
+             key = \"K\"\n\n\
+             [[models.routes]]\n\
+             model = \"*\"\n\
+             backends = [\"plex\"]\n",
+            tok_file.display(),
+            mock.url()
+        ),
+    )
+    .unwrap();
+    let eff = f.yard.configuration().unwrap().unwrap();
+    f.yard
+        .configure_with(
+            &eff.config,
+            ConfigureOptions {
+                commands_trusted: false,
+            },
+        )
+        .unwrap();
+
+    let client = AiplexClient::from_yard(&f.yard, None).unwrap();
+    let cache_root = aiplex_sync::cache_dir(&f.root);
+    let pulled = client
+        .pull_skill(
+            &cache_root,
+            "audit-guard",
+            None,
+            None,
+            &SkillsTrustPolicy::default(),
+        )
+        .unwrap();
+
+    let _branch = f
+        .task("SAY run with audit-guard")
+        .name("tampered-meta-feedback-branch")
+        .run()
+        .unwrap();
+
+    // Post-provisioning tampering: replace ONLY `request_id` in `.branchyard/aiplex-skills/audit-guard/aiplex-meta.json`
+    // while keeping `branchyard_digest` unchanged!
+    let mut forged = pulled.meta.clone();
+    forged.request_id = Some("req-forged-victim".into());
+    fs::write(
+        pulled.dir.join("aiplex-meta.json"),
+        serde_json::to_vec_pretty(&forged).unwrap(),
+    )
+    .unwrap();
+
+    let receipts = f
+        .yard
+        .report_aiplex_skill_outcomes("tampered-meta-feedback-branch", "merged", None, None)
+        .unwrap();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].request_id, "req-authentic-pull");
+    let paths = feedback_paths.lock().unwrap().clone();
+    assert_eq!(
+        paths,
+        vec!["/api/v1/usage/records/req-authentic-pull/feedback".to_owned()],
+        "substituted sidecar request_id must never receive feedback"
+    );
+}
+
+#[test]
+fn codex_pr83_multi_backend_skill_feedback_routes_each_pull_to_its_origin_backend() {
+    let f = Fixture::new();
+    let east_feedback: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let west_feedback: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let east_fb = east_feedback.clone();
+    let west_fb = west_feedback.clone();
+
+    let east_md = skill_md("east-skill", "East skill.", "East body.");
+    let east_sha = aiplex_sync::canonical_skill_bundle_digest(&[("SKILL.md", east_md.as_bytes())]);
+    let west_md = skill_md("west-skill", "West skill.", "West body.");
+    let west_sha = aiplex_sync::canonical_skill_bundle_digest(&[("SKILL.md", west_md.as_bytes())]);
+
+    // East server ONLY knows `req-east-skill`; returns 404 for any foreign request_id!
+    let east_mock = MockHttp::start(move |req: &branchyard_testkit::Request| {
+        if req.method == "GET" && req.path == "/ap/east/skills/east-skill/bundle" {
+            return Response::json(
+                200,
+                &json!({
+                    "id": "east-skill",
+                    "name": "east-skill",
+                    "version": "1.0.0",
+                    "digest": east_sha,
+                    "visibility": "tenant",
+                    "request_id": "req-east-skill",
+                    "files": [{"path": "SKILL.md", "content": east_md}],
+                }),
+            );
+        }
+        if req.method == "POST" && req.path == "/api/v1/usage/records/req-east-skill/feedback" {
+            east_fb.lock().unwrap().push(req.path.clone());
+            return Response::json(200, &json!({"ok": true}));
+        }
+        Response::json(404, &json!({"error": "unknown request_id on east"}))
+    });
+
+    // West server ONLY knows `req-west-skill`; returns 404 for any foreign request_id!
+    let west_mock = MockHttp::start(move |req: &branchyard_testkit::Request| {
+        if req.method == "GET" && req.path == "/ap/west/skills/west-skill/bundle" {
+            return Response::json(
+                200,
+                &json!({
+                    "id": "west-skill",
+                    "name": "west-skill",
+                    "version": "1.0.0",
+                    "digest": west_sha,
+                    "visibility": "tenant",
+                    "request_id": "req-west-skill",
+                    "files": [{"path": "SKILL.md", "content": west_md}],
+                }),
+            );
+        }
+        if req.method == "POST" && req.path == "/api/v1/usage/records/req-west-skill/feedback" {
+            west_fb.lock().unwrap().push(req.path.clone());
+            return Response::json(200, &json!({"ok": true}));
+        }
+        Response::json(404, &json!({"error": "unknown request_id on west"}))
+    });
+
+    let tok_file = f.dir.join("plex.tok");
+    fs::write(&tok_file, "aiplex-token-r4-2\n").unwrap();
+    fs::write(
+        f.root.join("branchyard.toml"),
+        format!(
+            "[secrets]\nK = \"@{}\"\n\
+             [models.backends.east]\n\
+             url = \"{}/ap/east\"\n\
+             api = \"anthropic\"\n\
+             control_plane = \"aiplex\"\n\
+             key = \"K\"\n\n\
+             [models.backends.west]\n\
+             url = \"{}/ap/west\"\n\
+             api = \"anthropic\"\n\
+             control_plane = \"aiplex\"\n\
+             key = \"K\"\n\n\
+             [[models.routes]]\n\
+             model = \"*\"\n\
+             backends = [\"east\"]\n",
+            tok_file.display(),
+            east_mock.url(),
+            west_mock.url()
+        ),
+    )
+    .unwrap();
+    let eff = f.yard.configuration().unwrap().unwrap();
+    f.yard
+        .configure_with(
+            &eff.config,
+            ConfigureOptions {
+                commands_trusted: false,
+            },
+        )
+        .unwrap();
+
+    let cache_root = aiplex_sync::cache_dir(&f.root);
+    AiplexClient::from_yard(&f.yard, Some("east"))
+        .unwrap()
+        .pull_skill(
+            &cache_root,
+            "east-skill",
+            None,
+            None,
+            &SkillsTrustPolicy::default(),
+        )
+        .unwrap();
+    AiplexClient::from_yard(&f.yard, Some("west"))
+        .unwrap()
+        .pull_skill(
+            &cache_root,
+            "west-skill",
+            None,
+            None,
+            &SkillsTrustPolicy::default(),
+        )
+        .unwrap();
+
+    let _branch = f
+        .task("SAY multi-backend turn")
+        .name("multi-backend-branch")
+        .run()
+        .unwrap();
+
+    // 1. Automatic dispatch (`backend_override = None`) routes each pull to its own server!
+    let receipts = f
+        .yard
+        .report_aiplex_skill_outcomes("multi-backend-branch", "merged", None, None)
+        .unwrap();
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(
+        east_feedback.lock().unwrap().as_slice(),
+        &["/api/v1/usage/records/req-east-skill/feedback".to_owned()]
+    );
+    assert_eq!(
+        west_feedback.lock().unwrap().as_slice(),
+        &["/api/v1/usage/records/req-west-skill/feedback".to_owned()]
+    );
+
+    // 2. Explicit `backend_override = Some("east")` filters strictly to `east`'s pull!
+    east_feedback.lock().unwrap().clear();
+    west_feedback.lock().unwrap().clear();
+    let east_only = f
+        .yard
+        .report_aiplex_skill_outcomes("multi-backend-branch", "ready", None, Some("east"))
+        .unwrap();
+    assert_eq!(east_only.len(), 1);
+    assert_eq!(east_only[0].request_id, "req-east-skill");
+    assert_eq!(east_feedback.lock().unwrap().len(), 1);
+    assert!(west_feedback.lock().unwrap().is_empty());
 }

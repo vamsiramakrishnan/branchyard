@@ -437,6 +437,8 @@ mod tests {
                     digest: "d-mine".into(),
                     source: Source::User,
                     aiplex_request_id: None,
+                    aiplex_backend: None,
+                    aiplex_access_point_url: None,
                 },
             ],
             image: None,

@@ -60,6 +60,8 @@ impl Sources<'_> {
                 digest: entry.digest,
                 source: entry.source,
                 aiplex_request_id: None,
+                aiplex_backend: None,
+                aiplex_access_point_url: None,
             })
             .collect();
         if let Some(aiplex_set) = self.aiplex {
@@ -75,6 +77,8 @@ impl Sources<'_> {
                         .as_deref()
                         .filter(|id| crate::models::gateway::request_id_ok(id))
                         .map(str::to_owned),
+                    aiplex_backend: item.meta.backend.clone(),
+                    aiplex_access_point_url: item.meta.access_point_url.clone(),
                 });
             }
             for tampered in &aiplex_set.tampered {
@@ -83,6 +87,8 @@ impl Sources<'_> {
                     digest: tampered.expected_digest.clone(),
                     source: Source::Aiplex,
                     aiplex_request_id: None,
+                    aiplex_backend: None,
+                    aiplex_access_point_url: None,
                 });
             }
         }
@@ -185,6 +191,14 @@ pub struct ManifestSkill {
     /// version was pulled, used for version-exact outcome feedback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aiplex_request_id: Option<String>,
+    /// Originating `[models.backends]` name recorded when this `aiplex:<name>`
+    /// skill was pulled, used to route outcome feedback to the right backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aiplex_backend: Option<String>,
+    /// Normalized originating AIPlex access-point URL for this `aiplex:<name>`
+    /// skill, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aiplex_access_point_url: Option<String>,
 }
 
 impl ManifestSkill {
@@ -195,6 +209,8 @@ impl ManifestSkill {
             digest: digest.into(),
             source: Source::BuiltIn,
             aiplex_request_id: None,
+            aiplex_backend: None,
+            aiplex_access_point_url: None,
         }
     }
 }
@@ -593,6 +609,8 @@ mod tests {
             digest: "u1".into(),
             source: Source::User,
             aiplex_request_id: None,
+            aiplex_backend: None,
+            aiplex_access_point_url: None,
         });
         assert!(!m.same_tools(&mine));
         let mut edited = mine.clone();
@@ -604,6 +622,8 @@ mod tests {
             digest: "r1".into(),
             source: Source::Repository,
             aiplex_request_id: None,
+            aiplex_backend: None,
+            aiplex_access_point_url: None,
         });
         assert!(!m.same_tools(&repository));
         assert_eq!(mine.mounted_from(Source::User).count(), 1);
@@ -637,6 +657,8 @@ mod tests {
                 digest: "r1".into(),
                 source: Source::Repository,
                 aiplex_request_id: None,
+                aiplex_backend: None,
+                aiplex_access_point_url: None,
             },
         ];
         let text = serde_json::to_string(&m).unwrap();
