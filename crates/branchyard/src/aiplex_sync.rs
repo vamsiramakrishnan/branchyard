@@ -279,22 +279,26 @@ impl ShareGrant {
     /// Parse a CLI grant specification `<kind>:<subject>:<verb1,verb2,...>`
     /// such as `principal:alice:read,use,fork` or `group:eng:read,invoke`.
     pub fn parse(spec: &str) -> Result<ShareGrant, String> {
-        let mut parts = spec.splitn(3, ':');
-        let (Some(kind), Some(subject), Some(verbs_raw)) =
-            (parts.next(), parts.next(), parts.next())
+        let Some((kind_raw, rest)) = spec.split_once(':') else {
+            return Err(format!(
+                "grant {spec:?} must have the form <kind>:<subject>:<verbs> \
+                 (for example principal:alice:read,use,fork)"
+            ));
+        };
+        let Some((subject_raw, verbs_raw)) = rest.split_once('=').or_else(|| rest.rsplit_once(':'))
         else {
             return Err(format!(
                 "grant {spec:?} must have the form <kind>:<subject>:<verbs> \
                  (for example principal:alice:read,use,fork)"
             ));
         };
-        let kind = kind.trim();
+        let kind = kind_raw.trim();
         if !matches!(kind, "principal" | "group" | "agent" | "client") {
             return Err(format!(
                 "grant {spec:?}: subject kind {kind:?} must be principal, group, agent, or client"
             ));
         }
-        let subject = subject.trim();
+        let subject = subject_raw.trim();
         if subject.is_empty() || subject.chars().any(char::is_control) {
             return Err(format!("grant {spec:?}: subject must not be empty"));
         }
@@ -522,31 +526,71 @@ pub struct PublishSkillVersionRequest {
 
 /// Response from publishing or versioning a skill on AIPlex.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "RawPublishedSkillResponse")]
 pub struct PublishedSkillResponse {
     /// Skill identifier.
-    #[serde(default)]
     pub id: String,
     /// Skill name.
-    #[serde(default)]
     pub name: String,
     /// Published version (`version` or `latest_version`).
-    #[serde(default, alias = "latest_version")]
     pub version: String,
     /// Canonical `sha256:<64hex>` digest (`digest` or `latest_digest`).
-    #[serde(default, alias = "latest_digest")]
     pub digest: String,
     /// Sharing visibility.
-    #[serde(default)]
     pub visibility: Option<ShareVisibility>,
     /// Owner metadata.
-    #[serde(default)]
     pub owner: Option<ResourceOwner>,
     /// Trust summary.
-    #[serde(default)]
     pub trust: Option<TrustSummary>,
     /// Ledger request identifier, if returned.
-    #[serde(default)]
     pub request_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawPublishedSkillResponse {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    latest_version: String,
+    #[serde(default)]
+    digest: String,
+    #[serde(default)]
+    latest_digest: String,
+    #[serde(default)]
+    visibility: Option<ShareVisibility>,
+    #[serde(default)]
+    owner: Option<ResourceOwner>,
+    #[serde(default)]
+    trust: Option<TrustSummary>,
+    #[serde(default)]
+    request_id: Option<String>,
+}
+
+impl From<RawPublishedSkillResponse> for PublishedSkillResponse {
+    fn from(raw: RawPublishedSkillResponse) -> Self {
+        Self {
+            id: raw.id,
+            name: raw.name,
+            version: if raw.version.is_empty() {
+                raw.latest_version
+            } else {
+                raw.version
+            },
+            digest: if raw.digest.is_empty() {
+                raw.latest_digest
+            } else {
+                raw.digest
+            },
+            visibility: raw.visibility,
+            owner: raw.owner,
+            trust: raw.trust,
+            request_id: raw.request_id,
+        }
+    }
 }
 
 /// Request body for `PUT {ap_url}/skills/{id}/shares` and
@@ -577,7 +621,7 @@ pub struct ForkResourceRequest {
 /// Summary of an `AgentPlex` shared or connected agent from `GET {ap_url}/agents`
 /// or `POST {ap_url}/agents/shared`.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SharedAgentSummary {
     /// Agent identifier (empty on connected A2A agents that key by `name`).
     #[serde(default)]
@@ -589,7 +633,7 @@ pub struct SharedAgentSummary {
     #[serde(default)]
     pub description: String,
     /// Version string, when versioned.
-    #[serde(default, alias = "latest_version")]
+    #[serde(default)]
     pub version: String,
     /// Owner metadata.
     #[serde(default)]
@@ -603,6 +647,53 @@ pub struct SharedAgentSummary {
     /// Trust summary for trust gating and `fleet.rs` Beta priors.
     #[serde(default)]
     pub trust: Option<TrustSummary>,
+}
+
+impl<'de> Deserialize<'de> for SharedAgentSummary {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        RawSharedAgentSummary::deserialize(deserializer).map(Self::from)
+    }
+}
+
+#[derive(Deserialize)]
+struct RawSharedAgentSummary {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    latest_version: String,
+    #[serde(default)]
+    owner: Option<ResourceOwner>,
+    #[serde(default)]
+    visibility: ShareVisibility,
+    #[serde(default)]
+    grants: Vec<ShareGrant>,
+    #[serde(default)]
+    trust: Option<TrustSummary>,
+}
+
+impl From<RawSharedAgentSummary> for SharedAgentSummary {
+    fn from(raw: RawSharedAgentSummary) -> Self {
+        Self {
+            id: raw.id,
+            name: raw.name,
+            description: raw.description,
+            version: if raw.version.is_empty() {
+                raw.latest_version
+            } else {
+                raw.version
+            },
+            owner: raw.owner,
+            visibility: raw.visibility,
+            grants: raw.grants,
+            trust: raw.trust,
+        }
+    }
 }
 
 /// Response from `GET {ap_url}/agents`.
@@ -1169,7 +1260,7 @@ impl AiplexClient {
         bearer: Option<String>,
         transport: Transport,
     ) -> Result<Self, Error> {
-        let ap_url = ap_url.into().trim_end_matches('/').to_owned();
+        let ap_url = normalize_ap_url(&ap_url.into());
         Target::parse(&ap_url).map_err(|e| {
             Error::Config(format!("invalid AIPlex access point URL {ap_url:?}: {e}"))
         })?;
@@ -1182,7 +1273,7 @@ impl AiplexClient {
 
     /// Resolve an [`AiplexClient`] from `yard`'s configured `[models.backends]`
     /// and `[skills]` configuration (`backend_override` > `[skills] backend` >
-    /// single configured `control_plane = "aiplex"` backend).
+    /// single configured `control_plane = "aiplex"` access point).
     pub fn from_yard(yard: &Yard, backend_override: Option<&str>) -> Result<Self, Error> {
         let configured = yard.configured();
         let configured_backend = configured
@@ -1224,14 +1315,26 @@ impl AiplexClient {
                         "no [models.backends] entry has control_plane = \"aiplex\"".into(),
                     ))
                 }
-                _ => {
-                    let names: Vec<&str> =
-                        aiplex_backends.iter().map(|b| b.name.as_str()).collect();
-                    return Err(Error::Config(format!(
-                        "multiple AIPlex backends are configured ({}); set [skills] backend = \
-                         \"<name>\" or pass --backend <name>",
-                        names.join(", ")
-                    )));
+                [first, rest @ ..] => {
+                    let first_ap = normalize_ap_url(&first.url);
+                    let same_access_point = rest.iter().all(|b| {
+                        normalize_ap_url(&b.url) == first_ap
+                            && b.auth == first.auth
+                            && b.key == first.key
+                            && b.audience == first.audience
+                            && b.token_proxy == first.token_proxy
+                    });
+                    if same_access_point {
+                        *first
+                    } else {
+                        let names: Vec<&str> =
+                            aiplex_backends.iter().map(|b| b.name.as_str()).collect();
+                        return Err(Error::Config(format!(
+                            "multiple AIPlex backends are configured ({}); set [skills] backend = \
+                             \"<name>\" or pass --backend <name>",
+                            names.join(", ")
+                        )));
+                    }
                 }
             },
         };
@@ -1259,7 +1362,7 @@ impl AiplexClient {
                 let base = if at_origin {
                     base_before_ap(ap_url)
                 } else {
-                    ap_url.clone()
+                    normalize_ap_url(ap_url)
                 };
                 let target = Target::parse(&base).map_err(Error::Config)?;
                 Ok((target, bearer.clone(), false))
@@ -1269,7 +1372,11 @@ impl AiplexClient {
                     let (origin, ap_url) = gateway
                         .resolve_token_proxy(backend)
                         .map_err(Error::Denied)?;
-                    let base = if at_origin { origin } else { ap_url };
+                    let base = if at_origin {
+                        origin
+                    } else {
+                        normalize_ap_url(&ap_url)
+                    };
                     let target = Target::parse(&base).map_err(Error::Config)?;
                     Ok((target, None, false))
                 }
@@ -1302,7 +1409,7 @@ impl AiplexClient {
                     let base = if at_origin {
                         base_before_ap(&backend.url)
                     } else {
-                        backend.url.trim_end_matches('/').to_owned()
+                        normalize_ap_url(&backend.url)
                     };
                     let target = Target::parse(&base).map_err(Error::Config)?;
                     Ok((target, Some(jwt), false))
@@ -1319,7 +1426,7 @@ impl AiplexClient {
                     let base = if at_origin {
                         base_before_ap(&backend.url)
                     } else {
-                        backend.url.trim_end_matches('/').to_owned()
+                        normalize_ap_url(&backend.url)
                     };
                     let target = Target::parse(&base).map_err(Error::Config)?;
                     Ok((target, Some(token), is_cmd))
@@ -1975,8 +2082,26 @@ pub fn report_aiplex_skill_outcomes(
         return Ok(Vec::new());
     }
     let client = AiplexClient::from_yard(yard, backend_override)?;
+    let same_ap_backends: BTreeSet<String> = match &client.auth {
+        ClientAuth::Gateway { gateway, backend } => {
+            let target_ap = normalize_ap_url(&backend.url);
+            gateway
+                .backends
+                .iter()
+                .filter(|b| {
+                    b.control_plane == Some(ControlPlane::Aiplex)
+                        && normalize_ap_url(&b.url) == target_ap
+                })
+                .map(|b| b.name.clone())
+                .collect()
+        }
+        ClientAuth::Static { .. } => BTreeSet::from([client.backend_name().to_owned()]),
+    };
     for (call_backend, req_id) in unmatched_model_calls {
-        if call_backend.as_deref() == Some(client.backend_name()) {
+        if call_backend
+            .as_deref()
+            .is_some_and(|name| same_ap_backends.contains(name))
+        {
             request_ids.insert(req_id);
         }
     }
@@ -2115,17 +2240,39 @@ fn header_ci<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str>
         .map(|(_, v)| v.trim())
 }
 
-/// Strip a trailing `/ap/<id>` segment from an access-point URL so root-level
-/// AIPlex routes (`/api/v1/usage/records/{request_id}/feedback`) resolve to
-/// `{origin}` (or `{prefix_before_ap}`).
+/// Strip wire-specific suffixes (`/v1`, `/v1beta`, `/v1beta1`, `/anthropic`,
+/// `/openai`) from an AIPlex backend URL (`https://<host>/ap/<id>/v1`) so
+/// access-point-scoped SkillsPlex and AgentPlex routes always target
+/// `https://<host>/ap/<id>`.
+pub(crate) fn normalize_ap_url(raw: &str) -> String {
+    let trimmed = raw.trim_end_matches('/');
+    if let Some((before, after)) = trimmed.rsplit_once("/ap/") {
+        let ap_id = after.split('/').next().unwrap_or("");
+        let rest = after.strip_prefix(ap_id).unwrap_or("");
+        if !ap_id.is_empty()
+            && (rest.is_empty()
+                || matches!(
+                    rest,
+                    "/v1" | "/v1beta" | "/v1beta1" | "/anthropic" | "/openai"
+                ))
+        {
+            return format!("{before}/ap/{ap_id}");
+        }
+    }
+    trimmed.to_owned()
+}
+
+/// Strip a trailing `/ap/<id>` (and optional wire suffix) from an access-point
+/// URL so root-level AIPlex routes (`/api/v1/usage/records/{request_id}/feedback`)
+/// resolve to `{origin}` (or `{prefix_before_ap}`).
 pub(crate) fn base_before_ap(ap_url: &str) -> String {
-    let trimmed = ap_url.trim_end_matches('/');
-    if let Some((before, slug)) = trimmed.rsplit_once("/ap/") {
+    let normalized = normalize_ap_url(ap_url);
+    if let Some((before, slug)) = normalized.rsplit_once("/ap/") {
         if !slug.is_empty() && !slug.contains('/') {
             return before.to_owned();
         }
     }
-    trimmed.to_owned()
+    normalized
 }
 
 #[cfg(test)]
@@ -2209,6 +2356,27 @@ mod tests {
         assert!(ShareGrant::parse("group:eng:delete").is_err());
         assert!(ShareGrant::parse("missing-colons").is_err());
 
+        let eq_g = ShareGrant::parse("group:eng-team=read,use,invoke").unwrap();
+        assert_eq!(eq_g.subject_kind, "group");
+        assert_eq!(eq_g.subject, "eng-team");
+        assert_eq!(eq_g.verbs, ["read", "use", "invoke"]);
+
+        let colon_sub = ShareGrant::parse("principal:branchyard:acme:read,use").unwrap();
+        assert_eq!(colon_sub.subject, "branchyard:acme");
+        assert_eq!(colon_sub.verbs, ["read", "use"]);
+
+        assert_eq!(
+            normalize_ap_url("https://aiplex.example.com/ap/coding/v1/"),
+            "https://aiplex.example.com/ap/coding"
+        );
+        assert_eq!(
+            normalize_ap_url("https://aiplex.example.com/ap/coding/v1beta"),
+            "https://aiplex.example.com/ap/coding"
+        );
+        assert_eq!(
+            base_before_ap("https://aiplex.example.com/ap/coding/v1"),
+            "https://aiplex.example.com"
+        );
         assert_eq!(
             base_before_ap("https://aiplex.example.com/ap/coding/"),
             "https://aiplex.example.com"

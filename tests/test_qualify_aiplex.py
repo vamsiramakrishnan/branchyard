@@ -150,6 +150,13 @@ class Reading(unittest.TestCase):
     def test_the_expected_tags_come_from_branchyards_record_of_the_branch(self):
         show = {"name": "qualify", "harness": "gemini-cli", "turns": 1}
         self.assertEqual(q.expected_tags(show), {"by_branch": "qualify", "by_harness": "gemini-cli", "by_turn": "1"})
+        digest = "8bf3585dfb750123456789abcdef0123456789abcdef0123456789abcdef0123"
+        events = [{"activity": "provisioned", "skills": {"set": digest, "entries": [{"name": "delegate"}]}}]
+        self.assertEqual(q.provisioned_skill_set(events), "8bf3585dfb75")
+        self.assertEqual(
+            q.expected_tags({**show, "by_skill_set": q.provisioned_skill_set(events)}),
+            {"by_branch": "qualify", "by_harness": "gemini-cli", "by_skill_set": "8bf3585dfb75", "by_turn": "1"},
+        )
         self.assertIsNone(q.tags_of({"tags": None}))
         self.assertIsNone(q.tags_of({"tags": {}}))
         self.assertEqual(q.tags_of({"tags": {"by_turn": 1}}), {"by_turn": "1"})

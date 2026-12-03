@@ -5368,13 +5368,22 @@ def _parse_share_grant(value: Union[str, JSON]) -> JSON:
             raise InvalidRequestError("usage", f"share grant {value!r} must include a non-empty 'verbs' list")
         verbs = [str(v).strip() for v in raw_verbs]
     elif isinstance(value, str):
-        parts = value.split(":")
-        if len(parts) != 3:
+        kind_raw, sep1, rest = value.partition(":")
+        if not sep1:
             raise InvalidRequestError(
                 "usage",
                 f"share grant {value!r} must have the form <principal|group|agent|client>:<subject>:<verbs>",
             )
-        kind, subject, verbs_raw = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        if "=" in rest:
+            subject_raw, _, verbs_raw = rest.partition("=")
+        elif ":" in rest:
+            subject_raw, _, verbs_raw = rest.rpartition(":")
+        else:
+            raise InvalidRequestError(
+                "usage",
+                f"share grant {value!r} must have the form <principal|group|agent|client>:<subject>:<verbs>",
+            )
+        kind, subject, verbs_raw = kind_raw.strip(), subject_raw.strip(), verbs_raw.strip()
         verbs = [v.strip() for v in verbs_raw.split(",") if v.strip()]
     else:
         raise InvalidRequestError("usage", f"unsupported share grant {value!r}")
@@ -5486,14 +5495,26 @@ class SkillsTrustPolicy:
             raise DeniedError("denied", "trust policy requires attested = true, but attested is false")
 
 
-def _base_before_ap(ap_url: str) -> str:
+def _normalize_ap_url(ap_url: str) -> str:
     trimmed = ap_url.rstrip("/")
     idx = trimmed.rfind("/ap/")
     if idx != -1:
-        slug = trimmed[idx + 4 :]
-        if slug and "/" not in slug:
-            return trimmed[:idx]
+        after = trimmed[idx + 4 :]
+        ap_id = after.split("/", 1)[0]
+        rest = after[len(ap_id) :]
+        if ap_id and rest in ("", "/v1", "/v1beta", "/v1beta1", "/anthropic", "/openai"):
+            return f"{trimmed[:idx]}/ap/{ap_id}"
     return trimmed
+
+
+def _base_before_ap(ap_url: str) -> str:
+    normalized = _normalize_ap_url(ap_url)
+    idx = normalized.rfind("/ap/")
+    if idx != -1:
+        slug = normalized[idx + 4 :]
+        if slug and "/" not in slug:
+            return normalized[:idx]
+    return normalized
 
 
 def _normalize_published_skill_data(
@@ -5554,7 +5575,7 @@ class AiplexClient:
             raise ValueError(f"ap_url {ap_url!r} is not http:// or https://")
         if parsed.scheme != "https" and cafile is not None:
             raise ValueError("cafile needs an https:// ap_url")
-        self.ap_url = ap_url.rstrip("/")
+        self.ap_url = _normalize_ap_url(ap_url)
         self.origin_url = _base_before_ap(self.ap_url)
         self._token = token
         self._token_file = token_file

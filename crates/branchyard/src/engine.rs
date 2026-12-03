@@ -918,24 +918,33 @@ fn run(
         None => None,
     };
     // Active skill-set digest (`by_skill_set`) and mounted AIPlex skill labels
-    // (`by_skills`) forwarded in `X-AIPlex-Tags` on every downstream LLM call.
-    let by_skill_set = (!manifest.mounted.is_empty()).then(|| {
-        let entries: Vec<branchyard_provision::skillset::SkillEntry> = manifest
-            .mounted
-            .iter()
-            .map(|m| branchyard_provision::skillset::SkillEntry {
-                source: m.source,
-                name: m
-                    .id
-                    .split_once(':')
-                    .map_or(m.id.as_str(), |(_, rest)| rest)
-                    .to_owned(),
-                digest: m.digest.clone(),
-            })
-            .collect();
-        let full = branchyard_provision::skillset::set_digest(&entries);
-        full.get(..12).unwrap_or(&full).to_owned()
-    });
+    // (`by_skills`) forwarded in `X-AIPlex-Tags` on every downstream LLM call,
+    // matching `Activity::Provisioned`'s `skills.set` digest.
+    let by_skill_set = {
+        let spec = scoped.provision.as_ref();
+        let choice = crate::capabilities::Choice {
+            chosen: spec.and_then(|p| p.skills.as_deref()),
+            allowed: spec.and_then(|p| p.allowed_skills.as_deref()),
+            mount_ready: crate::providers::of(record.provider.as_ref())
+                .mounts_ready_skills(turn.yard),
+        };
+        let staged = choice.staged().ok().flatten();
+        let staged_built_in: Vec<branchyard_provision::skillset::SkillEntry> =
+            crate::capabilities::catalogued()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|skill| staged.as_ref().is_none_or(|set| set.contains(skill.name)))
+                .map(branchyard_provision::skillset::built_in_entry)
+                .collect();
+        let turn_set = crate::skills::skill_set_with_aiplex(
+            staged_built_in,
+            &skills,
+            user_skills.as_ref(),
+            Some(&aiplex_skills),
+        );
+        (!turn_set.entries.is_empty())
+            .then(|| turn_set.set.get(..12).unwrap_or(&turn_set.set).to_owned())
+    };
     let by_skills = {
         let names: Vec<String> = aiplex_skills
             .skills
