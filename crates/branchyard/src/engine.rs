@@ -942,8 +942,11 @@ fn run(
             user_skills.as_ref(),
             Some(&aiplex_skills),
         );
-        (!turn_set.entries.is_empty())
-            .then(|| turn_set.set.get(..12).unwrap_or(&turn_set.set).to_owned())
+        let has_active_skills = choice.chosen.is_some()
+            || matches!(skills, crate::skills::ForTurn::Staged(ref s) if !s.skills.is_empty())
+            || user_skills.as_ref().is_some_and(|u| !u.skills.is_empty())
+            || !aiplex_skills.skills.is_empty();
+        has_active_skills.then(|| turn_set.set.get(..12).unwrap_or(&turn_set.set).to_owned())
     };
     let by_skills = {
         let names: Vec<String> = aiplex_skills

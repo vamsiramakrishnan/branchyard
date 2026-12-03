@@ -369,6 +369,14 @@ fn repro_3_publish_skill_wire_mismatch_against_real_aiplex_disallow_unknown_fiel
                     &json!({"id": "sql-audit", "latest_version": body["version"]}),
                 )
             }
+            ("PUT", "/ap/ide/skills/sql-audit/shares") => Response::json(
+                200,
+                &json!({
+                    "id": "sql-audit",
+                    "visibility": body["visibility"],
+                    "grants": body["grants"]
+                }),
+            ),
             _ => Response::json(404, &json!({"error": {"message": "not found"}})),
         }
     });
@@ -1271,4 +1279,185 @@ fn repro_10_invoke_share_verb_fork_trust_reset_and_token_proxy_feedback() {
         seen_fb.lock().unwrap().as_slice(),
         &["/ap/ide/usage/records/req-tp-1/feedback"]
     );
+}
+
+#[test]
+fn codex_pr83_tampering_with_cached_trust_summary_invalidates_pull_receipt() {
+    let f = Fixture::new();
+    let files = vec![BundleFile {
+        path: "SKILL.md".into(),
+        content: skill_md("lint-check", "Lint check.", "Run linter."),
+    }];
+    let dig =
+        aiplex_sync::canonical_skill_bundle_digest(&[("SKILL.md", files[0].content.as_bytes())]);
+    let dig_srv = dig.clone();
+    let files_srv = files.clone();
+    let mock = MockHttp::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/ap/ide/skills/lint-check/bundle") => Response::json(
+            200,
+            &json!({
+                "id": "lint-check",
+                "name": "lint-check",
+                "version": "1.0.0",
+                "digest": dig_srv,
+                "visibility": "shared",
+                "trust": {
+                    "tier": "unverified",
+                    "digest": dig_srv,
+                    "attested": false,
+                    "quarantined": false,
+                    "deduplicated_uses": 1,
+                    "distinct_principals": 1
+                },
+                "files": files_srv
+            }),
+        ),
+        _ => Response::json(404, &json!({"error": {"message": "not found"}})),
+    });
+
+    let tok_file = f.dir.join("plex.tok");
+    fs::write(&tok_file, "tok-pr83-1\n").unwrap();
+    fs::write(
+        f.root.join("branchyard.toml"),
+        format!(
+            "[secrets]\nK = \"@{}\"\n[models.backends.plex]\napi = \"anthropic\"\n\
+             control_plane = \"aiplex\"\nurl = \"{}/ap/ide\"\nkey = \"K\"\n\
+             [[models.routes]]\nmodel = \"*\"\nbackends = [\"plex\"]\n",
+            tok_file.display(),
+            mock.url()
+        ),
+    )
+    .unwrap();
+    let eff = f.yard.configuration().unwrap().unwrap();
+    f.yard
+        .configure_with(
+            &eff.config,
+            ConfigureOptions {
+                commands_trusted: false,
+            },
+        )
+        .unwrap();
+
+    let client = AiplexClient::from_yard(&f.yard, None).unwrap();
+    let cache_root = aiplex_sync::cache_dir(&f.root);
+    let pulled = client
+        .pull_skill(
+            &cache_root,
+            "lint-check",
+            None,
+            None,
+            &SkillsTrustPolicy::default(),
+        )
+        .unwrap();
+
+    // Legitimate pull passes default policy, fails trusted floor.
+    let ok_default = branchyard::skills::read_aiplex(&cache_root, &SkillsTrustPolicy::default());
+    assert_eq!(ok_default.skills.len(), 1);
+
+    // Tamper ONLY with trust.tier and attested in aiplex-meta.json while keeping
+    // bundle digest, aiplex_digest, and trust.digest completely unchanged!
+    let meta_path = pulled.dir.join("aiplex-meta.json");
+    let mut meta_val: Value =
+        serde_json::from_str(&fs::read_to_string(&meta_path).unwrap()).unwrap();
+    meta_val["trust"]["tier"] = json!("trusted");
+    meta_val["trust"]["attested"] = json!(true);
+    meta_val["trust"]["deduplicated_uses"] = json!(99);
+    fs::write(&meta_path, serde_json::to_vec_pretty(&meta_val).unwrap()).unwrap();
+
+    let after_tamper = branchyard::skills::read_aiplex(&cache_root, &SkillsTrustPolicy::default());
+    assert!(
+        after_tamper.skills.is_empty() && after_tamper.tampered.len() == 1,
+        "tampering with trust fields in aiplex-meta.json must invalidate the user-scoped pull receipt and mark the skill tampered"
+    );
+    let strict = SkillsTrustPolicy {
+        min_trust_tier: Some(TrustTier::Trusted),
+        require_attested: true,
+        ..SkillsTrustPolicy::default()
+    };
+    let after_tamper_strict = branchyard::skills::read_aiplex(&cache_root, &strict);
+    assert!(
+        after_tamper_strict.skills.is_empty() && after_tamper_strict.tampered.len() == 1,
+        "forged tier/attested in aiplex-meta.json must never bypass min_trust_tier or require_attested"
+    );
+}
+
+#[test]
+fn codex_pr83_republish_existing_skill_applies_private_visibility_with_empty_grants() {
+    let f = Fixture::new();
+    let current_vis = Arc::new(Mutex::new("tenant".to_owned()));
+    let vis_srv = current_vis.clone();
+    let share_calls = Arc::new(Mutex::new(0usize));
+    let calls_srv = share_calls.clone();
+
+    let mock = MockHttp::start(move |req| {
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/ap/ide/skills") => Response::json(
+                409,
+                &json!({"error": {"code": "ALREADY_EXISTS", "message": "skill exists"}}),
+            ),
+            ("POST", "/ap/ide/skills/priv-skill/versions") => Response::json(
+                201,
+                &json!({
+                    "id": "priv-skill",
+                    "latest_version": body["version"],
+                    "visibility": *vis_srv.lock().unwrap()
+                }),
+            ),
+            ("PUT", "/ap/ide/skills/priv-skill/shares") => {
+                *calls_srv.lock().unwrap() += 1;
+                let v = body["visibility"].as_str().unwrap().to_owned();
+                *vis_srv.lock().unwrap() = v.clone();
+                Response::json(
+                    200,
+                    &json!({"id": "priv-skill", "visibility": v, "grants": body["grants"]}),
+                )
+            }
+            _ => Response::json(404, &json!({"error": {"message": "not found"}})),
+        }
+    });
+
+    let tok_file = f.dir.join("plex.tok");
+    fs::write(&tok_file, "tok-pr83-2\n").unwrap();
+    fs::write(
+        f.root.join("branchyard.toml"),
+        format!(
+            "[secrets]\nK = \"@{}\"\n[models.backends.plex]\napi = \"anthropic\"\n\
+             control_plane = \"aiplex\"\nurl = \"{}/ap/ide\"\nkey = \"K\"\n\
+             [[models.routes]]\nmodel = \"*\"\nbackends = [\"plex\"]\n",
+            tok_file.display(),
+            mock.url()
+        ),
+    )
+    .unwrap();
+    let eff = f.yard.configuration().unwrap().unwrap();
+    f.yard
+        .configure_with(
+            &eff.config,
+            ConfigureOptions {
+                commands_trusted: false,
+            },
+        )
+        .unwrap();
+
+    let client = AiplexClient::from_yard(&f.yard, None).unwrap();
+    let published = client
+        .publish_skill(&PublishSkillRequest {
+            id: "priv-skill".into(),
+            name: "priv-skill".into(),
+            description: "Now private.".into(),
+            version: "2.0.0".into(),
+            visibility: ShareVisibility::Private,
+            owner: None,
+            grants: Vec::new(),
+            files: vec![BundleFile {
+                path: "SKILL.md".into(),
+                content: skill_md("priv-skill", "Now private.", "Body"),
+            }],
+        })
+        .unwrap();
+
+    assert_eq!(*share_calls.lock().unwrap(), 1);
+    assert_eq!(*current_vis.lock().unwrap(), "private");
+    assert_eq!(published.visibility, Some(ShareVisibility::Private));
 }

@@ -603,15 +603,19 @@ def parse_records(text: str) -> list[dict[str, Any]]:
 
 
 def provisioned_skill_set(events: Iterable[Mapping[str, Any]]) -> str | None:
-    """The 12-hex `by_skill_set` digest from the latest `provisioned` event in `events`, when skills were staged."""
+    """The 12-hex `by_skill_set` digest from the latest `provisioned` event when custom/AIPlex skills were staged."""
     latest: str | None = None
     for event in events:
         if event.get("activity") == "provisioned":
             skills = event.get("skills")
-            if isinstance(skills, Mapping) and skills.get("entries"):
-                digest = str(skills.get("set") or "")
-                if digest:
-                    latest = digest[:12]
+            if isinstance(skills, Mapping):
+                entries = skills.get("entries")
+                if isinstance(entries, list) and any(
+                    isinstance(e, Mapping) and e.get("source") in ("repository", "user", "aiplex") for e in entries
+                ):
+                    digest = str(skills.get("set") or "")
+                    if digest:
+                        latest = digest[:12]
     return latest
 
 

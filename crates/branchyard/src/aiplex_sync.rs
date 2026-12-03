@@ -992,13 +992,10 @@ fn rewrite_frontmatter_name(text: &str, from: &str, to: &str) -> String {
     out
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct LocalPullReceipt {
     skill_name: String,
-    aiplex_digest: String,
-    branchyard_digest: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    trust_digest: String,
+    meta: AiplexSkillMeta,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1037,12 +1034,7 @@ fn write_pull_receipt(cache_root: &Path, name: &str, meta: &AiplexSkillMeta) -> 
     }
     let receipt = LocalPullReceipt {
         skill_name: name.to_owned(),
-        aiplex_digest: meta.aiplex_digest.clone(),
-        branchyard_digest: meta.branchyard_digest.clone(),
-        trust_digest: meta
-            .trust
-            .as_ref()
-            .map_or_else(String::new, |t| t.digest.clone()),
+        meta: meta.clone(),
     };
     let payload = serde_json::to_vec_pretty(&receipt).map_err(|e| Error::State(e.to_string()))?;
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -1077,16 +1069,11 @@ pub(crate) fn verify_pull_receipt(
     let Ok(receipt) = serde_json::from_str::<LocalPullReceipt>(&raw) else {
         return PullReceiptState::Missing;
     };
-    let meta_trust_digest = meta.trust.as_ref().map_or("", |t| t.digest.as_str());
-    if receipt.skill_name == name
-        && receipt.aiplex_digest == meta.aiplex_digest
-        && receipt.branchyard_digest == meta.branchyard_digest
-        && receipt.trust_digest == meta_trust_digest
-    {
+    if receipt.skill_name == name && &receipt.meta == meta {
         PullReceiptState::Verified
     } else {
         PullReceiptState::Tampered {
-            expected_branchyard_digest: receipt.branchyard_digest,
+            expected_branchyard_digest: receipt.meta.branchyard_digest,
         }
     }
 }
@@ -1698,8 +1685,8 @@ impl AiplexClient {
 
     /// Publish a skill to AIPlex: sends `POST {ap_url}/skills`, and if the
     /// skill already exists (`409 Conflict`), publishes the new version via
-    /// `POST {ap_url}/skills/{id}/versions` (updating shares via
-    /// `PUT /skills/{id}/shares` if explicit grants were provided).
+    /// `POST {ap_url}/skills/{id}/versions` and applies `req.visibility` and
+    /// `req.grants` via `PUT {ap_url}/skills/{id}/shares`.
     pub fn publish_skill(
         &self,
         req: &PublishSkillRequest,
@@ -1716,16 +1703,18 @@ impl AiplexClient {
                 notes: None,
                 files: req.files.clone(),
             };
-            let published = self.publish_skill_version(&req.id, &ver_req)?;
-            if !req.grants.is_empty() {
-                let _ = self.share_skill(
-                    &req.id,
-                    &UpdateSharesRequest {
-                        visibility: req.visibility,
-                        grants: req.grants.clone(),
-                    },
-                )?;
-            }
+            let mut published = self.publish_skill_version(&req.id, &ver_req)?;
+            let share_res = self.share_skill(
+                &req.id,
+                &UpdateSharesRequest {
+                    visibility: req.visibility,
+                    grants: req.grants.clone(),
+                },
+            )?;
+            published.visibility = share_res
+                .get("visibility")
+                .and_then(|v| serde_json::from_value::<ShareVisibility>(v.clone()).ok())
+                .or(Some(req.visibility));
             return Ok(published);
         }
         self.check_status(
