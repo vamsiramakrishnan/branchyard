@@ -5838,7 +5838,7 @@ class AiplexClient:
         _require_aiplex_slug("skill_id", skill_id)
         if visibility is not None and visibility not in ("private", "shared", "tenant"):
             raise InvalidRequestError("usage", f"visibility {visibility!r} is not private, shared, or tenant")
-        parsed_grants = [_parse_share_grant(g) for g in grants] if grants else None
+        parsed_grants = [_parse_share_grant(g) for g in grants] if grants is not None else None
         payload: JSON = {
             "version": version,
             "description": description,
@@ -5848,7 +5848,7 @@ class AiplexClient:
             payload["notes"] = notes
         _, headers, data = self._request_json("POST", f"/skills/{_q(skill_id)}/versions", payload)
         if visibility is not None or parsed_grants is not None:
-            self.share_skill(skill_id, visibility=visibility, grants=grants)
+            self.share_skill(skill_id, visibility=visibility, grants=parsed_grants)
         return Record(
             _normalize_published_skill_data(
                 data,
