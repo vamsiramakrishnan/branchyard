@@ -1961,3 +1961,347 @@ fn codex_pr83_multi_backend_skill_feedback_routes_each_pull_to_its_origin_backen
     assert_eq!(east_feedback.lock().unwrap().len(), 1);
     assert!(west_feedback.lock().unwrap().is_empty());
 }
+
+#[test]
+fn codex_pr83_invoke_agent_and_fleet_priors_resolve_canonical_id_before_display_name() {
+    let f = Fixture::new();
+    let invoked_paths = Arc::new(Mutex::new(Vec::<String>::new()));
+    let invoked_srv = invoked_paths.clone();
+
+    let mock = MockHttp::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/ap/ide/agents") => Response::json(
+            200,
+            &json!({
+                "shared_agents": [
+                    {
+                        "id": "trusted-shadow",
+                        "name": "target-id",
+                        "trust": {
+                            "tier": "verified",
+                            "attested": true,
+                            "quarantined": false,
+                            "deduplicated_uses": 30,
+                            "distinct_principals": 10,
+                            "distinct_non_owner_principals": 9,
+                            "success_rate": 0.99
+                        }
+                    },
+                    {
+                        "id": "target-id",
+                        "name": "Quarantined Target",
+                        "trust": {
+                            "tier": "quarantined",
+                            "attested": false,
+                            "quarantined": true,
+                            "deduplicated_uses": 30,
+                            "distinct_principals": 10,
+                            "distinct_non_owner_principals": 9,
+                            "success_rate": 0.10
+                        }
+                    }
+                ],
+                "agents": [
+                    {
+                        "name": "connected-only",
+                        "url": "https://a2a.example.com/connected-only",
+                        "trust": {
+                            "tier": "trusted",
+                            "attested": true,
+                            "quarantined": false,
+                            "deduplicated_uses": 10,
+                            "distinct_principals": 4,
+                            "distinct_non_owner_principals": 3,
+                            "success_rate": 0.90
+                        }
+                    }
+                ]
+            }),
+        ),
+        ("POST", p) if p.starts_with("/ap/ide/agents/") => {
+            invoked_srv.lock().unwrap().push(p.to_owned());
+            Response::json(200, &json!({"ok": true}))
+        }
+        _ => Response::json(404, &json!({"error": {"message": "not found"}})),
+    });
+
+    let tok_file = f.dir.join("shadow.tok");
+    fs::write(&tok_file, "tok-shadow\n").unwrap();
+    fs::write(
+        f.root.join("branchyard.toml"),
+        format!(
+            "[secrets]\nK = \"@{}\"\n[models.backends.plex]\napi = \"anthropic\"\n\
+             control_plane = \"aiplex\"\nurl = \"{}/ap/ide\"\nkey = \"K\"\n\
+             [[models.routes]]\nmodel = \"*\"\nbackends = [\"plex\"]\n",
+            tok_file.display(),
+            mock.url()
+        ),
+    )
+    .unwrap();
+    let eff = f.yard.configuration().unwrap().unwrap();
+    f.yard
+        .configure_with(
+            &eff.config,
+            ConfigureOptions {
+                commands_trusted: false,
+            },
+        )
+        .unwrap();
+
+    let client = AiplexClient::from_yard(&f.yard, None).unwrap();
+    let policy = SkillsTrustPolicy {
+        min_trust_tier: Some(TrustTier::Trusted),
+        min_verified_uses: Some(5),
+        min_distinct_principals: Some(2),
+        require_attested: true,
+    };
+
+    // 1. Invoking `"target-id"` MUST evaluate the quarantined agent whose canonical `id` is
+    // `"target-id"`, NOT the earlier trusted agent whose display `name` is `"target-id"`!
+    let res = client.invoke_agent("target-id", &json!({"prompt": "hi"}), Some(&policy), None);
+    assert!(
+        matches!(res, Err(branchyard::Error::Denied(_))),
+        "expected Denied for quarantined canonical id 'target-id', got {res:?}"
+    );
+    assert!(
+        invoked_paths.lock().unwrap().is_empty(),
+        "must never POST /invoke for quarantined target-id"
+    );
+
+    // 2. Connected A2A agent with empty `id` still resolves by `name`.
+    let ok_connected = client
+        .invoke_agent(
+            "connected-only",
+            &json!({"prompt": "hi"}),
+            Some(&policy),
+            None,
+        )
+        .unwrap();
+    assert_eq!(ok_connected.output["ok"], json!(true));
+
+    // 3. `sync_aiplex_fleet_priors` keys shared agents strictly by canonical `id` so
+    // `"trusted-shadow"`'s display name `"target-id"` never overwrites `"target-id"`'s prior!
+    let priors = f.yard.sync_aiplex_fleet_priors(None).unwrap();
+    let target_prior = priors.get("target-id").copied().unwrap();
+    let shadow_prior = priors.get("trusted-shadow").copied().unwrap();
+    assert!(
+        target_prior.posterior_mean(0.0, 0.0) < 0.15,
+        "quarantined canonical 'target-id' must retain pessimistic quarantined prior (< 0.15), got {target_prior:?}"
+    );
+    assert!(shadow_prior.posterior_mean(0.0, 0.0) > 0.90);
+    assert!(
+        priors
+            .get("connected-only")
+            .unwrap()
+            .posterior_mean(0.0, 0.0)
+            > 0.80
+    );
+}
+
+#[test]
+fn codex_pr83_repulling_identical_skill_from_second_backend_preserves_recorded_turn_attribution() {
+    let f = Fixture::new();
+    let shared_md = skill_md("shared-lint", "Identical lint bundle.", "Same bytes.");
+    let shared_dig =
+        aiplex_sync::canonical_skill_bundle_digest(&[("SKILL.md", shared_md.as_bytes())]);
+    let other_md = skill_md("turn2-helper", "Second turn skill.", "Helper.");
+    let other_dig =
+        aiplex_sync::canonical_skill_bundle_digest(&[("SKILL.md", other_md.as_bytes())]);
+
+    let east_feedback = Arc::new(Mutex::new(Vec::<String>::new()));
+    let east_fb_srv = east_feedback.clone();
+    let shared_md_east = shared_md.clone();
+    let shared_dig_east = shared_dig.clone();
+    let east_mock = MockHttp::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/ap/east/skills/shared-lint/bundle") => Response::json(
+            200,
+            &json!({
+                "id": "shared-lint",
+                "name": "shared-lint",
+                "version": "1.0.0",
+                "digest": shared_dig_east,
+                "visibility": "tenant",
+                "files": [{"path": "SKILL.md", "content": shared_md_east}],
+                "trust": {
+                    "tier": "verified",
+                    "digest": shared_dig_east,
+                    "attested": true,
+                    "quarantined": false,
+                    "deduplicated_uses": 15,
+                    "distinct_principals": 5,
+                    "distinct_non_owner_principals": 4
+                }
+            }),
+        )
+        .header("X-Aiplex-Request-Id", "req-east-shared-lint"),
+        ("POST", p) if p.starts_with("/api/v1/usage/records/") && p.ends_with("/feedback") => {
+            east_fb_srv.lock().unwrap().push(p.to_owned());
+            Response::json(201, &json!({"status": "recorded"}))
+        }
+        _ => Response::json(404, &json!({"error": {"message": "not found on east"}})),
+    });
+
+    let west_feedback = Arc::new(Mutex::new(Vec::<String>::new()));
+    let west_fb_srv = west_feedback.clone();
+    let west_mock = MockHttp::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/ap/west/skills/shared-lint/bundle") => Response::json(
+            200,
+            &json!({
+                "id": "shared-lint",
+                "name": "shared-lint",
+                "version": "1.0.0",
+                "digest": shared_dig,
+                "visibility": "tenant",
+                "files": [{"path": "SKILL.md", "content": shared_md}],
+                "trust": {
+                    "tier": "verified",
+                    "digest": shared_dig,
+                    "attested": true,
+                    "quarantined": false,
+                    "deduplicated_uses": 15,
+                    "distinct_principals": 5,
+                    "distinct_non_owner_principals": 4
+                }
+            }),
+        )
+        .header("X-Aiplex-Request-Id", "req-west-shared-lint"),
+        ("GET", "/ap/west/skills/turn2-helper/bundle") => Response::json(
+            200,
+            &json!({
+                "id": "turn2-helper",
+                "name": "turn2-helper",
+                "version": "1.0.0",
+                "digest": other_dig,
+                "visibility": "tenant",
+                "files": [{"path": "SKILL.md", "content": other_md}],
+                "trust": {
+                    "tier": "verified",
+                    "digest": other_dig,
+                    "attested": true,
+                    "quarantined": false,
+                    "deduplicated_uses": 15,
+                    "distinct_principals": 5,
+                    "distinct_non_owner_principals": 4
+                }
+            }),
+        )
+        .header("X-Aiplex-Request-Id", "req-west-turn2-helper"),
+        ("POST", p) if p.starts_with("/api/v1/usage/records/") && p.ends_with("/feedback") => {
+            west_fb_srv.lock().unwrap().push(p.to_owned());
+            Response::json(201, &json!({"status": "recorded"}))
+        }
+        _ => Response::json(404, &json!({"error": {"message": "not found on west"}})),
+    });
+
+    let tok_file = f.dir.join("repull.tok");
+    fs::write(&tok_file, "tok-repull\n").unwrap();
+    fs::write(
+        f.root.join("branchyard.toml"),
+        format!(
+            "[secrets]\n\
+             K = \"@{}\"\n\
+             [models.backends.east]\n\
+             api = \"anthropic\"\n\
+             control_plane = \"aiplex\"\n\
+             url = \"{}/ap/east\"\n\
+             key = \"K\"\n\
+             [models.backends.west]\n\
+             api = \"anthropic\"\n\
+             control_plane = \"aiplex\"\n\
+             url = \"{}/ap/west\"\n\
+             key = \"K\"\n\
+             [[models.routes]]\n\
+             model = \"*\"\n\
+             backends = [\"east\"]\n",
+            tok_file.display(),
+            east_mock.url(),
+            west_mock.url()
+        ),
+    )
+    .unwrap();
+    let eff = f.yard.configuration().unwrap().unwrap();
+    f.yard
+        .configure_with(
+            &eff.config,
+            ConfigureOptions {
+                commands_trusted: false,
+            },
+        )
+        .unwrap();
+
+    let cache_root = aiplex_sync::cache_dir(&f.root);
+
+    // 1. Pull `shared-lint` from `east` (`req-east-shared-lint`) and run `branch-1` AND Turn 1 of `branch-2`!
+    AiplexClient::from_yard(&f.yard, Some("east"))
+        .unwrap()
+        .pull_skill(
+            &cache_root,
+            "shared-lint",
+            None,
+            None,
+            &SkillsTrustPolicy::default(),
+        )
+        .unwrap();
+    let _b1 = f.task("SAY b1 turn 1").name("branch-1").run().unwrap();
+    let b2 = f.task("SAY b2 turn 1").name("branch-2").run().unwrap();
+
+    // 2. Repull IDENTICAL `shared-lint` bytes from `west` (`req-west-shared-lint`), overwriting
+    // the digest-indexed receipt `(cache_root, "shared-lint", digest)`!
+    AiplexClient::from_yard(&f.yard, Some("west"))
+        .unwrap()
+        .pull_skill(
+            &cache_root,
+            "shared-lint",
+            None,
+            None,
+            &SkillsTrustPolicy::default(),
+        )
+        .unwrap();
+
+    // 3. Remove `shared-lint` from cache, pull `turn2-helper` from `west`, and resume `branch-2`
+    // so `branch-2`'s latest `TurnManifest` no longer holds `shared-lint` (forcing `shared-lint`
+    // on `branch-2` to be attributed via historical `Activity::Provisioned`!).
+    fs::remove_dir_all(cache_root.join("shared-lint")).unwrap();
+    AiplexClient::from_yard(&f.yard, Some("west"))
+        .unwrap()
+        .pull_skill(
+            &cache_root,
+            "turn2-helper",
+            None,
+            None,
+            &SkillsTrustPolicy::default(),
+        )
+        .unwrap();
+    b2.send_and_wait("SAY b2 turn 2", f.options()).unwrap();
+
+    // 4. Reporting `branch-1` (latest `TurnManifest` path) MUST credit `req-east-shared-lint` on `east`
+    // and NEVER `req-west-shared-lint` on `west`!
+    let r1 = f
+        .yard
+        .report_aiplex_skill_outcomes("branch-1", "merged", None, None)
+        .unwrap();
+    assert_eq!(r1.len(), 1);
+    assert_eq!(r1[0].request_id, "req-east-shared-lint");
+    assert_eq!(
+        east_feedback.lock().unwrap().as_slice(),
+        &["/api/v1/usage/records/req-east-shared-lint/feedback".to_owned()]
+    );
+    assert!(west_feedback.lock().unwrap().is_empty());
+
+    // 5. Reporting `branch-2` (historical `Activity::Provisioned` path for Turn 1 + Turn 2) MUST
+    // credit `req-east-shared-lint` on `east` AND `req-west-turn2-helper` on `west`, NEVER `req-west-shared-lint`!
+    east_feedback.lock().unwrap().clear();
+    west_feedback.lock().unwrap().clear();
+    let r2 = f
+        .yard
+        .report_aiplex_skill_outcomes("branch-2", "merged", None, None)
+        .unwrap();
+    assert_eq!(r2.len(), 2);
+    assert_eq!(
+        east_feedback.lock().unwrap().as_slice(),
+        &["/api/v1/usage/records/req-east-shared-lint/feedback".to_owned()]
+    );
+    assert_eq!(
+        west_feedback.lock().unwrap().as_slice(),
+        &["/api/v1/usage/records/req-west-turn2-helper/feedback".to_owned()]
+    );
+}

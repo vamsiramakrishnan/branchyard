@@ -710,15 +710,16 @@ pub struct AgentListResponse {
 }
 
 impl AgentListResponse {
-    /// Find an agent by `id` or `name` across `shared_agents` and `agents`.
+    /// Find an agent by canonical `id` across `shared_agents` and `agents`,
+    /// falling back to `name` only for connected agents without an `id`.
     pub fn find(&self, id: &str) -> Option<&SharedAgentSummary> {
         if id.is_empty() {
             return None;
         }
-        self.shared_agents
-            .iter()
-            .chain(&self.agents)
-            .find(|a| (!a.id.is_empty() && a.id == id) || (!a.name.is_empty() && a.name == id))
+        let all = || self.shared_agents.iter().chain(&self.agents);
+        all()
+            .find(|a| !a.id.is_empty() && a.id == id)
+            .or_else(|| all().find(|a| a.id.is_empty() && a.name == id))
     }
 }
 
@@ -2106,26 +2107,45 @@ pub fn report_aiplex_skill_outcomes(
     if let Some(manifest) = handle.manifest()? {
         for skill in manifest.mounted_from(skillset::Source::Aiplex) {
             let short_name = skill.id.strip_prefix("aiplex:").unwrap_or(&skill.id);
-            let verified_meta =
-                read_verified_pull_receipt_for_digest(&cache_root, short_name, &skill.digest);
-            let req_id = verified_meta
-                .as_ref()
-                .and_then(|m| m.request_id.as_deref())
-                .or(skill.aiplex_request_id.as_deref())
+            if let Some(request_id) = skill
+                .aiplex_request_id
+                .as_deref()
                 .filter(|id| models::gateway::request_id_ok(id))
-                .map(str::to_owned);
-            if let Some(request_id) = req_id {
+                .map(str::to_owned)
+            {
+                let matching_receipt = if skill.aiplex_backend.is_none()
+                    && skill.aiplex_access_point_url.is_none()
+                {
+                    read_verified_pull_receipt_for_digest(&cache_root, short_name, &skill.digest)
+                        .filter(|m| m.request_id.as_deref() == Some(request_id.as_str()))
+                } else {
+                    None
+                };
                 skill_attributions.push(SkillFeedbackAttribution {
-                    backend: verified_meta
-                        .as_ref()
-                        .and_then(|m| m.backend.clone())
-                        .or_else(|| skill.aiplex_backend.clone()),
-                    access_point_url: verified_meta
-                        .as_ref()
-                        .and_then(|m| m.access_point_url.clone())
-                        .or_else(|| skill.aiplex_access_point_url.clone()),
+                    backend: skill
+                        .aiplex_backend
+                        .clone()
+                        .or_else(|| matching_receipt.as_ref().and_then(|m| m.backend.clone())),
+                    access_point_url: skill.aiplex_access_point_url.clone().or_else(|| {
+                        matching_receipt
+                            .as_ref()
+                            .and_then(|m| m.access_point_url.clone())
+                    }),
                     request_id,
                 });
+            } else if let Some(meta) =
+                read_verified_pull_receipt_for_digest(&cache_root, short_name, &skill.digest)
+            {
+                if let Some(request_id) = meta
+                    .request_id
+                    .filter(|id| models::gateway::request_id_ok(id))
+                {
+                    skill_attributions.push(SkillFeedbackAttribution {
+                        backend: meta.backend,
+                        access_point_url: meta.access_point_url,
+                        request_id,
+                    });
+                }
             }
         }
     }
@@ -2137,7 +2157,39 @@ pub fn report_aiplex_skill_outcomes(
                     .iter()
                     .filter(|e| e.source == skillset::Source::Aiplex)
                 {
-                    if let Some(meta) = read_verified_pull_receipt_for_digest(
+                    let recorded_pull = skills.aiplex_pulls.get(&entry.name);
+                    if let Some(request_id) = recorded_pull
+                        .and_then(|p| p.request_id.as_deref())
+                        .filter(|id| models::gateway::request_id_ok(id))
+                        .map(str::to_owned)
+                    {
+                        let pull = recorded_pull;
+                        let matching_receipt = if pull
+                            .is_none_or(|p| p.backend.is_none() && p.access_point_url.is_none())
+                        {
+                            read_verified_pull_receipt_for_digest(
+                                &cache_root,
+                                &entry.name,
+                                &entry.digest,
+                            )
+                            .filter(|m| m.request_id.as_deref() == Some(request_id.as_str()))
+                        } else {
+                            None
+                        };
+                        skill_attributions.push(SkillFeedbackAttribution {
+                            backend: pull.and_then(|p| p.backend.clone()).or_else(|| {
+                                matching_receipt.as_ref().and_then(|m| m.backend.clone())
+                            }),
+                            access_point_url: pull
+                                .and_then(|p| p.access_point_url.clone())
+                                .or_else(|| {
+                                    matching_receipt
+                                        .as_ref()
+                                        .and_then(|m| m.access_point_url.clone())
+                                }),
+                            request_id,
+                        });
+                    } else if let Some(meta) = read_verified_pull_receipt_for_digest(
                         &cache_root,
                         &entry.name,
                         &entry.digest,
@@ -2298,25 +2350,29 @@ pub fn report_aiplex_skill_outcomes(
 }
 
 /// Convert a list of `AgentPlex` [`SharedAgentSummary`] records into informed
-/// `fleet.rs` [`crate::fleet::BetaPrior`] entries keyed by agent `id` (falling
-/// back to `name` on connected A2A agents where `id` is empty).
+/// `fleet.rs` [`crate::fleet::BetaPrior`] entries keyed by canonical agent `id`
+/// (falling back to `name` strictly on connected A2A agents where `id` is empty,
+/// without overwriting any canonical `id`).
 pub fn fleet_priors_from_agents(
     agents: &[SharedAgentSummary],
 ) -> BTreeMap<String, crate::fleet::BetaPrior> {
     let mut priors = BTreeMap::new();
     for agent in agents {
-        if let Some(trust) = &agent.trust {
-            let prior = crate::fleet::BetaPrior::from_aiplex_trust(trust);
-            let primary = if agent.id.is_empty() {
-                agent.name.as_str()
-            } else {
-                agent.id.as_str()
-            };
-            if !primary.is_empty() {
-                priors.insert(primary.to_owned(), prior);
+        if !agent.id.is_empty() {
+            if let Some(trust) = &agent.trust {
+                priors.insert(
+                    agent.id.clone(),
+                    crate::fleet::BetaPrior::from_aiplex_trust(trust),
+                );
             }
-            if !agent.name.is_empty() && agent.name != primary {
-                priors.insert(agent.name.clone(), prior);
+        }
+    }
+    for agent in agents {
+        if agent.id.is_empty() && !agent.name.is_empty() {
+            if let Some(trust) = &agent.trust {
+                priors
+                    .entry(agent.name.clone())
+                    .or_insert_with(|| crate::fleet::BetaPrior::from_aiplex_trust(trust));
             }
         }
     }

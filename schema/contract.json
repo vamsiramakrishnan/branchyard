@@ -41113,6 +41113,13 @@
                 "$ref": "#/$defs/WithheldSkill"
               },
               "description": "Shared AIPlex skills in `.branchyard/aiplex-skills/` that were not\nstaged, each with why (`quarantined`, `[skills]` policy gate, or\nshadowed by a repository or user skill)."
+            },
+            "aiplex_pulls": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/AiplexPullAttribution"
+              },
+              "description": "Admitted AIPlex pull provenance keyed by skill name for this turn."
             }
           },
           "required": [
@@ -41207,6 +41214,33 @@
             "reason"
           ],
           "description": "A skill found and not staged, and why."
+        },
+        "AiplexPullAttribution": {
+          "type": "object",
+          "properties": {
+            "request_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Ledger `request_id` recorded when this skill bundle was pulled."
+            },
+            "backend": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Originating `[models.backends]` name used when pulling or forking this skill."
+            },
+            "access_point_url": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Normalized originating AIPlex access-point URL, when known."
+            }
+          },
+          "description": "Per-turn admitted pull attribution for a staged `aiplex:<name>` skill."
         },
         "ManagedWritten": {
           "type": "object",
@@ -47618,6 +47652,13 @@
                 "$ref": "#/$defs/WithheldSkill"
               },
               "description": "Shared AIPlex skills in `.branchyard/aiplex-skills/` that were not\nstaged, each with why (`quarantined`, `[skills]` policy gate, or\nshadowed by a repository or user skill)."
+            },
+            "aiplex_pulls": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/AiplexPullAttribution"
+              },
+              "description": "Admitted AIPlex pull provenance keyed by skill name for this turn."
             }
           },
           "required": [
@@ -47712,6 +47753,33 @@
             "reason"
           ],
           "description": "A skill found and not staged, and why."
+        },
+        "AiplexPullAttribution": {
+          "type": "object",
+          "properties": {
+            "request_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Ledger `request_id` recorded when this skill bundle was pulled."
+            },
+            "backend": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Originating `[models.backends]` name used when pulling or forking this skill."
+            },
+            "access_point_url": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Normalized originating AIPlex access-point URL, when known."
+            }
+          },
+          "description": "Per-turn admitted pull attribution for a staged `aiplex:<name>` skill."
         },
         "ManagedWritten": {
           "type": "object",
@@ -60976,6 +61044,13 @@
                 "$ref": "#/$defs/WithheldSkill"
               },
               "description": "Shared AIPlex skills in `.branchyard/aiplex-skills/` that were not\nstaged, each with why (`quarantined`, `[skills]` policy gate, or\nshadowed by a repository or user skill)."
+            },
+            "aiplex_pulls": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/AiplexPullAttribution"
+              },
+              "description": "Admitted AIPlex pull provenance keyed by skill name for this turn."
             }
           },
           "required": [
@@ -61070,6 +61145,33 @@
             "reason"
           ],
           "description": "A skill found and not staged, and why."
+        },
+        "AiplexPullAttribution": {
+          "type": "object",
+          "properties": {
+            "request_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Ledger `request_id` recorded when this skill bundle was pulled."
+            },
+            "backend": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Originating `[models.backends]` name used when pulling or forking this skill."
+            },
+            "access_point_url": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Normalized originating AIPlex access-point URL, when known."
+            }
+          },
+          "description": "Per-turn admitted pull attribution for a staged `aiplex:<name>` skill."
         },
         "ManagedWritten": {
           "type": "object",

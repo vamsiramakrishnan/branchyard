@@ -2551,6 +2551,7 @@ mod tests {
             withheld: None,
             user_withheld: Vec::new(),
             aiplex_withheld: Vec::new(),
+            aiplex_pulls: Default::default(),
         };
         assert_eq!(
             activity_line(&provisioned(staged.clone()), PLAIN).unwrap(),

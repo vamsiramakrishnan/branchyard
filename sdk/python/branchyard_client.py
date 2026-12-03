@@ -6017,11 +6017,20 @@ class AiplexClient:
         resolved_trust = known_trust
         if effective_policy is not None and resolved_trust is None:
             listing = self.list_agents()
-            candidates = list(listing.get("shared_agents") or ()) + list(listing.get("agents") or ())
+            candidates = [
+                a
+                for a in list(listing.get("shared_agents") or ()) + list(listing.get("agents") or ())
+                if isinstance(a, dict)
+            ]
             matched = next(
-                (a for a in candidates if isinstance(a, dict) and (a.get("id") == agent or a.get("name") == agent)),
+                (a for a in candidates if bool(a.get("id")) and a.get("id") == agent),
                 None,
             )
+            if matched is None:
+                matched = next(
+                    (a for a in candidates if not a.get("id") and a.get("name") == agent),
+                    None,
+                )
             if matched is None:
                 raise DeniedError("denied", f"agent {agent!r} is not listed on AIPlex; refusing invocation")
             raw_t = matched.get("trust")

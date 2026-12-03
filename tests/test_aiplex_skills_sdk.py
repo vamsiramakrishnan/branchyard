@@ -334,6 +334,38 @@ class AiplexSkillsSdkTests(unittest.TestCase):
             post_invokes = [r for r in state["requests"][before_count:] if r[0] == "POST" and "/invoke" in r[1]]
             self.assertEqual(post_invokes, [])
 
+            # Canonical id takes precedence over an earlier trusted agent whose display name collides!
+            ordered_agents = {
+                "trusted-shadow": {
+                    "id": "trusted-shadow",
+                    "name": "quarantined-target",
+                    "trust": {
+                        "tier": "verified",
+                        "attested": True,
+                        "quarantined": False,
+                        "deduplicated_uses": 25,
+                        "distinct_principals": 8,
+                        "distinct_non_owner_principals": 7,
+                    },
+                },
+                "quarantined-target": {
+                    "id": "quarantined-target",
+                    "name": "Quarantined Target",
+                    "trust": {
+                        "tier": "quarantined",
+                        "quarantined": True,
+                        "deduplicated_uses": 25,
+                        "distinct_principals": 8,
+                    },
+                },
+            }
+            state["agents"] = ordered_agents
+            before_shadow = len(state["requests"])
+            with self.assertRaises(bc.DeniedError):
+                client.invoke_agent("quarantined-target", {"task": "must-deny"})
+            shadow_invokes = [r for r in state["requests"][before_shadow:] if r[0] == "POST" and "/invoke" in r[1]]
+            self.assertEqual(shadow_invokes, [])
+
             # Outcome feedback posts to {origin}/api/v1/usage/records/{request_id}/feedback.
             pos = client.report_outcome("req-pub-sql-audit", "merged", comment="landed cleanly")
             self.assertEqual(pos.score, 1.0)

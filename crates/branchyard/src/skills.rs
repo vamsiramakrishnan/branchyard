@@ -217,6 +217,21 @@ impl AiplexSet {
     }
 }
 
+/// Per-turn admitted pull attribution for a staged `aiplex:<name>` skill.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiplexPullAttribution {
+    /// Ledger `request_id` recorded when this skill bundle was pulled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// Originating `[models.backends]` name used when pulling or forking this skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    /// Normalized originating AIPlex access-point URL, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_point_url: Option<String>,
+}
+
 /// The skills a turn ran with, as its `Provisioned` activity records them
 /// on every turn, changed on disk or not.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -241,6 +256,9 @@ pub struct SkillSet {
     /// shadowed by a repository or user skill).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aiplex_withheld: Vec<WithheldSkill>,
+    /// Admitted AIPlex pull provenance keyed by skill name for this turn.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aiplex_pulls: BTreeMap<String, AiplexPullAttribution>,
 }
 
 /// Repository skills a turn did not stage.
@@ -652,9 +670,31 @@ pub(crate) fn skill_set_with_aiplex(
         }
         None => Vec::new(),
     };
+    let mut aiplex_pulls = BTreeMap::new();
     let aiplex_withheld = match aiplex {
         Some(aiplex) => {
             entries.extend(aiplex.entries());
+            for item in &aiplex.skills {
+                let req_id = item
+                    .meta
+                    .request_id
+                    .as_deref()
+                    .filter(|id| crate::models::gateway::request_id_ok(id))
+                    .map(str::to_owned);
+                if req_id.is_some()
+                    || item.meta.backend.is_some()
+                    || item.meta.access_point_url.is_some()
+                {
+                    aiplex_pulls.insert(
+                        item.skill.name.clone(),
+                        AiplexPullAttribution {
+                            request_id: req_id,
+                            backend: item.meta.backend.clone(),
+                            access_point_url: item.meta.access_point_url.clone(),
+                        },
+                    );
+                }
+            }
             aiplex.withheld.clone()
         }
         None => Vec::new(),
@@ -665,6 +705,7 @@ pub(crate) fn skill_set_with_aiplex(
         withheld,
         user_withheld,
         aiplex_withheld,
+        aiplex_pulls,
     }
 }
 
