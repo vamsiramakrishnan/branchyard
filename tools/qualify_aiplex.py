@@ -611,7 +611,8 @@ def provisioned_skill_set(events: Iterable[Mapping[str, Any]]) -> str | None:
             if isinstance(skills, Mapping):
                 entries = skills.get("entries")
                 if isinstance(entries, list) and any(
-                    isinstance(e, Mapping) and e.get("source") in ("repository", "user", "aiplex") for e in entries
+                    isinstance(e, Mapping) and (e.get("layer") or e.get("source")) in ("repository", "user", "aiplex")
+                    for e in entries
                 ):
                     digest = str(skills.get("set") or "")
                     if digest:

@@ -152,13 +152,13 @@ class Reading(unittest.TestCase):
         self.assertEqual(q.expected_tags(show), {"by_branch": "qualify", "by_harness": "gemini-cli", "by_turn": "1"})
         digest = "8bf3585dfb750123456789abcdef0123456789abcdef0123456789abcdef0123"
         built_in_only = [
-            {"activity": "provisioned", "skills": {"set": digest, "entries": [{"name": "pdf", "source": "built_in"}]}}
+            {"activity": "provisioned", "skills": {"set": digest, "entries": [{"name": "pdf", "layer": "built_in"}]}}
         ]
         self.assertIsNone(q.provisioned_skill_set(built_in_only))
         events = [
             {
                 "activity": "provisioned",
-                "skills": {"set": digest, "entries": [{"name": "go-review", "source": "aiplex"}]},
+                "skills": {"set": digest, "entries": [{"name": "go-review", "layer": "aiplex"}]},
             }
         ]
         self.assertEqual(q.provisioned_skill_set(events), "8bf3585dfb75")

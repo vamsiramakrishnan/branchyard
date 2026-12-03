@@ -140,8 +140,8 @@ pub struct TrustSummary {
     #[serde(default)]
     pub distinct_principals: u64,
     /// Distinct principals excluding the owner who have used this resource.
-    #[serde(default)]
-    pub distinct_non_owner_principals: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distinct_non_owner_principals: Option<u64>,
     /// Verified outcome success rate in `0.0..=1.0`, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub success_rate: Option<f64>,
@@ -381,7 +381,9 @@ impl SkillsTrustPolicy {
             }
         }
         if let Some(min_principals) = self.min_distinct_principals {
-            let observed = t.distinct_non_owner_principals.max(t.distinct_principals);
+            let observed = t
+                .distinct_non_owner_principals
+                .unwrap_or(t.distinct_principals);
             if observed < min_principals {
                 return Err(format!(
                     "distinct principals {} is below [skills] min_distinct_principals {} (tier {})",
@@ -2350,13 +2352,22 @@ mod tests {
             total_managed_uses: 10,
             deduplicated_uses: 6,
             distinct_principals: 3,
-            distinct_non_owner_principals: 2,
+            distinct_non_owner_principals: Some(2),
             success_rate: Some(0.9),
             trust_score: Some(0.85),
         };
         strict.evaluate(Some(&summary)).unwrap();
         let boost = summary.ranking_boost();
         assert!((1.16..=1.3).contains(&boost), "{boost}");
+
+        // Owner self-use in distinct_principals must not satisfy min_distinct_principals
+        // when distinct_non_owner_principals is present and below threshold (matching Python SDK).
+        let owner_inflated = TrustSummary {
+            distinct_principals: 2,
+            distinct_non_owner_principals: Some(1),
+            ..summary.clone()
+        };
+        assert!(strict.evaluate(Some(&owner_inflated)).is_err());
 
         // Quarantined always fails even under empty policy and gets 1.0 boost.
         summary.quarantined = true;
