@@ -217,7 +217,7 @@ def serve(by: Path, agent: Path, root: Path, env: dict[str, str]) -> Iterator[Ap
     )
     config.chmod(0o600)
     log = (root / "serve.log").open("wb")
-    command = [str(by), "serve", "-c", str(config), "--app", "--knowledge", "--quiet"]
+    command = [str(by), "serve", "-c", str(config), "--app", "--knowledge", "--allow-unapproved-tools", "--quiet"]
     server = subprocess.Popen(command, cwd=root, env=env, stdout=subprocess.PIPE, stderr=log)
     try:
         assert server.stdout is not None
@@ -345,6 +345,7 @@ def play_workspace(api: Api) -> dict[str, str]:
             "prompt": first.prompt,
             "harness": HARNESS,
             "access": "writer",
+            "unapproved_tools": True,
             "sources": sources,
         }
         if s.collect:

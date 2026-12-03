@@ -2,6 +2,61 @@
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-02
+
+Shared skills, shared agents and graduated trust with AIPlex (`docs/model-gateway.md`,
+`docs/skill-registry.md`). A new `aiplex` skill source (`Source::Aiplex`) stages
+shared bundles pulled into `.branchyard/aiplex-skills/<name>/` beside built-in,
+repository and personal skills, verifying both the control plane's canonical
+SHA-256 bundle digest and the engine's BLAKE3 content digest and sealing the
+admitted `AiplexSkillMeta` summary in a user-scoped HMAC receipt so worktree edits
+cannot forge trust tiers or clear quarantine flags. `[skills]` in `branchyard.toml`
+configures `min_trust_tier` (`unverified`, `emerging`, `trusted`, `verified`),
+`require_attested` and `allow_unverified_from_owner`. Outside a branch, `by skills
+pull`, `publish`, `share` and `fork` manage shared skills across personal, group
+and tenant scopes; `by skills list` and `ls` show each skill's trust tier and
+withheld reason, `bin/tools search` applies a bounded control-plane trust boost
+(at most `1.3x`) to ready `aiplex:` skills, model requests carry `by_skills` and
+custom `by_skill_set` tags in `X-AIPlex-Tags`, and turn settlements report
+admitted per-turn skill and agent outcomes back to each pull's originating AIPlex
+deployment. `AiplexClient` in Rust (`crates/branchyard/src/aiplex_sync.rs`) and
+Python (`sdk/python/branchyard_client.py`) adds SkillsPlex and AgentPlex create,
+version, share, fork, trust and invoke calls (resolving canonical agent IDs before
+connected-agent display names), and `fleet_priors_from_agents` seeds `BetaPriors`
+from verified agent trust summaries while pinning quarantined agents to a
+pessimistic prior. Hermetic: `crates/branchyard/tests/aiplex_skills_trust.rs`,
+`carbon_skills_trust_repros.rs`, `tests/test_aiplex_skills_sdk.py` and
+`tools/qualify_aiplex.py` against local mock and `aiplex dev` stacks. Not done:
+a live multi-tenant cloud AIPlex deployment with real OIDC/WIF tokens.
+
+AIPlex enterprise model surfaces, multi-window budgets and credential brokering
+(`docs/model-gateway.md`). `[models.backends]` supports `api = "genai"` and
+`api = "google-businessaicode"` alongside `anthropic` and `openai`, `auth =
+"token-proxy"` (loopback `aiplex auth token-proxy` lifecycle) and `key_command`
+(deferred until workspace trust is verified), enriched federated turn tokens
+carrying `by_dag` and `act.sub`, multi-interval rolling and calendar
+`[[models.budget.windows]]` with Partition/precedence enforcement and deduplicated
+rolling alerts, OTLP/HTTP telemetry export, and catalog-driven provider and
+harness defaults (`catalog/harnesses.toml`). Hermetic and local live qualification:
+`crates/branchyard/tests/aiplex_enterprise.rs`, `carbon_adversarial.rs`,
+`tests/test_carbon_adversarial.py` and `tools/qualify_aiplex.py` scenarios 1 and 2
+against built `by` and `aiplex`. Not done: live cloud calls against Google
+Business AI Code, Vertex AI, AWS Bedrock or Azure AI Foundry.
+
+Multi-worktree orchestration, lossless context sidecar and CLI ergonomics. Fixed
+diamond and grandchild DAG wakeups, three-sibling `ConflictBetween` scope checks,
+`by rig --land --review` parallel review budgets, zero-byte ACP resume prompts,
+and process-group cleanup on context offload timeouts. Provisioned turns wire
+Straitjacket (`ctx`) with shared git-commondir CAS, worktree-private ledgers
+(`CTX_PRIVATE_LEDGERS_ALL=1`), `CTX_WINDOW_FILE` context-pressure telemetry and
+`by_dag` ledger tags. Added `by status [--json]`, `by diff --stat [--json]`,
+`by ls --active [--status]`, `by delegate --review`, `by doctor` sidecar and
+AIPlex checks, and drove `tools/failure_message_ratchet.json` to zero bare
+messages. Refreshed the README and `assets/screenshots/` with the console's
+Changes, Trajectory and Tools views. Hermetic: crate integration suites and
+`tools/readme_screenshots/generate.py` in headless Chromium. Not done: live cloud
+model turns across proprietary harness CLIs.
+
 Clients that verify certificates strictly, such as Python 3.13 and later
 (`ssl.create_default_context()` sets `VERIFY_X509_STRICT`), now accept the
 certificate the egress proxy presents for an inspected host (`docs/egress.md`,

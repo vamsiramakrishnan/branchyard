@@ -6,7 +6,7 @@ Run several coding agents at once. Each one works on its own branch. You merge w
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/console-branches-dark.png">
-  <img src="assets/screenshots/console-branches.png" alt="The Branchyard console. The sidebar sorts a Rust library's branches into Needs you, Running, Ready and Done. The open branch, parser-fix, shows the request, the agent's reply with each tool call in the margin, a receipt for the turn, a Merge button and the diff.">
+  <img src="assets/screenshots/console-branches.png" alt="The Branchyard console. The sidebar sorts a Rust library's branches into Needs you, Running, Ready and Done. The open branch, parser-fix, shows the request, the agent's reply with each tool call in the margin, a receipt for the turn, Trajectory, Review and Merge in the status strip, and its diff and shared-file Ground tab in the inspector.">
 </picture>
 
 <sub>A scripted agent made this demo data. No model ran. [Regenerate the screenshots](assets/screenshots/README.md).</sub>
@@ -19,7 +19,7 @@ Branchyard fixes that:
 
 - **Each task gets its own branch and worktree.** Agents never touch each other's files, or yours.
 - **Your agent runs as it is.** Antigravity, Claude Code, Codex and others keep their own login and tools.
-- **You see everything in one place.** The terminal or the browser shows what each agent said, changed and spent.
+- **You see everything in one place.** The terminal or the browser shows what each agent said, changed and spent, and which files two branches both touched.
 - **Nothing lands until it passes.** `by merge` runs your check on the merged result first.
 
 ## Install
@@ -38,15 +38,16 @@ Setup finds the agents you have and connects them. It lists any login or trust s
 by run "Make the flaky parser test deterministic. Add a regression test." \
   --name parser-fix --harness antigravity \
   --check "cargo test" --yes --allow-unapproved-tools
-by diff parser-fix
+by status
+by diff parser-fix --stat
 by merge parser-fix
 ```
 
-The agent works on `by/parser-fix`. `by diff` shows its changes. `by merge` runs `cargo test` on the merged result and merges only if it passes. Use your own test command.
+The agent works on `by/parser-fix`. `by status` shows active branches and spend. `by diff` shows its changes. `by merge` runs `cargo test` on the merged result and merges only if it passes. Use your own test command.
 
 `--yes` approves the requests that reach Branchyard. `--allow-unapproved-tools` lets Antigravity apply its own tool rules. A local agent runs as you and can read your files. [Execution modes](docs/modes.md) lists the stronger isolation options.
 
-`by watch` follows running tasks in the terminal. [Cooperative teams](docs/cooperative-teams.md) splits building and reviewing across agents.
+`by run --issue 42` starts from an issue ([issues](docs/pull-requests.md#by-issue-and-starting-from-an-issue-on-a-server)), and `by run --base parser-fix` stacks a follow-up pull request on another branch's candidate ([stacked pull requests](docs/pull-requests.md#stacked-pull-requests)). `by watch` follows running tasks in the terminal. [Cooperative teams](docs/cooperative-teams.md) splits building and reviewing across agents.
 
 ## Follow work in the browser
 
@@ -66,9 +67,43 @@ Needs you is a deck. You take one decision at a time, with the question, the evi
   <img src="assets/screenshots/console-decide.png" alt="The console's Needs you view. One card asks whether the agent on the changelog branch may write CHANGELOG.md. It shows what the agent was doing beside what it asks, a reason field, and Allow, Deny, Open and Later. A queue beside it lists what comes next.">
 </picture>
 
+[Changes](docs/companion.md#changes-and-review) reviews a branch's diff file by file. Select lines, collect inline comments in a tray, and send them as one review—or steer them into a running turn.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/console-changes-dark.png">
+  <img src="assets/screenshots/console-changes.png" alt="The console's Changes view for parser-fix. The file list marks one of two files viewed. On src/record.rs, line 6 holds a queued inline comment, lines 10 to 12 have the multiline comment composer open, and the right tray queues Send review (1).">
+</picture>
+
+[Trajectory](docs/companion.md#trajectory) draws what an agent did step by step: startup phases, model segments, tool calls, permission waits and delegated helpers. Click any step to load its events on demand, or export the same run to Jaeger or Tempo with `by trace` ([observability](docs/observability.md)).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/console-trajectory-dark.png">
+  <img src="assets/screenshots/console-trajectory.png" alt="The console's Trajectory view for parser-fix. Summary tiles report turns, duration, tool calls, tokens, cost and where the time went. Below the turn waterfall, clicking the first tool call opens its recorded event on demand.">
+</picture>
+
+[Tools](docs/companion.md#tools-page) puts connectors, skills and agent helpers in one table, with operator policy and a personal switch per tool.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/console-tools-dark.png">
+  <img src="assets/screenshots/console-tools.png" alt="The console's Settings > Tools view, listing connectors, skills and agent helpers in one table with State, Allowed and personal Mine controls.">
+</picture>
+
 The console works on a phone. The [console guide](docs/companion.md) covers pairing, permissions and notifications.
 
 <p align="center"><img src="assets/screenshots/console-phone.png" width="260" alt="The parser-fix branch on a phone, in one column, with Merge at the top."></p>
+
+## Skills, memory and model budgets
+
+```sh
+by skills search "review a pull request"
+by skills pull sql-audit
+by memory consolidate
+by memory review
+```
+
+Turns mount built-in skills, trusted repository skills in `.agents/skills/`, your own skills in `~/.config/branchyard/skills/`, and shared skills pulled from an [AIPlex](docs/model-gateway.md#aiplex-as-the-backend) access point (`by skills pull`, `publish`, `share`, `fork`), gated by digest and earned trust tier (`[skills]` in `branchyard.toml`; [skill registry](docs/skill-registry.md)). At the end of each turn, Branchyard derives scrubbed observations; `by memory consolidate` clusters repeated corrections and failed checks into proposed memories that `by memory review` approves into reviewed skill bundles ([memory](docs/memory.md)).
+
+Point `[models]` in `branchyard.toml` at your own providers or an AIPlex access point (`aiplex connect <ap> --client branchyard --write`) for multi-window rolling and calendar [budgets](docs/model-gateway.md#budgets), WIF/STS `token-proxy` credentials, OpenTelemetry turn and tool spans, and skill and agent outcome feedback.
 
 ## Work with documents and data
 
@@ -95,7 +130,7 @@ With `by` and your agent installed on an SSH worker:
 by --remote ssh://you@worker.example/srv/project ls
 ```
 
-`by serve` runs the same tasks for a team or on remote machines. See the [SSH guide](docs/remote-ssh.md), [GCE setup](docs/compute-gce.md) and [GKE setup](docs/substrate-gke.md).
+`by serve` runs the same tasks for a team or on remote machines, and `by run --remote --env ID` targets a named execution preset planned in the operator [compute console](docs/admin-console.md) (`/admin`). See the [SSH guide](docs/remote-ssh.md), [GCE setup](docs/compute-gce.md) and [GKE setup](docs/substrate-gke.md).
 
 ## Status
 
@@ -113,4 +148,6 @@ Branchyard's own code is [Apache-2.0](LICENSE). Bundled dependencies keep their 
 
 ## Related projects
 
+- [aiplex](https://github.com/vamsiramakrishnan/aiplex). Team access points, multi-window budgets, WIF/STS credentials, shared skills and agents, and graduated trust across models and harnesses.
 - [straitjacket](https://github.com/vamsiramakrishnan/straitjacket). Capture and retrieve command evidence within a coding agent's session.
+

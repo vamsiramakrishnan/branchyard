@@ -345,7 +345,15 @@ class StreamJson:
     def prompted(self, text: str) -> None:
         if not self.started:
             self.started = True
-            self.send({"type": "system", "subtype": "init", "session_id": self.session, "model": MODEL})
+            self.send(
+                {
+                    "type": "system",
+                    "subtype": "init",
+                    "session_id": self.session,
+                    "model": MODEL,
+                    "permissionMode": "default",
+                }
+            )
         found = match(self.scenes, text)
         if found is None:
             self.result(Scene(prompt=text), "No scene for this prompt.")
