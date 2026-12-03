@@ -52,7 +52,7 @@ async function openBranch(page) {
 }
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ['--no-sandbox'] });
   try {
     const desktop = await signIn(browser, { viewport: { width: 1440, height: 900 } });
     let page = desktop.page;
@@ -84,6 +84,46 @@ async function openBranch(page) {
     await openBranch(page);
     await page.locator('#convo .turn .notes .note').first().waitFor();
     await shoot(page, desktop.problems, 'console-branches', ['light', 'dark']);
+
+    // Changes reviews the branch's candidate file by file and collects inline line comments.
+    await page.goto(`${app}#/changes/${plan.repo}/${plan.branch}`);
+    await page.locator('.ch-host[data-ready="true"]').waitFor(TURN);
+    await page.locator('.ch-viewed[data-path="tests/parser.rs"]').check();
+    await page.locator('.ch-file[data-path="src/record.rs"]').click();
+    const gutter = (n) => page.locator(`tr.ch-line[data-side="new"][data-line="${n}"] button.ch-gutter`);
+    await gutter(6).click();
+    await page.locator('.ch-composer').waitFor(TURN);
+    await page.locator('.ch-input').fill('Keep Vec private so callers rely on insert() order.');
+    await page.getByRole('button', { name: 'Add to review' }).click();
+    await page.locator('.ch-pending').first().waitFor(TURN);
+    const from = await gutter(10).boundingBox();
+    const to = await gutter(12).boundingBox();
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 4 });
+    await page.mouse.up();
+    await page.locator('.ch-composer').waitFor(TURN);
+    await page.locator('.ch-input').fill('Document linear scan cost for repeated keys.');
+    const composerBox = await page.locator('.ch-composer').boundingBox();
+    if (!composerBox || composerBox.y + composerBox.height > 896) {
+      throw new Error(`console-changes composer clipped at y=${composerBox && composerBox.y + composerBox.height}`);
+    }
+    await shoot(page, desktop.problems, 'console-changes', ['light', 'dark']);
+
+    // Trajectory draws the turn waterfall and opens a step's events lazily on click.
+    await page.goto(`${app}#/trajectory/${plan.repo}/${plan.branch}`);
+    await page.locator('.tj-host[data-ready="true"]').waitFor(TURN);
+    const firstTool = page.locator(`.tj-turn[data-lane="${plan.branch}"] [data-kind="tool"]`).first();
+    await firstTool.waitFor(TURN);
+    await firstTool.click();
+    await page.locator('.tj-detail[data-step] .tj-events li').first().waitFor(TURN);
+    await shoot(page, desktop.problems, 'console-trajectory', ['light', 'dark']);
+
+    // Settings > Tools puts connectors, skills and helpers in one table with Allowed and Mine controls.
+    await page.goto(`${app}#/settings/tools`);
+    await page.locator('#tools-table').waitFor(TURN);
+    await page.locator('#tools-table tr[id^="tool-skill-"]').first().waitFor(TURN);
+    await shoot(page, desktop.problems, 'console-tools', ['light', 'dark']);
 
     await page.goto(`${app}#/w/${plan.workspace}/s/${plan.session}`);
     await page.locator(`nav#sessions a.session-tab[data-session="${plan.session}"][aria-current="page"]`).waitFor(TURN);
