@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-02
+
 Shared skills, shared agents and graduated trust with AIPlex (`docs/model-gateway.md`,
 `docs/skill-registry.md`). A new `aiplex` skill source (`Source::Aiplex`) stages
 shared bundles pulled into `.branchyard/aiplex-skills/<name>/` beside built-in,
