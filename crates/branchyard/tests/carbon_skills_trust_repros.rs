@@ -1461,3 +1461,245 @@ fn codex_pr83_republish_existing_skill_applies_private_visibility_with_empty_gra
     assert_eq!(*current_vis.lock().unwrap(), "private");
     assert_eq!(published.visibility, Some(ShareVisibility::Private));
 }
+
+#[test]
+fn codex_pr83_oversized_skill_label_is_omitted_without_corrupting_or_dropping_later_skills() {
+    let f = Fixture::new();
+    let cache_root = aiplex_sync::cache_dir(&f.root);
+    // 60-character valid slug -> `aiplex:<60 chars>` is 67 bytes (> MAX_TAG_VALUE = 64).
+    let long_name = "a".repeat(60);
+    let short_name = "short-review";
+    for name in [long_name.as_str(), short_name] {
+        let md = skill_md(name, "Valid skill.", "Body.");
+        let sha = aiplex_sync::canonical_skill_bundle_digest(&[("SKILL.md", md.as_bytes())]);
+        let sk = branchyard_provision::skillset::Skill::new(name, vec![("SKILL.md".into(), md)])
+            .unwrap();
+        let meta = AiplexSkillMeta {
+            version: "1.0.0".into(),
+            aiplex_digest: sha.clone(),
+            branchyard_digest: sk.digest.clone(),
+            visibility: Some(ShareVisibility::Tenant),
+            owner: None,
+            trust: Some(TrustSummary {
+                tier: TrustTier::Trusted,
+                digest: sha,
+                ..TrustSummary::default()
+            }),
+            fetched_at_ms: 1_700_000_000_000,
+            request_id: Some(format!("req-{name}")),
+        };
+        aiplex_sync::write_cached_skill(&cache_root, &sk, &meta).unwrap();
+    }
+
+    let seen_tags: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let tags_srv = seen_tags.clone();
+    let mock = MockHttp::start(move |req: &branchyard_testkit::Request| {
+        if let Some(t) = req.header("x-aiplex-tags") {
+            tags_srv.lock().unwrap().push(t.to_owned());
+        }
+        Response::json(
+            200,
+            &json!({
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-6",
+                "content": [{"type": "text", "text": "ok"}],
+                "usage": {"input_tokens": 10, "output_tokens": 5}
+            }),
+        )
+        .header("X-Aiplex-Request-Id", "req-m1")
+    });
+
+    let tok_file = f.dir.join("plex.tok");
+    fs::write(&tok_file, "aiplex-control-plane-token-r2-1\n").unwrap();
+    fs::write(
+        f.root.join("branchyard.toml"),
+        format!(
+            "[secrets]\nK = \"@{}\"\n[models.backends.plex]\napi = \"anthropic\"\n\
+             control_plane = \"aiplex\"\nurl = \"{}/ap/ide\"\nkey = \"K\"\n\
+             [[models.routes]]\nmodel = \"*\"\nbackends = [\"plex\"]\n",
+            tok_file.display(),
+            mock.url()
+        ),
+    )
+    .unwrap();
+    let eff = f.yard.configuration().unwrap().unwrap();
+    f.yard
+        .configure_with(
+            &eff.config,
+            ConfigureOptions {
+                commands_trusted: false,
+            },
+        )
+        .unwrap();
+
+    let harness_py = f.dir.join("harness.py");
+    fs::write(&harness_py, aiplex_kit::HARNESS).unwrap();
+    let plan_file = f.dir.join("plan.json");
+    let out_file = f.dir.join("out.json");
+    fs::write(
+        &plan_file,
+        serde_json::to_string(&json!([
+            {"label": "c1", "api": "anthropic", "path": "/v1/messages", "model": "claude-sonnet-4-6"}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let prompt = format!(
+        "SH python3 {} {} {}",
+        harness_py.display(),
+        plan_file.display(),
+        out_file.display()
+    );
+    let _branch = f
+        .task(&prompt)
+        .options(TaskOptions {
+            policy: Policy::allow_all(),
+            provision: Some(Provisioning {
+                models: Some(ModelAccess::all()),
+                ..Provisioning::default()
+            }),
+            ..f.options()
+        })
+        .name("long-first-skill")
+        .run()
+        .unwrap();
+
+    let seen = seen_tags.lock().unwrap().clone();
+    assert!(
+        !seen.is_empty(),
+        "info={:?} events={:?}",
+        _branch.info(),
+        _branch.events()
+    );
+    let header = seen[0].clone();
+    let by_skills = header
+        .split(',')
+        .find_map(|p| p.strip_prefix("by_skills="))
+        .expect("short-review must still be emitted in by_skills");
+    assert_eq!(
+        by_skills, "aiplex:short-review",
+        "oversized first skill label must be omitted cleanly without hash-corrupting skill IDs or dropping subsequent shorter labels: {header}"
+    );
+}
+
+#[test]
+fn codex_pr83_upgrading_cached_skill_to_v2_retains_v1_request_id_for_outcome_feedback() {
+    let f = Fixture::new();
+    let version_stage = Arc::new(Mutex::new(1u32));
+    let stage_srv = version_stage.clone();
+    let feedback_paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let fb_srv = feedback_paths.clone();
+
+    let md_v1 = skill_md("lint-check", "v1 desc", "Body v1.");
+    let sha_v1 = aiplex_sync::canonical_skill_bundle_digest(&[("SKILL.md", md_v1.as_bytes())]);
+    let md_v2 = skill_md("lint-check", "v2 desc", "Body v2.");
+    let sha_v2 = aiplex_sync::canonical_skill_bundle_digest(&[("SKILL.md", md_v2.as_bytes())]);
+
+    let mock = MockHttp::start(move |req: &branchyard_testkit::Request| {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/ap/ide/skills/lint-check/bundle") => {
+                let v = *stage_srv.lock().unwrap();
+                let (ver, md, sha, req_id) = if v == 1 {
+                    ("1.0.0", &md_v1, &sha_v1, "req-pull-v1")
+                } else {
+                    ("2.0.0", &md_v2, &sha_v2, "req-pull-v2")
+                };
+                Response::json(
+                    200,
+                    &json!({
+                        "id": "lint-check",
+                        "name": "lint-check",
+                        "version": ver,
+                        "digest": sha,
+                        "visibility": "tenant",
+                        "request_id": req_id,
+                        "trust": {"tier": "trusted", "digest": sha},
+                        "files": [{"path": "SKILL.md", "content": md}]
+                    }),
+                )
+            }
+            ("POST", p) if p.starts_with("/api/v1/usage/records/") && p.ends_with("/feedback") => {
+                fb_srv.lock().unwrap().push(p.to_owned());
+                Response::json(200, &json!({"status": "recorded"}))
+            }
+            _ => Response::json(404, &json!({"error": {"message": "not found"}})),
+        }
+    });
+
+    let tok_file = f.dir.join("plex.tok");
+    fs::write(&tok_file, "tok-pr83-r2-2\n").unwrap();
+    fs::write(
+        f.root.join("branchyard.toml"),
+        format!(
+            "[secrets]\nK = \"@{}\"\n[models.backends.plex]\napi = \"anthropic\"\n\
+             control_plane = \"aiplex\"\nurl = \"{}/ap/ide\"\nkey = \"K\"\n\
+             [[models.routes]]\nmodel = \"*\"\nbackends = [\"plex\"]\n",
+            tok_file.display(),
+            mock.url()
+        ),
+    )
+    .unwrap();
+    let eff = f.yard.configuration().unwrap().unwrap();
+    f.yard
+        .configure_with(
+            &eff.config,
+            ConfigureOptions {
+                commands_trusted: false,
+            },
+        )
+        .unwrap();
+
+    let client = AiplexClient::from_yard(&f.yard, None).unwrap();
+    let cache_root = aiplex_sync::cache_dir(&f.root);
+
+    // Turn 1 runs with lint-check v1 (req-pull-v1):
+    client
+        .pull_skill(
+            &cache_root,
+            "lint-check",
+            None,
+            None,
+            &SkillsTrustPolicy::default(),
+        )
+        .unwrap();
+    let branch = f
+        .task("SAY turn 1")
+        .name("upgraded-skill-branch")
+        .run()
+        .unwrap();
+
+    // Operator upgrades cached lint-check to v2 (req-pull-v2), and branch runs turn 2:
+    *version_stage.lock().unwrap() = 2;
+    client
+        .pull_skill(
+            &cache_root,
+            "lint-check",
+            None,
+            None,
+            &SkillsTrustPolicy::default(),
+        )
+        .unwrap();
+    branch.send("SAY turn 2", f.options()).unwrap();
+
+    let receipts = f
+        .yard
+        .report_aiplex_skill_outcomes("upgraded-skill-branch", "merged", None, None)
+        .unwrap();
+    assert_eq!(
+        receipts.len(),
+        2,
+        "both v1 and v2 pull request IDs must receive outcome feedback"
+    );
+    let mut paths = feedback_paths.lock().unwrap().clone();
+    paths.sort();
+    assert_eq!(
+        paths,
+        vec![
+            "/api/v1/usage/records/req-pull-v1/feedback".to_owned(),
+            "/api/v1/usage/records/req-pull-v2/feedback".to_owned(),
+        ]
+    );
+}

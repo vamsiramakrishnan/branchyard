@@ -1540,16 +1540,16 @@ fn fit_skills_tag(value: &str) -> String {
     }
     let mut out = String::new();
     for item in value.split('+').filter(|s| !s.is_empty()) {
+        if item.len() > MAX_TAG_VALUE {
+            continue;
+        }
         let next_len = if out.is_empty() {
             item.len()
         } else {
             out.len() + 1 + item.len()
         };
         if next_len > MAX_TAG_VALUE {
-            if out.is_empty() {
-                return fit_tag_name(item);
-            }
-            break;
+            continue;
         }
         if !out.is_empty() {
             out.push('+');
@@ -1608,7 +1608,8 @@ pub(crate) fn tags_with_skills(
         .skills
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(fit_skills_tag);
+        .map(fit_skills_tag)
+        .filter(|s| !s.is_empty());
     let sj = optional
         .sj_run
         .map(str::trim)

@@ -1022,21 +1022,27 @@ fn receipt_file_for(cache_root: &Path, name: &str) -> PathBuf {
     receipts_dir().join(format!("{}.json", hex::encode(hasher.finalize())))
 }
 
-fn write_pull_receipt(cache_root: &Path, name: &str, meta: &AiplexSkillMeta) -> Result<(), Error> {
+fn receipt_file_for_digest(cache_root: &Path, name: &str, branchyard_digest: &str) -> PathBuf {
+    let canonical = std::fs::canonicalize(cache_root).unwrap_or_else(|_| cache_root.to_path_buf());
+    let mut hasher = Sha256::new();
+    hasher.update(b"branchyard-aiplex-pull-receipt-digest-v1\0");
+    hasher.update(canonical.as_os_str().as_encoded_bytes());
+    hasher.update(b"\0");
+    hasher.update(name.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(branchyard_digest.as_bytes());
+    receipts_dir().join(format!("{}.json", hex::encode(hasher.finalize())))
+}
+
+fn write_atomic_receipt_file(path: &Path, payload: &[u8]) -> Result<(), Error> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let path = receipt_file_for(cache_root, name);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let receipt = LocalPullReceipt {
-        skill_name: name.to_owned(),
-        meta: meta.clone(),
-    };
-    let payload = serde_json::to_vec_pretty(&receipt).map_err(|e| Error::State(e.to_string()))?;
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!("json.tmp.{}.{n}", std::process::id()));
     let written = std::fs::OpenOptions::new()
@@ -1045,8 +1051,8 @@ fn write_pull_receipt(cache_root: &Path, name: &str, meta: &AiplexSkillMeta) -> 
         .truncate(true)
         .mode(0o600)
         .open(&tmp)
-        .and_then(|mut f| f.write_all(&payload))
-        .and_then(|()| std::fs::rename(&tmp, &path));
+        .and_then(|mut f| f.write_all(payload))
+        .and_then(|()| std::fs::rename(&tmp, path));
     if let Err(err) = written {
         branchyard_support::best_effort(
             "remove temporary aiplex pull receipt",
@@ -1055,6 +1061,40 @@ fn write_pull_receipt(cache_root: &Path, name: &str, meta: &AiplexSkillMeta) -> 
         return Err(Error::Io(err));
     }
     Ok(())
+}
+
+fn write_pull_receipt(cache_root: &Path, name: &str, meta: &AiplexSkillMeta) -> Result<(), Error> {
+    let receipt = LocalPullReceipt {
+        skill_name: name.to_owned(),
+        meta: meta.clone(),
+    };
+    let payload = serde_json::to_vec_pretty(&receipt).map_err(|e| Error::State(e.to_string()))?;
+    write_atomic_receipt_file(&receipt_file_for(cache_root, name), &payload)?;
+    if !meta.branchyard_digest.is_empty() {
+        write_atomic_receipt_file(
+            &receipt_file_for_digest(cache_root, name, &meta.branchyard_digest),
+            &payload,
+        )?;
+    }
+    Ok(())
+}
+
+fn read_pull_receipt_by_digest(
+    cache_root: &Path,
+    name: &str,
+    branchyard_digest: &str,
+) -> Option<AiplexSkillMeta> {
+    let path = receipt_file_for_digest(cache_root, name, branchyard_digest);
+    let raw = branchyard_support::best_effort(
+        "read digest-indexed aiplex pull receipt for historical outcome feedback",
+        std::fs::read_to_string(&path),
+    )?;
+    let receipt = branchyard_support::best_effort(
+        "parse digest-indexed aiplex pull receipt for historical outcome feedback",
+        serde_json::from_str::<LocalPullReceipt>(&raw),
+    )?;
+    (receipt.skill_name == name && receipt.meta.branchyard_digest == branchyard_digest)
+        .then_some(receipt.meta)
 }
 
 pub(crate) fn verify_pull_receipt(
@@ -2016,18 +2056,17 @@ pub fn report_aiplex_skill_outcomes(
                 continue;
             }
             let short_name = skill.id.strip_prefix("aiplex:").unwrap_or(&skill.id);
-            if let Some(meta) = branchyard_support::best_effort(
+            let resolved_meta = branchyard_support::best_effort(
                 "read cached AIPlex skill metadata for outcome feedback",
                 read_cached_meta(&cache_root, short_name),
-            ) {
-                if meta.branchyard_digest == skill.digest {
-                    if let Some(req_id) = meta
-                        .request_id
-                        .filter(|id| models::gateway::request_id_ok(id))
-                    {
-                        request_ids.insert(req_id);
-                    }
-                }
+            )
+            .filter(|m| m.branchyard_digest == skill.digest)
+            .or_else(|| read_pull_receipt_by_digest(&cache_root, short_name, &skill.digest));
+            if let Some(req_id) = resolved_meta
+                .and_then(|m| m.request_id)
+                .filter(|id| models::gateway::request_id_ok(id))
+            {
+                request_ids.insert(req_id);
             }
         }
     }
@@ -2039,18 +2078,19 @@ pub fn report_aiplex_skill_outcomes(
                     .iter()
                     .filter(|e| e.source == skillset::Source::Aiplex)
                 {
-                    if let Some(meta) = branchyard_support::best_effort(
+                    let resolved_meta = branchyard_support::best_effort(
                         "read cached AIPlex skill metadata for outcome feedback",
                         read_cached_meta(&cache_root, &entry.name),
-                    ) {
-                        if meta.branchyard_digest == entry.digest {
-                            if let Some(req_id) = meta
-                                .request_id
-                                .filter(|id| models::gateway::request_id_ok(id))
-                            {
-                                request_ids.insert(req_id);
-                            }
-                        }
+                    )
+                    .filter(|m| m.branchyard_digest == entry.digest)
+                    .or_else(|| {
+                        read_pull_receipt_by_digest(&cache_root, &entry.name, &entry.digest)
+                    });
+                    if let Some(req_id) = resolved_meta
+                        .and_then(|m| m.request_id)
+                        .filter(|id| models::gateway::request_id_ok(id))
+                    {
+                        request_ids.insert(req_id);
                     }
                 }
             }
