@@ -1,50 +1,69 @@
 # Status
 
-Written 29 October 2026. This is the one page that says what is built, what has run and what has not. Other pages link here instead of restating it. The harness tables below are generated (`python3 tools/docs_facts.py --write`); the rest is written by hand and dated, so a line older than the code it describes is a bug to fix here.
+Updated 3 December 2026 for [v0.6.0](https://github.com/vamsiramakrishnan/branchyard/releases/tag/v0.6.0), commit `2dd5832e`. Dates below identify the runs that support each claim. Earlier runs retain their original scope and version.
+
+## Release and distribution
+
+The 3 December [release workflow](https://github.com/vamsiramakrishnan/branchyard/actions/runs/47066550078) passed. All six native smoke jobs installed the staged packages on matching runners. The **separate [Verify foundation run](https://github.com/vamsiramakrishnan/branchyard/actions/runs/47066476706) failed** on the same commit. In [coverage shard 2/3](https://github.com/vamsiramakrishnan/branchyard/actions/runs/47066476706/job/144114656536), `branchyard-cli::map::no_more_branches_run_at_once_than_the_concurrency` recorded two timeouts and failed its assertion.
+
+| Published on GitHub Releases | Targets or contents |
+|---|---|
+| Portable CLI (`by`), server and bridge | Separate archives for macOS and Linux musl, each on x86_64 and arm64 |
+| Feature-enabled runtime | Linux GNU x86_64 and arm64 packages with PostgreSQL and Microsandbox support. The patched external Microsandbox 0.7.3 runner ships for Linux x86_64. |
+| Python, plugins and installation | Python wheel and sdist, SDK, plugin, skill and setup-skill archives, bootstrap and package installer scripts, Homebrew formula |
+| Manifests and integrity | `dist-manifest.json`, `runtime-images.json`, `microsandbox-runtime.json`, runtime provenance and checksums |
+
+The [release assets](https://github.com/vamsiramakrishnan/branchyard/releases/tag/v0.6.0) are the distribution record. The [install guide](distribution.md#prebuilt-binaries) lists host requirements.
 
 ## The words
 
-| Word | Means |
+| Evidence level | What it establishes |
 |---|---|
-| built | The code exists and compiles in the build named (the default build, or behind the cargo feature named). It says nothing about whether the code has run. |
-| hermetic | Tested against fakes only: a fake ACP agent, a fake `gh`, a fake cluster, a mock gateway. No real harness, model, provider or upstream took part. |
-| live-qualified | Every scenario of the driver's qualification suite passed against the real harness binary, started by `branchyard-qualify` as a local process ([qualification](qualification/README.md)). |
-| partial | A live qualification run with at least one failing scenario. |
-| sandbox-qualified | The same, or a real task, inside a Branchyard sandbox provider. Nothing is sandbox-qualified yet. |
-| unqualified | Built and hermetically tested; never run against the real thing. |
-| design | Specified in a document; no code. |
+| Built | The implementation ships in the named build or Cargo feature. |
+| Hermetically tested | A repeatable test exercised the path with controlled dependencies. The record names any fake harness, provider or upstream. |
+| Live-qualified | The named binary or service passed the stated checks in the recorded environment. For a harness profile, every scenario must pass against the real local harness. A partial run has at least one failing scenario. |
+| Sandbox-qualified | A named provider passed the stated checks, or a named workload ran inside it. The record identifies which. |
+| Production-validated | A deployment record covers representative traffic, operating duration, failure and recovery. No cited run establishes this level. |
+
+An **unqualified** profile has no recorded live run. **Design** identifies a proposed implementation.
 
 ## How it runs today
 
-- **Local.** `by` runs the engine in its own process. Each harness is a local process in its own git worktree under `.branchyard/`, as your operating-system user. Under `--permissions read-only` or `edit-worktree` on Linux, Landlock holds its writes to the preset's scope ([file guard](modes.md#the-file-guard)). State is SQLite in `.branchyard/state.db`.
-- **Server.** `by serve` and `by worker` run the same engine behind an authenticated HTTP API, with SQLite per data directory or, in a build with the `postgres` feature, PostgreSQL shared by several servers and workers. By default the server uses the local process provider, so harnesses run as the server's user with no isolation.
-- **Sandbox.** The Microsandbox and Agent Substrate providers are built and unqualified. A server runs them only when its operator allows them.
-- **Not built.** The execution-node service of [the architecture](design.md), where all managed execution happens on separate nodes, is design only.
-
-See [modes](modes.md) for how to choose between these.
+`by` runs the local engine as the current user, with a worktree per branch and SQLite state. In server mode, `by serve` and `by worker` dispatch the same engine. Local processes are the default. Operators can enable sandbox providers and use the `postgres` feature for shared queue and state. The separate `branchyard-node` service in the [architecture](design.md#4-deployment-and-ownership) remains a design. See [execution modes](modes.md).
 
 ## Subsystems
 
-| Subsystem | State | Last evidence | Read |
-|---|---|---|---|
-| Local engine and `by` (run, fan, send, fork, merge, checkpoints, delegation, graphs, rigs) | built; hermetic; a few real runs | 27 September 2026: `by run`, `by diff`, `by merge` with Claude Code 2.1.283. 8 and 9 October 2026: a twelve-scenario delegation battery with real Claude Code children passed 12 of 12. 25 October 2026: `by setup`, `by run`, `show`, `diff`, `log`, `merge`, `rm` and `send` in ten harnesses on GLM (Z.ai) and Gemini models, and the `testing-live.md` checks on Gemini CLI ([qualification](qualification/README.md#results-25-october-2026), [roadmap](roadmap.md)) | [validation](validation.md), [dogfood](dogfood/round5/README.md), [delegation](delegation.md) |
-| `by serve` and `by worker` | built; hermetic over HTTP on loopback; run live on one host | 27 October 2026: Gemini CLI 0.65.0 and codex-cli 0.164.0 (GLM-4.6 through Z.ai) through `by --remote`: `run`, `show`, `diff`, `log`, `send`, `cancel`, `merge`, `rm`, and ten runs at once on SQLite through a SIGTERM restart and on PostgreSQL with a `by worker` through a `kill -9` of the server ([server](server.md#run-live-on-27-october-2026)). Not load-tested; not deployed; not across hosts | [server](server.md), [surfaces](surfaces.md) |
-| PostgreSQL store | built behind the `postgres` feature (`cargo install --features postgres`) | 29 September 2026: the suites against a throwaway PostgreSQL 16. 11 October 2026: a real PostgreSQL 16.13 run for the feed-lock fix. 27 October 2026: a server and a `by worker` on PostgreSQL 16.15 ran ten real turns, the server killed and recovered midway ([server](server.md#run-live-on-27-october-2026)). Not run: servers on more than one host | [durability](durability.md), [deploy](deploy.md) |
-| Sandbox providers: Microsandbox (`microsandbox` feature), Agent Substrate | built; scoped live qualification | 29 October 2026: AGY 1.4.9 with `gemini-3.8-flash-low` completed a console task in a real GKE gVisor actor, with verified input copies, captured CSV, preview and acceptance. Earlier remote runtime results are dated separately. Not done: retained-allocation terminals, live GKE microVM installation or broad pause/snapshot qualification. | [console validation](console-validation-2026-10-29.md), [remote validation](remote-validation-2026-10-28.md), [providers](providers.md) |
-| File guard for permission presets (Landlock, Linux) | built; hermetic; run live once | 27 October 2026: Pi 1.4.0 on `zai/glm-5.3-flash`: under `read-only` its write of `hello.txt` failed `EACCES` and the branch ended `no changes`; under `edit-worktree` `hello.txt` landed and `../outside.txt` failed `EACCES`; with `BRANCHYARD_GUARD=off` the `read-only` write landed. Not run: the other harnesses, a kernel below Landlock ABI 7 | [modes](modes.md#the-file-guard) |
-| Model gateway | built; hermetic; used live | 16 October 2026: DeepSeek Harness (Gemini and Z.ai backends), Claude Code 2.1.301 and codex-cli 0.157.1 (Z.ai) ran turns through it | [model gateway](model-gateway.md), [qualification](qualification/README.md) |
-| Fleet routing and judge | built; hermetic; run on real harnesses | 16 October 2026: routed fans on Codex, Oh My Pi and DeepSeek Harness, and a model's verdict (Oh My Pi on GLM-5.3) was used. A failover has not fired in a live run | [fleet](fleet.md) |
-| Connectors, triggers, effects and the web companion | built; hermetic | Connectors and effects: tested against a mock gateway and Anvil's own test gateway, not yet used by a real harness (3 October 2026). Triggers: no delivery from a real GitHub, Slack, Linear or mail provider. Companion: no real push service | [connectors](connectors.md), [triggers](triggers.md), [effects](effects.md), [companion](companion.md) |
-| Sync and task repositories | built; hermetic | 3 October 2026: directory and git backends, in-process stand-ins for S3, Cloud Storage and Azure | [sync](sync.md), [task repositories](task-repos.md) |
-| Hooks and status lines | built for every harness with an install manifest | 24 and 25 October 2026: see the table below; on 25 October the reworded lines were repeated by real models in ten harnesses ([harness hooks](harness-hooks.md)) | [harness hooks](harness-hooks.md) |
-| SDKs | Python `branchyard.py` and `branchyard_client.py`, Rust `branchyard` and `branchyard-client`: built; hermetic. TypeScript client: not built | 24 October 2026: one script run both inside and outside a harness turn. 25 October 2026: the two Python examples ran as written against Gemini CLI. Installed from a checkout or the SDK archive; the Rust crates are not published | [SDKs](sdk.md) |
-| Distribution | `cargo install` from a clone works. Prebuilt binaries for four targets, the Python SDK's wheel and sdist, the plugin archives, `install.sh` and a Homebrew formula: built by the release workflow, which a pull request or Run workflow rehearses as a dry run. The workspace is `0.1.0-rc.1`, the first tag's version | 27 October 2026, on this machine with no model: the x86_64 musl release build (`static-pie linked`, `by 0.1.0-rc.1`), then the workflow's own step scripts packing it, installing it with `install.sh`, building and importing the wheel, and assembling `SHA256SUMS` and the formula. Not done: the workflow on GitHub, the aarch64 and macOS builds, attestations; no tag or release exists | [distribution](distribution.md#verified-here) |
+| Subsystem | Evidence and limits |
+|---|---|
+| Local engine, delegation and fleet | On 9 October, real Claude Code children passed all 12 delegation scenarios. The run missed its cost and friction targets. On 1 November, `by fan` and `by run` ran Claude Code, Codex and Antigravity attempts on the same task. The console followed the attempts and a judge selected a candidate. Fleet failover has hermetic coverage. [Delegation results](dogfood/round5/README.md#result) · [Round 6](dogfood/round6/README.md) · [Fleet tests](fleet.md#code-and-tests) |
+| Server, worker and PostgreSQL | On 27 October, concurrent turns survived server restart on SQLite and a server kill with a worker on PostgreSQL 16.15. On 28 October, the server suite used a remote PostgreSQL 16 instance on GCE over SSH. A multi-host server fleet sharing one database still lacks a qualification record. [Restart runs](server.md#run-live-on-27-october-2026) · [Remote database run](remote-validation-2026-10-28.md#results) |
+| Browser console | On 29 October, the GCE console workflow exercised continuation, output acceptance and restart recovery. On GKE, AGY 1.4.9 produced a CSV inside a Substrate gVisor actor and passed preview, download and acceptance. The v0.6.0 Board, Changes, Trajectory and Tools screenshots use a scripted harness. Web Push has a mock-service test. [Console runs](console-validation-2026-10-29.md) · [Screenshot fixtures](../assets/screenshots/README.md) · [Companion](companion.md) |
+| Shared skills and agents | Turns can mount built-in, digest-trusted repository, personal and pulled AIPlex skills. Users can publish, share, fork and pull skills or invoke a shared agent. Branchyard verifies the bundle digest and pull receipt, applies the configured trust floor and reports outcomes to the originating access point. On 3 December, the two merged PRs reported a nine-principal SkillsPlex and AgentPlex sharing run against `aiplex dev`, including earned promotion from unverified through emerging to trusted. [Branchyard #83](https://github.com/vamsiramakrishnan/branchyard/pull/83) · [AIPlex #27](https://github.com/vamsiramakrishnan/aiplex/pull/27) |
+| Memory | On 7–8 November, tests exercised scrubbed turn-end observations, deterministic consolidation of repeated corrections and failed checks, and human review. Approval writes a personal or repository skill bundle. Fake-agent, SQLite and PostgreSQL tests cover repeat runs and scope isolation. Server-registry publication remains a design. Not done: a live model run that discovers and reuses a consolidated memory. [Memory build record](memory.md#9-build-plan) · [Engine tests](../crates/branchyard/tests/memory.rs) |
+| Model budgets | The gateway checks rolling and calendar token or USD limits before dispatch. Windows can apply across the repository or per actor, branch or DAG. Hermetic tests on 2 December covered per-actor enforcement, DAG attribution and daylight-saving boundaries. Calls already in flight can finish above the limit. [Budget rules](model-gateway.md#budgets) · [Integration tests](../crates/branchyard/tests/aiplex_enterprise.rs) |
+| AIPlex model gateway | The 2 December reports used real `by` 0.5.0 and `aiplex dev` on loopback, a scripted harness and mock providers. **Standard 36/36** covered token-proxy routing and a QuotaPlex 429 that preserved `Retry-After` and stopped fallback. **Federated 24/24** covered a server-signed Ed25519 turn token and rejection of a wrong audience. Branchyard #83 reported both totals again on 3 December. Not done: cloud WIF/STS exchange or paid model calls through AIPlex. [Standard report](evidence/aiplex-control-plane-2026-12-02.json) · [Federated report](evidence/aiplex-signed-token-2026-12-02.json) |
+| Direct model gateway and provisioning | On 16 October, DeepSeek Harness, Claude Code and Codex ran turns against real model endpoints through the gateway. On 27 October, Claude Code and Qwen Code exercised the Z.ai login path. [Model gateway](model-gateway.md) · [Provider login runs](harness-lifecycle.md#through-a-gateway-provider) |
+| Connectors, effects and triggers | On 29 October a scripted turn used the real Anvil gateway and GKE workload identity. Bucket IAM allowed the read. A mutation under the read-only grant made no upstream call. External trigger delivery and human connector sign-in still lack live records. [Identity run](atomic-knowledge-validation-2026-10-29.md#live-gke-wif-and-protected-mcp) · [Connector tests](connectors.md#tests) · [Triggers](triggers.md) |
+| File guard | On 27 October, Pi 1.4.0 exercised the read-only and edit-worktree presets on Linux. On 28 October, Landlock ABI 8 on GCE refused an out-of-scope write. [File guard](modes.md#the-file-guard) · [Host probes](remote-validation-2026-10-28.md#results) |
+| Repository sync | The 3 October suite exercised directory and Git backends and in-process stand-ins for S3, Cloud Storage and Azure. Cloud object-store replication has hermetic coverage. [Validation](validation.md#passed-locally) · [Sync](sync.md) |
+| SDKs | Python and Rust clients ship in source. On 25 October, the Python examples ran against Gemini CLI. The release workflow also built and imported the packaged Python SDK. The workspace marks its Rust crates private. A TypeScript client remains unimplemented. [SDKs](sdk.md) · [Workspace manifest](../Cargo.toml) |
+
+## Remote execution
+
+| Path | What ran |
+|---|---|
+| Named compute presets | The operator's `/admin` page plans GCE or GKE setup. An operator applies the plan. A developer selects the configured preset with `by run --remote --env ID`. Admission checks tenant, harness and provider policy. The claiming worker resolves the preset again. The 8–9 November evidence covers hermetic planning, worker-label matching, direct-task execution and error projection. A `ready` preset means an eligible worker can claim it. The runtime and image are checked at launch. [Admin console](admin-console.md) · [Direct tasks](server.md#direct-tasks-on-a-preset) · [Projection fix #74](https://github.com/vamsiramakrishnan/branchyard/pull/74) |
+| SSH, HTTP and recipes | On 28 October, AGY 1.4.8 wrote, checked, diffed and merged on GCE over native SSH, through the remote HTTP server and with directory and SSH recipes. These recipes used private directories on the host. [Remote run](remote-validation-2026-10-28.md#results) |
+| Agent Substrate | On 28 October, real AGY 1.4.8 tasks and separate lifecycle checks passed on gVisor and microVM in both GCE-hosted kind and GKE. The model tasks used unrestricted egress. [Runtime matrix](remote-validation-2026-10-28.md#results) |
+| Microsandbox | On 28 October, AGY 1.4.8 completed a GCE KVM task. On 2 November, the patched 0.7.3 runner passed all 20 adapter tests on GCE, including guest RAM bounds and snapshot restore. The patched-runtime run used no model. Host RSS and egress confinement remain unqualified. [Model task](remote-validation-2026-10-28.md#results) · [Patched runtime](remote-validation-2026-11-02-gce.md) |
+| Native GKE Agent Sandbox | On 2 November, the Rust provider passed exec, transfer, cancellation, network and cleanup checks on managed gVisor and Kata microVM under both network policies. The run covered provider conformance only. The optional Kata OOM probe was inconclusive. [GKE record](evidence/gke-native-2026-11-02/README.md) |
+| Native container provider | On 2 November, direct Docker/runsc probes on GCE passed installation, filesystem, resource, network and cleanup checks. The Branchyard adapter has separate fake-Docker tests. An engine turn through that adapter remains unqualified. [GCE record](evidence/gce-container-2026-11-02/README.md) · [Adapter tests](container-sandbox.md) |
 
 ## Harness drivers
 
 <!-- fact:profiles.summary -->18 driver profiles cover 15 of 16 harness targets: 12 live-qualified, 0 partial and 6 unqualified.<!-- /fact -->
 
-A live run is protocol qualification against the real binary as a local process. It is not a sandbox run: isolation, credentials and recovery are unqualified for every profile. "Permissions answered" and "Steer" are the two gates Branchyard can intercept mid-turn; [compatibility](compatibility.md) defines their values and lists every capability and the reason for each `no`.
+Each report below covers the local harness protocol. The [remote execution records](#remote-execution) identify the providers and workloads exercised in sandboxes. [Compatibility](compatibility.md) defines the permission and steering columns.
 
 <!-- fact:profiles.table -->
 
@@ -74,37 +93,20 @@ A live run is protocol qualification against the real binary as a local process.
 
 ## Hooks per harness
 
-`by hook` and `by statusline` tell a session a person started in a harness what Branchyard's branches did ([harness hooks](harness-hooks.md)). On 24 October 2026 the hooks were run with a model, and the model repeated the note, in Claude Code 2.1.310, Codex 0.164.0, Gemini CLI 0.65.0, Qwen Code 0.26.0, DeepSeek Harness 0.2.1-rc.2, Pi 0.73.1, Oh My Pi 18.12.6, OpenCode 1.19.4, Hermes 0.19.0 and Antigravity 1.4.7; on 25 October 2026 the same ten (Pi 1.4.0 as well) repeated the reworded lines after `by setup --yes` alone had installed the hooks, each in a private home. For Copilot CLI, Droid, Cursor and Kiro the payloads are written from documentation and the CLIs have not been run; the Amp plugin was run against a fake host API. Goose documents no way to add context, so it has no dialect.
+On 24–25 October, models in Claude Code, Codex, Gemini CLI, Qwen Code, DeepSeek Harness, Pi, Oh My Pi, OpenCode, Hermes and Antigravity repeated a note delivered by the hook. The 25 October run installed the hooks with `by setup --yes` in private homes. Copilot CLI, Droid, Cursor and Kiro have payloads derived from their documentation. Amp has a fake-host test. Goose exposes no context hook. [Hook versions and results](harness-hooks.md)
 
 ## Crates
 
-<!-- fact:workspace.crate_count -->26<!-- /fact --> crates. Test counts are in [validation](validation.md#passed-locally), generated from the source.
-
-| Crate | What it is | State |
-|---|---|---|
-| `branchyard` | The engine: tasks, branches as worktrees, forks, checkpoints, budgets, permission policies, validated merges, delegation and graphs, durable execution on SQLite or PostgreSQL | built; hermetic |
-| `branchyard-cli` | The `by` command, its watch dashboard, shell completions and man page | built; hermetic |
-| `branchyard-harness` | Sans-IO protocol drivers: Claude Code stream-json, Codex App Server, Antigravity stream-json, Pi RPC, Amp stream-json and ACP v1 | built; see the driver table |
-| `branchyard-runtime` | Runs a driver against a harness process through any sandbox provider, and the local provider | built; hermetic |
-| `branchyard-workspace` | Git worktrees, candidates and validated merges: compare-and-swap on the target, checks in a temporary worktree | built; hermetic |
-| `branchyard-server`, `branchyard-client` | The HTTP and SSE server with tenants, quotas, a durable queue, workspaces and metrics; the typed blocking client | built; hermetic and scoped live GCE/GKE console checks, 29 October 2026 ([record](console-validation-2026-10-29.md)) |
-| `branchyard-config`, `branchyard-setup` | `branchyard.toml` and the setup interview | built; hermetic |
-| `branchyard-provision` | Harness home provisioning, translated from Scion's provisioners, and provider logins (`--provider zai`, `gemini`) | built; Claude Code's key and MCP delivery checked against its binary offline; provider logins run live for Claude Code 2.1.311 and Qwen Code 0.26.0 on GLM through Z.ai, 27 October 2026 ([record](harness-lifecycle.md#through-a-gateway-provider)); the rest unqualified. Not done: the other provider logins live |
-| `branchyard-sandbox`, `branchyard-microsandbox`, `branchyard-substrate`, `branchyard-bridge`, `branchyard-recipe` | The provider contract and admission; the Microsandbox and Agent Substrate providers; the in-sandbox exec bridge; environment recipes over ssh | built; qualification varies by provider and operation ([records](console-validation-2026-10-29.md)) |
-| `branchyard-sync` | Replication of task repositories to object storage | built; hermetic |
-| `branchyard-mcp`, `branchyard-herdr` | Delegation tools over MCP; the Herdr plugin's binary | built; hermetic. Not run against a real Herdr |
-| `branchyard-qualify` | Runs driver qualification against real harness binaries | built; used for the live runs above |
-| `branchyard-controls` | One harness identity registry and the harness and connector catalogs, from Herdr, Scion, emdash and Orca | built; hermetic |
-| `branchyard-support`, `branchyard-wire`, `branchyard-testkit` | Shared helpers, the one HTTP/1.1 codec, test infrastructure | built |
+The [workspace manifest](../Cargo.toml) lists the <!-- fact:workspace.crate_count -->26<!-- /fact --> crates. The [validation record](validation.md#passed-locally) describes their test suites, including the Herdr plugin’s fake-host test.
 
 ## Vendored sources
 
-All **<!-- fact:vendor.files -->281<!-- /fact --> vendored files** are pinned to upstream revisions, licenses, Git blob IDs and SHA-256 hashes. `vendor/` is a pinned reference snapshot: a file may carry a local patch only when `vendor.patches.json` records it with its reason and upstream commit (none does today), and `tools/verify_vendor.py` checks every other file against its pin. Adaptations built into Branchyard are recorded outside `vendor/` (`patches/`). See [vendoring](vendoring.md) and [third-party notices](../THIRD_PARTY.md). Warp's AGPL sources are references only and are excluded from the Rust build.
+The repository pins <!-- fact:vendor.files -->281<!-- /fact --> vendored files. [Patch records](../vendor.patches.json) identify local changes and their upstream commits. See [vendoring](vendoring.md) and [third-party notices](../THIRD_PARTY.md).
 
 ## What has not been run
 
-[Validation](validation.md#not-validated) and the dated [remote](remote-validation-2026-10-28.md) and [console](console-validation-2026-10-29.md) records define the limits. The live GKE result covers one AGY model workload on gVisor. It does not qualify every provider, image, model, lifecycle operation, connector or trigger. Not done: production load testing, retained remote terminals and live GKE microVM installation. [Live testing](testing-live.md) is the checklist for a machine that can run them.
+Not done: sustained production load and recovery across multiple server hosts, a cloud model turn dispatched from a preset produced by the admin planner, a console terminal attached to a retained remote allocation, or a multi-tenant AIPlex deployment under production traffic. The [live testing checklist](testing-live.md) gives the procedures for further qualification.
 
 ## Keeping this page honest
 
-A claim about status belongs here, once. A page that needs it links to this one. Change a line when a run changes it, with the date of the run; `python3 tools/docs_facts.py --check` fails when the generated tables no longer match [compatibility](compatibility.md), which is generated from the qualification reports.
+Record each new result here with its date, environment and evidence. Run `python3 tools/check_docs.py` for local links and anchors and `python3 tools/docs_facts.py --check` for the generated regions.
