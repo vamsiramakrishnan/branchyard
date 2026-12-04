@@ -306,34 +306,39 @@ fn no_more_branches_run_at_once_than_the_concurrency() {
     let repo = Repo::new();
     let state = repo.dir.join("probe");
     fs::create_dir_all(&state).unwrap();
-    fs::write(state.join("started"), "0\n").unwrap();
-    fs::write(state.join("active"), "0\n").unwrap();
-    // Each item counts itself in, then waits until its pair has started
-    // (items 1 and 2 wait for 2 starts, 3 and 4 for 4), so two at a time
-    // overlap and a map running one at a time would time out; it records
-    // how many ran at once.
+    // Count live probes under the lock. Publish each arrival once so the
+    // first of each pair can wait for its partner even after it leaves.
     let probe = repo.file(
         "probe.sh",
-        &format!(
-            r#"S={state}
-lock() {{ while ! mkdir "$S/lock" 2>/dev/null; do sleep 0.01; done; }}
-lock
-k=$(( $(cat "$S/started") + 1 )); echo $k > "$S/started"
-a=$(( $(cat "$S/active") + 1 )); echo $a > "$S/active"; echo $a >> "$S/peaks"
-rmdir "$S/lock"
+        r#"set -eu
+cd "${0%/*}/probe"
+item=$1
+wait_for() {
+  i=0
+  until "$@" 2>/dev/null; do
+    if [ "$i" -eq 600 ]; then
+      echo "timeout $item waiting for $*" >> peaks
+      return 1
+    fi
+    i=$((i + 1))
+    sleep 0.05
+  done
+}
+wait_for mkdir lock
+k=1
+while [ -f "started-$k" ]; do k=$((k + 1)); done
+: > "active-$k"
+set -- active-*
+echo "$#" >> peaks
+: > "started-$k"
+rmdir lock
 want=$(( (k + 1) / 2 * 2 ))
-i=0
-while [ "$(cat "$S/started")" -lt "$want" ]; do
-  i=$((i + 1)); if [ $i -gt 600 ]; then echo timeout >> "$S/peaks"; break; fi
-  sleep 0.05
-done
-lock
-a=$(( $(cat "$S/active") - 1 )); echo $a > "$S/active"
-rmdir "$S/lock"
-printf '```json\n{{"k": %s}}\n```\n' "$k"
+wait_for test -f "started-$want" || : # Timeout is recorded. Still count this departure.
+wait_for mkdir lock
+rm "active-$k"
+rmdir lock
+printf '```json\n{"k": %s}\n```\n' "$k"
 "#,
-            state = state.display()
-        ),
     );
     let schema = repo.file(
         "k.json",
@@ -341,7 +346,7 @@ printf '```json\n{{"k": %s}}\n```\n' "$k"
     );
     let items = repo.file("items.txt", "w\nx\ny\nz\n");
     let out = repo.map(&[
-        &format!("SH sh {probe} {{{{item}}}}"),
+        &format!("SH sh {} {{{{item}}}}", branchyard_recipe::quote(&probe)),
         "--items",
         &items,
         "--schema",
@@ -353,9 +358,9 @@ printf '```json\n{{"k": %s}}\n```\n' "$k"
     ]);
     assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
     let peaks = fs::read_to_string(state.join("peaks")).unwrap();
+    assert!(!peaks.contains("timeout"), "{peaks}");
     let peaks: Vec<&str> = peaks.lines().collect();
     assert_eq!(peaks.len(), 4, "{peaks:?}");
-    assert!(!peaks.contains(&"timeout"), "{peaks:?}");
     let max = peaks
         .iter()
         .map(|p| p.parse::<u32>().unwrap())
