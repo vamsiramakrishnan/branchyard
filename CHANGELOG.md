@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.6.1 - 2026-12-04
+
+The `by map` concurrency test now records each branch arrival in a separate file.
+It checks that two branches overlap, that peak concurrency stays at two, and
+that all four items complete. A timeout names the item and the condition it
+waited for.
+
+`docs/status.md` now records the v0.6.0 release artifacts, the December 3
+verification result and the scope of the Branchyard–AIPlex checks.
+
 ## 0.6.0 - 2026-12-02
 
 Shared skills, shared agents and graduated trust with AIPlex (`docs/model-gateway.md`,
