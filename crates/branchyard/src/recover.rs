@@ -273,6 +273,7 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
         session: last_session(yard, &row.branch),
         cost: turn_cost(yard, &row.branch),
         metered: metered_turn(yard, &row.branch),
+        usage_gaps: 0,
         // What the turn spent as it ran is in the record it wrote.
         live_cost: None,
         held_on: Vec::new(),

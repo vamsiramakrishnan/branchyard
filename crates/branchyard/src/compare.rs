@@ -423,6 +423,7 @@ mod tests {
             provider: "local".into(),
             isolated: false,
             guard: None,
+            usage_gaps: 0,
         };
         let mut attempts = vec![
             attempt(&info("a"), &[], vec!["x".into(), "y".into()]),

@@ -575,6 +575,64 @@ pub struct TokenProxyConfig {
     pub binary: Option<String>,
 }
 
+/// Default worst-case token charge applied to token budgets when a 2xx model
+/// response omits token usage and the request did not declare `max_tokens`.
+pub const DEFAULT_UNKNOWN_USAGE_TOKENS: u64 = branchyard_config::DEFAULT_UNKNOWN_USAGE_TOKENS;
+
+/// Policy name for unpriced models under cost budgets: unpriced models do not
+/// charge cost limits (`free_to_limit`) while token budgets still count them.
+pub const UNPRICED_COST_POLICY: &str = "free_to_limit";
+
+/// Whether an upstream model response reported token usage.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    strum::Display,
+    strum::EnumString,
+    strum::EnumIter,
+    strum::IntoStaticStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum UsageState {
+    /// The upstream response reported complete token usage (or no generation
+    /// tokens were expected, such as a model listing or error response).
+    #[default]
+    Reported,
+    /// The upstream response reported partial token usage (for example a cut-off
+    /// stream or a single-sided usage object).
+    Partial,
+    /// The upstream response carried no token usage.
+    Absent,
+}
+
+impl UsageState {
+    /// Stored and wire spelling (`"reported"`, `"partial"`, `"absent"`).
+    pub fn as_str(&self) -> &'static str {
+        self.into()
+    }
+
+    /// Whether token usage was completely reported.
+    pub fn is_reported(&self) -> bool {
+        matches!(self, UsageState::Reported)
+    }
+
+    /// Whether token usage is missing or incomplete (`partial` or `absent`).
+    pub fn is_unknown(&self) -> bool {
+        !self.is_reported()
+    }
+}
+
 /// `[models]`, as the engine takes it: what `branchyard.toml` or a
 /// server's configuration file says. Keys are named, never given.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -595,6 +653,11 @@ pub struct Config {
     /// Seeds the weighted choice of backends, for a reproducible order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    /// Worst-case token charge applied to token budgets when a 2xx model
+    /// response carries no usage and the request did not declare `max_tokens`
+    /// (default [`DEFAULT_UNKNOWN_USAGE_TOKENS`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_usage_tokens: Option<u64>,
     /// What is kept of each call beyond its [`Interception`] (default
     /// `digests`); `contents` also writes each call's request and response
     /// to a file under `.branchyard/models/audit/`.
@@ -1157,10 +1220,15 @@ pub struct BudgetWindowStatus {
     pub limit_tokens: Option<u64>,
     /// Metered spend in USD inside the window.
     pub cost_usd: f64,
-    /// Metered total tokens inside the window.
+    /// Metered total tokens inside the window (reported only; never includes
+    /// estimated tokens for calls whose response omitted usage).
     pub tokens: u64,
     /// Number of metered calls inside the window.
     pub calls: u64,
+    /// Calls inside the window whose response carried missing or partial token
+    /// usage (`usage_state != reported`).
+    #[serde(default)]
+    pub unknown_calls: u64,
     /// Percentage of the configured ceiling consumed, if any limit is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_percent: Option<f64>,
@@ -1317,6 +1385,9 @@ pub struct Gateway {
     pub telemetry: Option<TelemetryConfig>,
     /// Extra operator tags merged into `X-AIPlex-Tags`.
     pub tags: BTreeMap<String, String>,
+    /// Worst-case token charge applied to token budgets when a 2xx response
+    /// carries no usage and the request did not declare `max_tokens`.
+    pub unknown_usage_tokens: u64,
     /// Whether host subprocesses (`key_command` and managed `token_proxy`)
     /// are trusted to run.
     commands_trusted: std::sync::atomic::AtomicBool,
@@ -1546,6 +1617,13 @@ impl Gateway {
                 .map_err(|_| format!("models.listen: {text:?} is not an IP address"))?,
             None => IpAddr::V4(Ipv4Addr::LOCALHOST),
         };
+        let unknown_usage_tokens = match config.unknown_usage_tokens {
+            Some(0) => {
+                return Err("models.unknown_usage_tokens: must be at least 1".to_owned());
+            }
+            Some(tokens) => tokens,
+            None => DEFAULT_UNKNOWN_USAGE_TOKENS,
+        };
         let seed = config
             .seed
             .unwrap_or_else(branchyard_support::rng::fresh_seed);
@@ -1561,6 +1639,7 @@ impl Gateway {
             audit: config.audit,
             telemetry: config.telemetry.clone(),
             tags: config.tags.clone(),
+            unknown_usage_tokens,
             commands_trusted: std::sync::atomic::AtomicBool::new(false),
             state: Mutex::new(Shared {
                 windows: HashMap::new(),
@@ -1637,7 +1716,7 @@ impl Gateway {
                 .collect();
             let calls = within.len() as u64;
             let partition = w.partition.as_deref().unwrap_or("shared");
-            let mut buckets: BTreeMap<String, UsageTotals> = BTreeMap::new();
+            let mut buckets: BTreeMap<String, (UsageTotals, u64)> = BTreeMap::new();
             for row in within {
                 let key = match partition {
                     "per_actor" => row.subject.trim().to_owned(),
@@ -1648,10 +1727,14 @@ impl Gateway {
                         .unwrap_or_else(|| self.by_branch(&row.branch)),
                     _ => String::new(),
                 };
-                buckets.entry(key).or_default().add(row);
+                let entry = buckets.entry(key).or_default();
+                entry.0.add(row);
+                entry.1 = entry
+                    .1
+                    .saturating_add(row.budget_tokens(self.unknown_usage_tokens));
             }
-            let util = |totals: &UsageTotals| -> (Option<f64>, bool) {
-                let tokens = totals.tokens();
+            let util = |(totals, budget_tokens): &(UsageTotals, u64)| -> (Option<f64>, bool) {
+                let tokens = *budget_tokens;
                 let usd_pct = w.limit_usd.map(|limit| {
                     if limit > 0.0 {
                         totals.cost_usd / limit * 100.0
@@ -1688,14 +1771,14 @@ impl Gateway {
                                 .unwrap_or(std::cmp::Ordering::Equal)
                         })
                         .then_with(|| {
-                            a.cost_usd
-                                .partial_cmp(&b.cost_usd)
+                            a.0.cost_usd
+                                .partial_cmp(&b.0.cost_usd)
                                 .unwrap_or(std::cmp::Ordering::Equal)
                         })
-                        .then_with(|| a.tokens().cmp(&b.tokens()))
+                        .then_with(|| a.1.cmp(&b.1))
                 })
                 .unwrap_or_default();
-            let tokens = chosen.tokens();
+            let tokens = chosen.0.tokens();
             let (used_percent, limit_reached) = util(&chosen);
             out.push(BudgetWindowStatus {
                 name: w.label(idx),
@@ -1704,9 +1787,10 @@ impl Gateway {
                 start_ms,
                 limit_usd: w.limit_usd,
                 limit_tokens: w.limit_tokens,
-                cost_usd: chosen.cost_usd,
+                cost_usd: chosen.0.cost_usd,
                 tokens,
                 calls,
+                unknown_calls: chosen.0.unknown_calls,
                 used_percent,
                 limit_reached,
             });
@@ -2911,6 +2995,17 @@ pub struct UsageRecord {
     pub backend: String,
     #[serde(flatten)]
     pub tokens: Tokens,
+    /// Whether the upstream response reported complete (`reported`), partial
+    /// (`partial`), or absent (`absent`) token usage. Rows written before this
+    /// column existed read as `reported`.
+    #[serde(default)]
+    pub usage_state: UsageState,
+    /// The request's declared token ceiling (`max_tokens`,
+    /// `max_completion_tokens`, `max_output_tokens`, or `maxOutputTokens`),
+    /// when known; used only for worst-case token budget charging when
+    /// `usage_state != reported`, never written into the token columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_max_tokens: Option<u64>,
     /// `None` when neither the catalog nor `[models.prices]` prices the
     /// model.
     pub cost_usd: Option<f64>,
@@ -2918,6 +3013,23 @@ pub struct UsageRecord {
     /// The upstream's status.
     pub status: u16,
     pub streamed: bool,
+}
+
+impl UsageRecord {
+    /// Tokens this call charges against token budgets: reported tokens when
+    /// `usage_state` is [`UsageState::Reported`], or the worst-case charge
+    /// (`requested_max_tokens` when known, otherwise `unknown_usage_tokens`)
+    /// when usage is absent or partial.
+    pub fn budget_tokens(&self, unknown_usage_tokens: u64) -> u64 {
+        match self.usage_state {
+            UsageState::Reported => self.tokens.total(),
+            UsageState::Absent => self.requested_max_tokens.unwrap_or(unknown_usage_tokens),
+            UsageState::Partial => self
+                .tokens
+                .total()
+                .max(self.requested_max_tokens.unwrap_or(unknown_usage_tokens)),
+        }
+    }
 }
 
 /// The usage store, in SQLite or PostgreSQL beside the branches. Rows are
@@ -3019,6 +3131,10 @@ pub struct ModelCall {
     pub translated: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<Tokens>,
+    /// Whether the upstream response reported complete (`reported`), partial
+    /// (`partial`), or absent (`absent`) token usage.
+    #[serde(default, skip_serializing_if = "UsageState::is_reported")]
+    pub usage_state: UsageState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
     pub latency_ms: u64,
@@ -3572,6 +3688,7 @@ pub(crate) fn prepare(
         cost_before: record.info.cost_usd.unwrap_or(0.0),
         held: reserved,
         metered: Mutex::new(0.0),
+        usage_gaps: std::sync::atomic::AtomicU64::new(0),
         window_file,
     };
     let running = TurnGateway::start(listener, Arc::new(turn))
@@ -3749,6 +3866,9 @@ pub struct UsageTotals {
     pub cost_usd: f64,
     /// Calls whose model nothing prices.
     pub unpriced: u64,
+    /// Calls whose upstream response carried missing or partial token usage
+    /// (`usage_state != reported`).
+    pub unknown_calls: u64,
 }
 
 impl UsageTotals {
@@ -3766,9 +3886,13 @@ impl UsageTotals {
             Some(cost) => self.cost_usd += cost,
             None => self.unpriced = self.unpriced.saturating_add(1),
         }
+        if row.usage_state.is_unknown() {
+            self.unknown_calls = self.unknown_calls.saturating_add(1);
+        }
     }
 
-    /// Every token, as budgets count them.
+    /// Reported tokens only (never includes worst-case charges for unknown
+    /// usage; token budgets use [`UsageRecord::budget_tokens`]).
     pub fn tokens(&self) -> u64 {
         self.input_tokens
             .saturating_add(self.output_tokens)
@@ -4066,6 +4190,7 @@ mod tests {
             status: 200,
             translated: Some("gpt-5".into()),
             tokens: None,
+            usage_state: UsageState::Reported,
             cost_usd: None,
             latency_ms: 12,
             streamed: false,
@@ -4097,6 +4222,7 @@ mod tests {
                 output: 80,
                 ..Tokens::default()
             }),
+            usage_state: UsageState::Reported,
             cost_usd: Some(0.0048),
             latency_ms: 812,
             streamed: false,
@@ -4786,6 +4912,7 @@ mod tests {
             status: 429,
             translated: None,
             tokens: None,
+            usage_state: UsageState::Reported,
             cost_usd: None,
             latency_ms: 4,
             streamed: false,
@@ -5335,5 +5462,86 @@ mod tests {
             assert!(gw.should_alert(&format!("win:0:branch:b-{i}:usd"), None, true));
         }
         assert!(gw.state.lock_recovering("state").alerted.len() <= MAX_ALERT_KEYS);
+    }
+
+    #[test]
+    fn absent_and_partial_usage_budget_tokens_and_unknown_calls() {
+        let reported = UsageRecord {
+            id: "u1".into(),
+            at_ms: 1_000,
+            branch: "b".into(),
+            turn: 1,
+            subject: "s".into(),
+            api: Api::Openai,
+            backend: "bk".into(),
+            model: "m".into(),
+            requested_model: None,
+            dag: None,
+            tokens: Tokens {
+                input: 100,
+                output: 20,
+                cache_read: 5,
+                cache_write: 0,
+                cache_write_1h: 0,
+            },
+            cost_usd: Some(0.01),
+            latency_ms: 10,
+            status: 200,
+            streamed: false,
+            usage_state: UsageState::Reported,
+            requested_max_tokens: Some(4096),
+        };
+        let absent_with_max = UsageRecord {
+            id: "u2".into(),
+            tokens: Tokens::default(),
+            cost_usd: None,
+            usage_state: UsageState::Absent,
+            requested_max_tokens: Some(256),
+            ..reported.clone()
+        };
+        let absent_without_max = UsageRecord {
+            id: "u3".into(),
+            tokens: Tokens::default(),
+            cost_usd: None,
+            usage_state: UsageState::Absent,
+            requested_max_tokens: None,
+            ..reported.clone()
+        };
+        let partial_small_seen = UsageRecord {
+            id: "u4".into(),
+            tokens: Tokens {
+                input: 50,
+                output: 0,
+                cache_read: 0,
+                cache_write: 0,
+                cache_write_1h: 0,
+            },
+            cost_usd: None,
+            usage_state: UsageState::Partial,
+            requested_max_tokens: Some(500),
+            ..reported.clone()
+        };
+
+        assert_eq!(reported.budget_tokens(16_384), 125);
+        assert_eq!(absent_with_max.budget_tokens(16_384), 256);
+        assert_eq!(absent_without_max.budget_tokens(16_384), 16_384);
+        assert_eq!(partial_small_seen.budget_tokens(16_384), 500);
+
+        let (totals, _) = summarize(&[
+            reported,
+            absent_with_max,
+            absent_without_max,
+            partial_small_seen,
+        ]);
+        assert_eq!(totals.calls, 4);
+        assert_eq!(totals.unknown_calls, 3);
+        assert_eq!(totals.tokens(), 175);
+        assert_eq!(totals.unpriced, 3);
+
+        // Zero unknown_usage_tokens is refused at Gateway construction.
+        let bad: Config =
+            serde_json::from_value(serde_json::json!({"unknown_usage_tokens": 0})).unwrap();
+        let err = Gateway::new(&bad, signer(), |n| KeySource::Env(n.into())).unwrap_err();
+        assert!(err.contains("unknown_usage_tokens"), "{err}");
     }
 }

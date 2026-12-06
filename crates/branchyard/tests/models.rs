@@ -38,6 +38,8 @@ const MARKER: &str = "secret-marker-31";
 enum Behavior {
     /// As the provider would, with usage.
     Answer,
+    /// A 200 OK JSON answer with no `usage` object.
+    NoUsage,
     /// This status and an error body.
     Status(u16),
 }
@@ -131,6 +133,30 @@ fn serve(stream: std::net::TcpStream, behavior: Behavior, sender: mpsc::Sender<S
             raw,
         }),
     );
+    if let Behavior::NoUsage = behavior {
+        let body = match path.as_str() {
+            "/v1/messages" => json!({
+                "type": "message",
+                "model": model,
+                "content": [{"type": "text", "text": "hello"}],
+            }),
+            _ => json!({
+                "model": model,
+                "choices": [{"message": {"content": "hello"}}],
+            }),
+        }
+        .to_string();
+        branchyard_support::best_effort(
+            "answer the mock request without usage",
+            write!(
+                out,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        return;
+    }
     if let Behavior::Status(code) = behavior {
         let body = format!(r#"{{"error":{{"type":"upstream_{code}","message":"mock"}}}}"#);
         branchyard_support::best_effort(
@@ -1920,4 +1946,245 @@ fn a_childs_calls_stop_at_the_limit_its_tree_shares() {
     let spent: f64 = rows.iter().filter_map(|r| r.cost_usd).sum();
     assert!(spent < 0.0005, "far from its own limit: {spent}");
     assert!(0.0003 + spent >= 0.0006, "the tree's limit: {spent}");
+}
+
+#[test]
+fn absent_usage_charges_worst_case_to_token_limit_and_never_writes_estimates() {
+    // Part A: request carries max_tokens=16 (Anthropic /v1/messages); upstream
+    // answers 200 OK with no `usage` object. The row stays at 0 tokens with
+    // `usage_state=absent`, while the daily_tokens budget charges 16 and
+    // refuses the second call before it reaches upstream.
+    let f = Fixture::new();
+    let anthropic = mock(Behavior::NoUsage);
+    use_gateway(
+        &f,
+        json!({
+            "backends": {"anthropic": {"api": "anthropic", "url": anthropic.url(),
+                "key": "anthropic"}},
+            "budget": {"daily_tokens": 16}
+        }),
+    );
+    let script = harness(&f.dir);
+    let branch = f
+        .task(&prompt(
+            &script,
+            "direct",
+            &[
+                "anthropic,/v1/messages,claude-sonnet-4-6,json",
+                "anthropic,/v1/messages,claude-sonnet-4-6,json",
+            ],
+        ))
+        .options(options(&f, on_gateway(&["*"])))
+        .name("absent-max")
+        .run()
+        .unwrap();
+    let events = branch.events().unwrap();
+    let recorded = calls(&events);
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    assert_eq!(recorded[0].decision, "allowed");
+    assert_eq!(recorded[0].usage_state, models::UsageState::Absent);
+    assert_eq!(recorded[0].tokens, None);
+    assert_eq!(recorded[1].decision, "budget");
+    assert!(
+        recorded[1]
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("daily_tokens"),
+        "{:?}",
+        recorded[1]
+    );
+    assert_eq!(anthropic.seen().len(), 1);
+    let rows = f.yard.model_usage(0).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].tokens, models::Tokens::default());
+    assert_eq!(rows[0].usage_state, models::UsageState::Absent);
+    assert_eq!(rows[0].requested_max_tokens, Some(16));
+    let (totals, _) = models::summarize(&rows);
+    assert_eq!(totals.tokens(), 0);
+    assert_eq!(totals.unknown_calls, 1);
+
+    // Part B: request omits max_tokens (OpenAI /v1/chat/completions); the
+    // token budget window falls back to `unknown_usage_tokens` (500) without
+    // writing estimated tokens into the stored row.
+    let g = Fixture::new();
+    let openai = mock(Behavior::NoUsage);
+    use_gateway(
+        &g,
+        json!({
+            "unknown_usage_tokens": 500,
+            "backends": {"openai": {"api": "openai", "url": openai.url(), "key": "openai"}},
+            "budget": {
+                "windows": [{
+                    "name": "hourly-tokens",
+                    "kind": "rolling",
+                    "hours": 1,
+                    "limit_tokens": 500
+                }]
+            }
+        }),
+    );
+    let script = harness(&g.dir);
+    let branch = g
+        .task(&prompt(
+            &script,
+            "direct",
+            &[
+                "openai,/v1/chat/completions,gpt-5,json",
+                "openai,/v1/chat/completions,gpt-5,json",
+            ],
+        ))
+        .options(options(&g, on_gateway(&["*"])))
+        .name("absent-fallback")
+        .run()
+        .unwrap();
+    let recorded = calls(&branch.events().unwrap());
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    assert_eq!(recorded[0].decision, "allowed");
+    assert_eq!(recorded[0].usage_state, models::UsageState::Absent);
+    assert_eq!(recorded[1].decision, "budget");
+    assert_eq!(openai.seen().len(), 1);
+    let rows = g.yard.model_usage(0).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].tokens, models::Tokens::default());
+    assert_eq!(rows[0].usage_state, models::UsageState::Absent);
+    assert_eq!(rows[0].requested_max_tokens, None);
+    let statuses = g
+        .yard
+        .models()
+        .unwrap()
+        .budget_window_statuses(&rows, rows[0].at_ms + 1_000);
+    assert_eq!(statuses.len(), 1);
+    assert_eq!(statuses[0].tokens, 0);
+    assert_eq!(statuses[0].unknown_calls, 1);
+    assert!(statuses[0].limit_reached);
+}
+
+#[test]
+fn unpriced_model_remains_free_to_usd_limit_while_token_limits_still_count_it() {
+    let f = Fixture::new();
+    let upstream = mock(Behavior::Answer);
+    use_gateway(
+        &f,
+        json!({
+            "backends": {"openai": {"api": "openai", "url": upstream.url(), "key": "openai"}},
+            "budget": {"daily_usd": 0.0001}
+        }),
+    );
+    let script = harness(&f.dir);
+    let mut opts = options(&f, on_gateway(&["*"]));
+    opts.budget.max_usd = Some(0.0001);
+    let branch = f
+        .task(&prompt(
+            &script,
+            "direct",
+            &[
+                "openai,/v1/chat/completions,custom-unpriced-1,json",
+                "openai,/v1/chat/completions,custom-unpriced-1,json",
+            ],
+        ))
+        .options(opts)
+        .name("unpriced-usd")
+        .run()
+        .unwrap();
+    let recorded = calls(&branch.events().unwrap());
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    assert!(recorded.iter().all(|c| c.decision == "allowed"));
+    assert_eq!(upstream.seen().len(), 2);
+    let rows = f.yard.model_usage(0).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r.cost_usd.is_none()));
+    assert!(rows
+        .iter()
+        .all(|r| r.usage_state == models::UsageState::Reported));
+    let (totals, _) = models::summarize(&rows);
+    assert_eq!(totals.unpriced, 2);
+    assert_eq!(totals.unknown_calls, 0);
+    assert!(totals.tokens() > 0);
+    assert_eq!(branch.info().cost_usd, Some(0.0));
+
+    // Token budgets still count the same unpriced model.
+    let g = Fixture::new();
+    let upstream = mock(Behavior::Answer);
+    use_gateway(
+        &g,
+        json!({
+            "backends": {"openai": {"api": "openai", "url": upstream.url(), "key": "openai"}},
+            "budget": {"daily_tokens": 100}
+        }),
+    );
+    let script = harness(&g.dir);
+    let branch = g
+        .task(&prompt(
+            &script,
+            "direct",
+            &[
+                "openai,/v1/chat/completions,custom-unpriced-1,json",
+                "openai,/v1/chat/completions,custom-unpriced-1,json",
+            ],
+        ))
+        .options(options(&g, on_gateway(&["*"])))
+        .name("unpriced-tokens")
+        .run()
+        .unwrap();
+    let recorded = calls(&branch.events().unwrap());
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    assert_eq!(recorded[0].decision, "allowed");
+    assert_eq!(recorded[1].decision, "budget");
+    assert_eq!(upstream.seen().len(), 1);
+}
+
+#[test]
+fn usage_write_failure_stamps_usage_gaps_and_records_warning() {
+    let f = Fixture::new();
+    let anthropic = mock(Behavior::Answer);
+    use_gateway(
+        &f,
+        json!({
+            "backends": {"anthropic": {"api": "anthropic", "url": anthropic.url(),
+                "key": "anthropic"}}
+        }),
+    );
+    // Inject a persistent failure on `model_usage` inserts while leaving
+    // branch events and record writes intact.
+    let db = rusqlite::Connection::open(f.root.join(".branchyard/state.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_model_usage_insert BEFORE INSERT ON model_usage \
+         BEGIN SELECT RAISE(ABORT, 'simulated disk full'); END;",
+    )
+    .unwrap();
+    drop(db);
+
+    let script = harness(&f.dir);
+    let branch = f
+        .task(&prompt(
+            &script,
+            "direct",
+            &[
+                "anthropic,/v1/messages,claude-haiku-4-5,json",
+                "anthropic,/v1/messages,claude-haiku-4-5,json",
+            ],
+        ))
+        .options(options(&f, on_gateway(&["*"])))
+        .name("usage-gap")
+        .run()
+        .unwrap();
+    assert_eq!(branch.info().usage_gaps, 2);
+    assert!(f.yard.model_usage(0).unwrap().is_empty());
+    let events = branch.events().unwrap();
+    let warnings: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match &e.activity {
+            Activity::Warning(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        warnings
+            .iter()
+            .filter(|w| w.contains("usage_gaps") && w.contains("simulated disk full"))
+            .count()
+            == 2,
+        "expected two usage_gaps warnings, got: {warnings:?}"
+    );
 }

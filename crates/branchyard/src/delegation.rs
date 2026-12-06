@@ -5916,6 +5916,7 @@ Checks on the merged result: \
                 provider: "local".into(),
                 isolated: false,
                 guard: None,
+                usage_gaps: 0,
             },
             created_ms: 0,
             check: None,

@@ -441,6 +441,7 @@ mod tests {
             provider: "local".into(),
             isolated: false,
             guard: None,
+            usage_gaps: 0,
         };
         let value = branch(&info);
         assert_eq!(value["status"], json!({ "state": "failed", "reason": "r" }));

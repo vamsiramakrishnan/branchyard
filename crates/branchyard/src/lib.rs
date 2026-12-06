@@ -2872,6 +2872,14 @@ pub struct BranchInfo {
     /// its harness, and for a record from before it was kept.
     #[serde(default)]
     pub guard: Option<Guard>,
+    /// Number of model gateway usage rows that failed to persist to the store
+    /// on turns of this branch; non-zero means token/cost totals may be incomplete.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub usage_gaps: u64,
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
 }
 
 /// The `provider` of a record that predates the field.

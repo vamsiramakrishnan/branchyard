@@ -183,6 +183,7 @@ pub(crate) fn new_record(store: &crate::state::Store, new: NewBranch<'_>) -> Res
             provider: crate::providers::label_of(new.provider.as_ref()),
             isolated: new.home.is_some() && !placement::sandboxed(new.provider.as_ref()),
             guard: None,
+            usage_gaps: 0,
         },
         created_ms,
         check: new.check,

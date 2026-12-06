@@ -1125,6 +1125,7 @@ mod tests {
             provider: "local".into(),
             isolated: false,
             guard: None,
+            usage_gaps: 0,
         }
     }
 

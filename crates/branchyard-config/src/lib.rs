@@ -1258,6 +1258,10 @@ impl NetworkConfig {
     }
 }
 
+/// Default worst-case token charge applied to token budgets when a 2xx model
+/// response omits token usage and the request did not declare `max_tokens`.
+pub const DEFAULT_UNKNOWN_USAGE_TOKENS: u64 = 16_384;
+
 /// `[models]`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1278,6 +1282,12 @@ pub struct ModelsConfig {
     /// Seeds the weighted choice of backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    /// Worst-case token charge applied to token budgets when a 2xx model
+    /// response carries no usage and the request did not declare `max_tokens`
+    /// (default `16_384`). Stored usage rows keep `usage_state = "absent"`
+    /// and never record estimated tokens in their token columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_usage_tokens: Option<u64>,
     /// What is kept of each call besides its interception record (sizes, a
     /// digest of the request, tools offered and called, why it stopped):
     /// `digests` (the default) keeps no text; `contents` also writes each
@@ -1882,6 +1892,9 @@ impl ModelsConfig {
     pub fn check(&self) -> Result<(), ConfigError> {
         let fail = |key: &str, why: String| Err(ConfigError(format!("models.{key}: {why}")));
         self.access()?;
+        if self.unknown_usage_tokens == Some(0) {
+            return fail("unknown_usage_tokens", "must be at least 1".into());
+        }
         for (tag_key, tag_val) in &self.tags {
             check_model_tag(tag_key, tag_val)
                 .or_else(|why| fail(&format!("tags.{tag_key}"), why))?;
@@ -6940,6 +6953,23 @@ key = "ANTHROPIC_API_KEY"
         assert!(
             plain_backend.models.access().unwrap().is_none(),
             "plain non-AIPlex backend without allow stays opt-in"
+        );
+    }
+
+    #[test]
+    fn unknown_usage_tokens_validates_positive_values() {
+        let default = parse("[models]\n").unwrap();
+        assert_eq!(default.models.unknown_usage_tokens, None);
+        assert_eq!(DEFAULT_UNKNOWN_USAGE_TOKENS, 16_384);
+
+        let custom = parse("[models]\nunknown_usage_tokens = 2048\n").unwrap();
+        assert_eq!(custom.models.unknown_usage_tokens, Some(2048));
+        assert!(custom.models.check().is_ok());
+
+        let zero = parse("[models]\nunknown_usage_tokens = 0\n").unwrap_err();
+        assert!(
+            zero.0.contains("unknown_usage_tokens") && zero.0.contains("at least 1"),
+            "unexpected error: {zero}"
         );
     }
 }

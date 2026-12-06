@@ -181,6 +181,8 @@ pub(crate) struct Driven {
     /// when set, the branch's cost is this added to what it had, and the
     /// harness's estimate is not used.
     pub metered: Option<f64>,
+    /// Number of model gateway usage rows that failed to persist during this turn.
+    pub usage_gaps: u64,
     /// The branch's spend as last estimated while the turn ran, from the
     /// harness's per-call usage; its cost when the harness never reported
     /// a cumulative one.
@@ -693,6 +695,7 @@ fn run(
         session: None,
         cost: None,
         metered: None,
+        usage_gaps: 0,
         live_cost: None,
         held_on: Vec::new(),
         secret_values: Vec::new(),
@@ -1597,6 +1600,7 @@ fn run(
     // the branch inspecting itself, sees a figure and not "unknown".
     let mut live = LiveCost::new(record.info.cost_usd.unwrap_or(0.0));
     let shown: Cell<Option<f64>> = Cell::new(None);
+    let shown_gaps: Cell<u64> = Cell::new(0);
     // The record's cost also counts the turn's spend so far, as it is
     // reported (or, on the model gateway, as metered calls end);
     // `metered_from` keeps what the branch had spent before the turn,
@@ -1610,6 +1614,10 @@ fn run(
         if let Some(cost) = shown.get() {
             updated.info.cost_usd = Some(cost);
             updated.metered_from = Some(record.info.cost_usd.unwrap_or(0.0));
+        }
+        let gaps = shown_gaps.get();
+        if gaps > 0 {
+            updated.info.usage_gaps = record.info.usage_gaps.saturating_add(gaps);
         }
         store.write_fenced(&updated, fence)
     };
@@ -1695,6 +1703,12 @@ fn run(
         // A turn on the model gateway is metered exactly; its limit is
         // held here as a harness's own estimate is below.
         if let Some(gateway) = &model_gateway {
+            let gaps = gateway.usage_gaps();
+            if gaps != driven.usage_gaps {
+                driven.usage_gaps = gaps;
+                shown_gaps.set(gaps);
+                write(None)?;
+            }
             let metered = gateway.metered();
             if driven.metered != Some(metered) && metered > 0.0 {
                 driven.metered = Some(metered);
@@ -2201,7 +2215,9 @@ fn run(
             recorder.record(activity)?;
         }
         if let Some(gateway) = model_gateway {
-            driven.metered = Some(gateway.finish());
+            let (metered, gaps) = gateway.finish_with_gaps();
+            driven.metered = Some(metered);
+            driven.usage_gaps = gaps;
         }
         return Ok(driven);
     }
@@ -2250,7 +2266,9 @@ fn run(
     // Calls still in flight are given a moment; what the turn's calls
     // cost is the branch's.
     if let Some(gateway) = model_gateway {
-        driven.metered = Some(gateway.finish());
+        let (metered, gaps) = gateway.finish_with_gaps();
+        driven.metered = Some(metered);
+        driven.usage_gaps = gaps;
     }
     // What the turn did with its skills, from the log the `tools` script
     // kept in the home (`crate::skill_activity`): read once the harness is
@@ -2768,6 +2786,9 @@ pub(crate) fn conclude(
                 info.cost_usd = Some(live);
             }
         }
+    }
+    if driven.usage_gaps > 0 {
+        info.usage_gaps = info.usage_gaps.saturating_add(driven.usage_gaps);
     }
     let message = format!("{}: turn {}\n\n{}\n", info.git_branch, info.turns, prompt);
     let previous = info.candidate.as_ref().map(|c| c.commit.clone());

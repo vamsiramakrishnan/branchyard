@@ -878,6 +878,7 @@ mod tests {
             cost_before: 0.0,
             held: 0.0,
             metered: Mutex::new(0.0),
+            usage_gaps: std::sync::atomic::AtomicU64::new(0),
             window_file: None,
         };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

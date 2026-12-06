@@ -1143,6 +1143,7 @@ mod tests {
             provider: "local".into(),
             isolated: false,
             guard: None,
+            usage_gaps: 0,
             children: Vec::new(),
             depth: u32::from(parent.is_some()),
             base: "0123456789abcdef".into(),

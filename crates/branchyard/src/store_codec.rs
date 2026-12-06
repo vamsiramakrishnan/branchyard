@@ -309,6 +309,7 @@ mod tests {
         same_as_serde::<BranchOutcome>();
         same_as_serde::<TaskKind>();
         same_as_serde::<crate::models::Api>();
+        same_as_serde::<crate::models::UsageState>();
         // `ALL` is the order tables list kinds in; it names every variant.
         assert_eq!(TaskKind::ALL.to_vec(), TaskKind::iter().collect::<Vec<_>>());
 
