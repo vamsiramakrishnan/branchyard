@@ -21,8 +21,8 @@ additional tools before creating resources.
 To install a particular version or prepare a headless machine:
 
 ```sh
-sh install.sh --version 0.6.3 --prefix "$HOME/.local" --no-setup
-sh install.sh --version 0.6.3 --setup --yes
+sh install.sh --version 0.7.0 --prefix "$HOME/.local" --no-setup
+sh install.sh --version 0.7.0 --setup --yes
 ```
 
 `--yes` follows the existing noninteractive setup defaults and readiness checks;
