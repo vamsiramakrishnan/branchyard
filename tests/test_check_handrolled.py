@@ -29,6 +29,7 @@ BANNED = {
     "host-port": "fn host_port(url: &str) -> Option<(String, u16)> { None }\n",
     "tar-format": 'fn h(h: &mut [u8]) { h[257..263].copy_from_slice(b"ustar\\0"); }\n',
     "raw-peer-text-line": 'fn f() { format!("[#{}] {} from {}: {}", 1, "q", "k", "x"); }\n',
+    "raw-git-command": 'fn f() { let _ = std::process::Command::new("git"); }\n',
 }
 
 
@@ -69,6 +70,27 @@ class Gate(Tree):
         self.write(BANNED["percent-codec"], "vendor/x/src/lib.rs")
         self.write(BANNED["percent-codec"], "crates/demo/target/x.rs")
         self.assertEqual(self.errors(), [])
+
+    def test_exclude_tests_skips_test_files_and_cfg_test_modules(self):
+        self.write(
+            'fn prod() {}\n#[cfg(test)]\nmod tests {\n    fn f() { let _ = Command::new("git"); }\n}\n',
+            "crates/demo/src/lib.rs",
+        )
+        self.write(BANNED["raw-git-command"], "crates/demo/tests/it.rs")
+        self.write(BANNED["raw-git-command"], "crates/branchyard-testkit/src/helper.rs")
+        self.assertEqual(self.errors(), [])
+
+    def test_exclude_paths_skips_matching_prefixes(self):
+        banlist = self.dir / "tools/handrolled_banlist.toml"
+        banlist.write_text(
+            banlist.read_text()
+            + '\n[[ban]]\nid = "demo-excl"\npattern = "demo_helper"\n'
+            + 'exclude_paths = ["crates/allowed/"]\nuse = "shared"\n'
+        )
+        self.write("fn f() { demo_helper(); }\n", "crates/allowed/src/lib.rs")
+        self.assertEqual(self.errors(), [])
+        self.write("fn f() { demo_helper(); }\n", "crates/demo/src/lib.rs")
+        self.assertTrue(any("demo-excl" in e for e in self.errors()))
 
     def test_clean_code_passes(self):
         self.write("fn f() { let _ = hex::encode([1u8]); }\n")

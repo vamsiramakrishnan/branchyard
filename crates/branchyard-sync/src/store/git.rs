@@ -29,7 +29,7 @@ const NAMESPACE: &str = "refs/by-sync/";
 
 /// `git`, in the C locale, never prompting for credentials.
 fn git() -> Command {
-    let mut command = Command::new("git");
+    let mut command = branchyard_support::child::git_command();
     command
         .env("LC_ALL", "C")
         .env_remove("LANGUAGE")

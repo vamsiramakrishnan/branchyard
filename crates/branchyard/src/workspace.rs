@@ -1178,7 +1178,7 @@ fn prepared(
 /// Every path in `worktree` git does not track, ignored or not, a wholly
 /// untracked directory once (with a trailing `/` removed).
 pub(crate) fn untracked(worktree: &Path) -> BTreeSet<String> {
-    let output = branchyard_support::child::command("git")
+    let output = branchyard_support::child::git_command()
         .arg("-C")
         .arg(worktree)
         .args(["ls-files", "-z", "--others", "--directory"])
@@ -1586,7 +1586,7 @@ fn tracked(root: &Path, paths: &BTreeSet<String>) -> BTreeSet<String> {
     let mut tracked = BTreeSet::new();
     let paths: Vec<&String> = paths.iter().collect();
     for chunk in paths.chunks(500) {
-        let out = branchyard_support::child::command("git")
+        let out = branchyard_support::child::git_command()
             .args(["ls-files", "-z", "--cached", "--"])
             .args(chunk.iter().map(|p| format!(":(literal){p}")))
             .current_dir(root)
@@ -1604,7 +1604,7 @@ fn tracked(root: &Path, paths: &BTreeSet<String>) -> BTreeSet<String> {
 
 /// Whether the worktree's branch tracks no file under `dir`.
 fn tracks_nothing(worktree: &Path, dir: &str) -> bool {
-    branchyard_support::child::command("git")
+    branchyard_support::child::git_command()
         .args(["ls-files", "-z", "--cached", "--"])
         .arg(format!(":(literal){dir}"))
         .current_dir(worktree)

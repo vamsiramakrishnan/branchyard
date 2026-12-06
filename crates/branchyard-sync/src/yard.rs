@@ -28,7 +28,7 @@ pub struct YardTasks {
 /// The first 12 hex digits of a repository's root commit (the
 /// smallest, when there are several), or `None` before its first commit.
 pub fn repository_key(git: &Git) -> Option<String> {
-    let output = std::process::Command::new("git")
+    let output = branchyard_support::child::git_command()
         .arg("--git-dir")
         .arg(git.dir())
         .args(["rev-list", "--max-parents=0", "--all"])

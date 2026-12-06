@@ -24,7 +24,9 @@
 //!   being ended by it.
 //!
 //! - [`child::command`] makes a child process without the variables this
-//!   process holds a secret in ([`child::hide`]).
+//!   process holds a secret in ([`child::hide`]), and [`child::git_command`]
+//!   builds a host-side `git` invocation with inert configuration overrides
+//!   ([`child::GIT_INERT_ARGS`]).
 //! - [`time`] is the one clock and the one set of date formats (on `jiff`),
 //!   [`rng`] the one seedable generator and the system entropy (on
 //!   `getrandom`), and [`new_ulid`] mints ids from both.

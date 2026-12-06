@@ -189,7 +189,7 @@ impl BranchSource {
     /// The git directory of the repository at `root` (its `.git`, or the
     /// directory a `.git` file points at).
     pub fn git_dir_of(root: &Path) -> Result<PathBuf> {
-        let output = std::process::Command::new("git")
+        let output = branchyard_support::child::git_command()
             .arg("-C")
             .arg(root)
             .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])

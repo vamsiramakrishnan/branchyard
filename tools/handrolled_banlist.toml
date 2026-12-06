@@ -81,3 +81,15 @@ reason = "A two-line wrapper over url::Url that the gateway supervisor and `by g
 id = "raw-peer-text-line"
 pattern = '(\[#\{\}\] \{\} from \{\}: \{\}|payload: \{payload\}|Handoff from \{\} turn \{\} result event \{\}: \{\}|  last message: \{\})'
 use = "crate::untrusted::quote to fence peer or child text"
+
+[[ban]]
+id = "raw-git-command"
+pattern = 'Command::new\("git"\)'
+exclude_tests = true
+use = "branchyard_support::child::git_command() (or branchyard_workspace::Git::new), which prepends -c core.fsmonitor=false -c core.pager=cat -c protocol.ext.allow=never"
+
+[[allow]]
+ban = "raw-git-command"
+path = "crates/branchyard-cli/src/onboarding.rs"
+count = 1
+reason = "Runs `git init --quiet` on a fresh user-chosen directory during guided setup, never over a harness-writable worktree."

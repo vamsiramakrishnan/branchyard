@@ -17,6 +17,7 @@ Usage: tools/check_handrolled.py [--root DIR] [--banlist FILE]
 """
 
 import argparse
+import importlib.util
 import re
 import sys
 import tomllib
@@ -25,6 +26,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCAN = ("crates", "tests", "sdk", "examples")
 SKIP_DIRS = {"vendor", "patches", "target", ".git", "node_modules"}
+
+_silent_spec = importlib.util.spec_from_file_location(
+    "_check_silent_failures", Path(__file__).resolve().parent / "check_silent_failures.py"
+)
+assert _silent_spec is not None and _silent_spec.loader is not None
+_silent = importlib.util.module_from_spec(_silent_spec)
+_silent_spec.loader.exec_module(_silent)
 
 
 def rust_files(root):
@@ -39,6 +47,35 @@ def rust_files(root):
             yield rel, path
 
 
+def is_test_path(rel):
+    parts = rel.parts
+    if "tests" in parts or "testing" in parts:
+        return True
+    if len(parts) >= 2 and parts[0] == "crates" and parts[1] == "branchyard-testkit":
+        return True
+    return rel.name == "tests.rs" or rel.name.endswith("_tests.rs")
+
+
+def strip_cfg_test(text):
+    """Blank every `#[cfg(test)]` item in `text` (preserving newlines) while
+    keeping string literals intact in the non-test code."""
+    blanked = _silent.blank(text)
+    out, pos = [], 0
+    for m in re.finditer(r"#\[cfg\(test\)\]", blanked):
+        if m.start() < pos:
+            continue
+        out.append(text[pos : m.start()])
+        brace, semi = blanked.find("{", m.end()), blanked.find(";", m.end())
+        if brace >= 0 and (semi < 0 or brace < semi):
+            end = _silent._matching_brace(blanked, brace)
+        else:
+            end = semi + 1 if semi >= 0 else len(text)
+        out.append(_silent._blank_run(text[m.start() : end]))
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def load(banlist):
     data = tomllib.loads(Path(banlist).read_text())
     bans = {}
@@ -48,7 +85,13 @@ def load(banlist):
                 raise SystemExit(f"{banlist}: a [[ban]] needs {key}: {ban}")
         if ban["id"] in bans:
             raise SystemExit(f"{banlist}: duplicate ban id {ban['id']}")
-        bans[ban["id"]] = {**ban, "regex": re.compile(ban["pattern"])}
+        exclude_paths = tuple(ban.get("exclude_paths", ()))
+        bans[ban["id"]] = {
+            **ban,
+            "regex": re.compile(ban["pattern"]),
+            "exclude_tests": bool(ban.get("exclude_tests", False)),
+            "exclude_paths": exclude_paths,
+        }
     allow = {}
     for row in data.get("allow", []):
         for key in ("ban", "path", "count", "reason"):
@@ -76,11 +119,27 @@ def code_lines(text):
 def scan(root, bans):
     found = {}
     for rel, path in rust_files(root):
+        rel_posix = rel.as_posix()
+        test_file = is_test_path(rel)
         text = path.read_text(errors="replace")
-        for number, line in code_lines(text):
-            for ban in bans.values():
+        all_lines = None
+        prod_lines = None
+        for ban in bans.values():
+            if ban["exclude_tests"] and test_file:
+                continue
+            if any(rel_posix.startswith(prefix) for prefix in ban["exclude_paths"]):
+                continue
+            if ban["exclude_tests"]:
+                if prod_lines is None:
+                    prod_lines = list(code_lines(strip_cfg_test(text)))
+                lines = prod_lines
+            else:
+                if all_lines is None:
+                    all_lines = list(code_lines(text))
+                lines = all_lines
+            for number, line in lines:
                 if ban["regex"].search(line):
-                    found.setdefault((ban["id"], rel.as_posix()), []).append(number)
+                    found.setdefault((ban["id"], rel_posix), []).append(number)
     return found
 
 

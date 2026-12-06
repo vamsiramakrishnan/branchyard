@@ -93,7 +93,7 @@ impl Sites {
     /// The server's environment and the repository at `root`.
     async fn of(root: &Path) -> Sites {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-        let remote = tokio::process::Command::new("git")
+        let remote = tokio::process::Command::from(branchyard_support::child::git_command())
             .args(["remote", "get-url", "origin"])
             .current_dir(root)
             .stdin(Stdio::null())
