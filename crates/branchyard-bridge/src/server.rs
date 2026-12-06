@@ -204,17 +204,8 @@ impl Shared {
                 .mode(0o700)
                 .create(parent)?;
         }
-        let partial = self.state_file.with_extension("partial");
-        branchyard_support::cleanup_file(&partial);
         let text = attempts.encode();
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&partial)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&partial, &self.state_file)?;
+        branchyard_support::fs::write_atomically(&self.state_file, text.as_bytes(), Some(0o600))?;
         state.written = Some(text);
         Ok(())
     }

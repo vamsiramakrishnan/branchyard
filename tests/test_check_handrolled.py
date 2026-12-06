@@ -30,6 +30,7 @@ BANNED = {
     "tar-format": 'fn h(h: &mut [u8]) { h[257..263].copy_from_slice(b"ustar\\0"); }\n',
     "raw-peer-text-line": 'fn f() { format!("[#{}] {} from {}: {}", 1, "q", "k", "x"); }\n',
     "raw-git-command": 'fn f() { let _ = std::process::Command::new("git"); }\n',
+    "raw-fs-rename": "fn f() { let _ = std::fs::rename(a, b); }\n",
 }
 
 

@@ -14,8 +14,8 @@
 //! Errors name the file and the problem, never its content.
 
 use std::fs;
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::io::{self, Read};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use crate::edit::apply_all;
@@ -228,31 +228,7 @@ fn read_regular(path: &Path) -> Result<Option<String>, String> {
 }
 
 fn write_atomically(target: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
-    let dir = target.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{} has no directory", target.display()),
-        )
-    })?;
-    let name = target.file_name().unwrap_or_default().to_string_lossy();
-    let temp = dir.join(format!(".{name}.{}.by-tmp", std::process::id()));
-    branchyard_support::cleanup_file(&temp);
-    let written = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .open(&temp)?;
-        file.write_all(bytes)?;
-        // The umask may have narrowed the mode; set it exactly.
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
-        file.sync_all()?;
-        fs::rename(&temp, target)
-    })();
-    if written.is_err() {
-        branchyard_support::cleanup_file(&temp);
-    }
-    written
+    branchyard_support::fs::write_atomically(target, bytes, Some(mode))
 }
 
 #[cfg(test)]

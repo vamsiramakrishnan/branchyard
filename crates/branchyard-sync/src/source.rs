@@ -78,12 +78,7 @@ pub fn write_chunk(dir: &Path, id: &ChunkId, data: &[u8]) -> Result<()> {
     }
     let parent = path.parent().ok_or_else(|| Error::local("chunk path"))?;
     std::fs::create_dir_all(parent)?;
-    let temp = parent.join(format!(
-        ".{}.tmp",
-        hex::encode(&crate::util::random_bytes(6)?)
-    ));
-    std::fs::write(&temp, data)?;
-    std::fs::rename(&temp, &path)?;
+    branchyard_support::fs::write_atomically(&path, data, None)?;
     Ok(())
 }
 

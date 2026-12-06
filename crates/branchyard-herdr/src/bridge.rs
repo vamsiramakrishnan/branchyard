@@ -70,9 +70,8 @@ impl PaneMap {
                 .parent()
                 .ok_or_else(|| std::io::Error::other("the pane map path has no directory"))?;
             std::fs::create_dir_all(dir)?;
-            let temp = path.with_extension("json.tmp");
-            std::fs::write(&temp, serde_json::to_vec_pretty(self)?)?;
-            std::fs::rename(temp, &path)
+            let bytes = serde_json::to_vec_pretty(self)?;
+            branchyard_support::fs::write_atomically(&path, &bytes, None)
         };
         if let Err(e) = write() {
             tracing::error!(path = %path.display(), error = %e, "cannot save the pane map");

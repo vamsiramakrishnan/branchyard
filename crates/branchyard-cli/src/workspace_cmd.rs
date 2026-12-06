@@ -120,22 +120,13 @@ fn read_trust() -> Result<TrustFile, Failure> {
 /// Write the trust file through a temporary file and a rename, private to
 /// the user.
 fn write_trust(trust: &TrustFile) -> Result<(), Failure> {
-    use std::os::unix::fs::OpenOptionsExt;
     let path = trust_file();
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| unwritable("create", dir, &e))?;
     }
-    let temporary = path.with_extension(format!("json.{}", std::process::id()));
     let text = serde_json::to_string_pretty(trust).unwrap_or_default() + "\n";
-    let written = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&temporary)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .and_then(|()| fs::rename(&temporary, &path));
-    written.map_err(|e| unwritable("write", &path, &e))
+    branchyard_support::fs::write_atomically(&path, text.as_bytes(), Some(0o600))
+        .map_err(|e| unwritable("write", &path, &e))
 }
 
 /// No `[workspace]` with run scripts in the repository at `root`.

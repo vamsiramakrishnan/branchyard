@@ -265,12 +265,7 @@ fn resources() -> Result<PathBuf, Failure> {
         ),
     ];
     for (name, contents) in resources {
-        let id = branchyard_support::new_ulid().map_err(|error| {
-            Report::new("io", error.to_string()).next("rerun by setup --guided")
-        })?;
-        let staged = cache.join(format!(".{name}-{id}.tmp"));
-        fs::write(&staged, contents)?;
-        fs::rename(staged, cache.join(name))?;
+        branchyard_support::fs::write_atomically(&cache.join(name), contents.as_bytes(), None)?;
     }
     Ok(cache)
 }

@@ -294,9 +294,9 @@ pub fn size_of(dir: &Path) -> Result<u64, String> {
 pub fn write_index(store: &Path, index: &Index) -> Result<(), String> {
     fs::create_dir_all(store).map_err(|e| format!("create {}: {e}", store.display()))?;
     let text = serde_json::to_string_pretty(index).map_err(|e| e.to_string())?;
-    let tmp = store.join(format!("{INDEX_FILE}.tmp"));
-    fs::write(&tmp, format!("{text}\n")).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    fs::rename(&tmp, store.join(INDEX_FILE)).map_err(|e| format!("write {INDEX_FILE}: {e}"))
+    let body = format!("{text}\n");
+    branchyard_support::fs::write_atomically(&store.join(INDEX_FILE), body.as_bytes(), None)
+        .map_err(|e| format!("write {INDEX_FILE}: {e}"))
 }
 
 /// The index at `store`, checked for names that would leave the store.

@@ -229,17 +229,7 @@ impl ChunkStore {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let temp = temp_beside(&path);
-        let written = (|| {
-            let mut file = fs::File::create(&temp)?;
-            file.write_all(data)?;
-            file.sync_all()?;
-            fs::rename(&temp, &path)
-        })();
-        if written.is_err() {
-            branchyard_support::cleanup_file(&temp);
-        }
-        written?;
+        branchyard_support::fs::write_atomically(&path, data, None)?;
         Ok(hash)
     }
 

@@ -1,5 +1,5 @@
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -65,17 +65,8 @@ impl Locked {
 
     pub fn write(&self, receipt: &Receipt) -> Result<(), ProviderError> {
         let bytes = serde_json::to_vec(receipt).map_err(io::Error::other)?;
-        let temporary = self.path.with_extension("pending");
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&temporary, &self.path)?;
-        self.sync_dir()
+        branchyard_support::fs::write_atomically(&self.path, &bytes, Some(0o600))?;
+        Ok(())
     }
 
     pub fn remove(&self) -> Result<(), ProviderError> {

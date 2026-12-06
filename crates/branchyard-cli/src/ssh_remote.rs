@@ -220,17 +220,9 @@ impl Local {
 
     /// Write the token, readable by this user only.
     fn write_token(&self, token: &str) -> Result<(), Failure> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let temporary = self.dir.join(format!("token.{}", std::process::id()));
-        let written = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&temporary)
-            .and_then(|mut file| writeln!(file, "{token}"))
-            .and_then(|()| fs::rename(&temporary, self.token()));
-        written.map_err(|e| unwritable("write", &self.token(), &e).into())
+        let content = format!("{token}\n");
+        branchyard_support::fs::write_atomically(&self.token(), content.as_bytes(), Some(0o600))
+            .map_err(|e| unwritable("write", &self.token(), &e).into())
     }
 }
 

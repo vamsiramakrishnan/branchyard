@@ -16,11 +16,10 @@
 //!    exported to local turns via `CTX_WINDOW_FILE`.
 
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -48,9 +47,6 @@ pub(crate) const ENV_WINDOW_FILE: &str = "CTX_WINDOW_FILE";
 /// (covering both stdout reading and child exit) before killing its process
 /// group and falling back to inline truncation.
 const OFFLOAD_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// Monotonic counter for unique atomic temp filenames within this process.
-static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// A lossless reference to oversized text stored in Straitjacket (`ctx`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -301,37 +297,9 @@ pub(crate) fn write_window_file(path: &Path, doc: &Value) -> io::Result<()> {
             fs::set_permissions(parent, fs::Permissions::from_mode(0o700)),
         );
     }
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("window.json");
-    let tmp = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
     let bytes = serde_json::to_vec(doc)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-
-    let write_result = (|| -> io::Result<()> {
-        let mut opts = OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts.open(&tmp)?;
-        file.write_all(&bytes)?;
-        file.flush()?;
-        Ok(())
-    })();
-    if let Err(err) = write_result {
-        best_effort("remove temporary window file", fs::remove_file(&tmp));
-        return Err(err);
-    }
-    if let Err(err) = fs::rename(&tmp, path) {
-        best_effort("remove temporary window file", fs::remove_file(&tmp));
-        return Err(err);
-    }
-    Ok(())
+    branchyard_support::fs::write_atomically(path, &bytes, Some(0o600))
 }
 
 #[cfg(test)]

@@ -1233,11 +1233,8 @@ impl InventoryCache {
             key: Self::key(options),
             inventory: inventory.clone(),
         };
-        let tmp = self
-            .path
-            .with_extension(format!("tmp{}", std::process::id()));
-        std::fs::write(&tmp, serde_json::to_vec(&cached)?)?;
-        std::fs::rename(&tmp, &self.path)
+        let bytes = serde_json::to_vec(&cached)?;
+        branchyard_support::fs::write_atomically(&self.path, &bytes, None)
     }
 
     /// Forget it.

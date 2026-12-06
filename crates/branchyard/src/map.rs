@@ -280,11 +280,7 @@ fn reduce_path(dir: &Path) -> PathBuf {
 
 /// Write `text` to `path` through a temporary file and a rename.
 fn write_atomic(path: &Path, text: &str) -> Result<(), Error> {
-    let temporary = path.with_extension(format!("tmp.{}", std::process::id()));
-    let mut file = fs::File::create(&temporary)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_data()?;
-    fs::rename(&temporary, path)?;
+    branchyard_support::fs::write_atomically(path, text.as_bytes(), None)?;
     Ok(())
 }
 

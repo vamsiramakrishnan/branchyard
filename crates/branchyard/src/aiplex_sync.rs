@@ -1044,31 +1044,10 @@ fn receipt_file_for_digest(cache_root: &Path, name: &str, branchyard_digest: &st
 }
 
 fn write_atomic_receipt_file(path: &Path, payload: &[u8]) -> Result<(), Error> {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_extension(format!("json.tmp.{}.{n}", std::process::id()));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-        .and_then(|mut f| f.write_all(payload))
-        .and_then(|()| std::fs::rename(&tmp, path));
-    if let Err(err) = written {
-        branchyard_support::best_effort(
-            "remove temporary aiplex pull receipt",
-            std::fs::remove_file(&tmp),
-        );
-        return Err(Error::Io(err));
-    }
+    branchyard_support::fs::write_atomically(path, payload, Some(0o600))?;
     Ok(())
 }
 

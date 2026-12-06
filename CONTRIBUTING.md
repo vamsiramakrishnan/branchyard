@@ -206,6 +206,7 @@ Do not write a percent, hex, base64, shell-quoting, URL or tar codec by hand. Fi
 | Parse an http(s) base URL into host, port and path | `branchyard_wire::HttpUrl::parse` (what `branchyard::models::BaseUrl::parse` uses); `url::Url` for any other URL |
 | Read or write a tar | the `tar` crate, as in `crates/branchyard/src/tarball.rs` |
 | Run `git` on the host | `branchyard_support::child::git_command()` (or `branchyard_workspace::Git::new`), which scrubs hidden variables and prepends `-c core.fsmonitor=false -c core.pager=cat -c protocol.ext.allow=never` |
+| Write a file atomically | `branchyard_support::fs::write_atomically(path, bytes, mode)` (same-directory temp file, fsync file and directory, optional Unix mode, cleanup on error) |
 
 A crate that parses a secret-bearing URL must not return the original text when `url::Url::parse` fails: `url` rejects multi-host and empty-host URLs and cannot see a password holding a raw `/`, `#` or `?`. `branchyard::pg::redact` falls back to textual masking for those; keep its `redact_tests` cases (CI's postgres job runs them) when you touch it.
 
