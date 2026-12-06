@@ -1924,7 +1924,9 @@ fn a_root_asks_the_person_who_answers_without_as() {
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(prompt.contains("answer from @person: Postgres"), "{prompt}");
+    assert!(prompt.contains("answer from @person:"), "{prompt}");
+    assert!(prompt.contains("<untrusted-evidence "), "{prompt}");
+    assert!(prompt.contains("\nPostgres\n"), "{prompt}");
 }
 
 #[test]

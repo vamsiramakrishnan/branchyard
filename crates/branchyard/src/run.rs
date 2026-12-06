@@ -1345,11 +1345,12 @@ fn prepare(
     if let Some(asked) = asked {
         // When the caller only updated `guard`, keep the rest of the branch's
         // stored provisioning intact (secrets, model, network, etc.).
-        let merged = if asked
-            == (crate::Provisioning {
-                guard: asked.guard,
-                ..Default::default()
-            }) {
+        let merged = if asked.guard.is_some()
+            && asked
+                == (crate::Provisioning {
+                    guard: asked.guard,
+                    ..Default::default()
+                }) {
             let mut spec = record.provision.clone().unwrap_or_default();
             spec.guard = asked.guard;
             spec
