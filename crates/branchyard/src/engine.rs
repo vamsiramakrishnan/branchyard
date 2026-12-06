@@ -1044,6 +1044,9 @@ fn run(
             model_gateway = Some(*gateway);
         }
     }
+    for note in turn.yard.config_notes() {
+        recorder.record(Activity::Warning(note))?;
+    }
     let _audit = connectors
         .as_ref()
         .map(|_| crate::connectors::AuditTail::start(turn.yard));

@@ -396,7 +396,11 @@ fn repro_3_publish_skill_wire_mismatch_against_real_aiplex_disallow_unknown_fiel
         ),
     )
     .unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(
             &eff.config,
@@ -494,7 +498,11 @@ fn repro_4_list_agents_crashes_on_real_aiplex_connected_agents_missing_id() {
         ),
     )
     .unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(
             &eff.config,
@@ -557,7 +565,11 @@ fn repro_5a_request_id_dot_dot_passes_request_id_ok_and_traverses_feedback_path(
         ),
     )
     .unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(
             &eff.config,
@@ -626,7 +638,11 @@ fn repro_5b_aiplex_client_share_fork_fetch_invoke_allow_dot_dot_path_traversal()
         ),
     )
     .unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(
             &eff.config,
@@ -938,7 +954,11 @@ fn repro_8a_fifty_aiplex_skills_corrupt_by_skills_tag_and_exceed_aiplex_max_tags
         ),
     )
     .unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(
             &eff.config,
@@ -1104,7 +1124,11 @@ fn repro_9_report_aiplex_skill_outcomes_penalizes_upgraded_v2_not_used_by_branch
         ),
     )
     .unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(
             &eff.config,
@@ -1234,7 +1258,11 @@ fn repro_10_invoke_share_verb_fork_trust_reset_and_token_proxy_feedback() {
         ),
     )
     .unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(
             &eff.config,
@@ -1332,7 +1360,11 @@ fn codex_pr83_tampering_with_cached_trust_summary_invalidates_pull_receipt() {
         ),
     )
     .unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(
             &eff.config,
@@ -1434,7 +1466,11 @@ fn codex_pr83_republish_existing_skill_applies_private_visibility_with_empty_gra
         ),
     )
     .unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(
             &eff.config,
@@ -1529,7 +1565,11 @@ fn codex_pr83_oversized_skill_label_is_omitted_without_corrupting_or_dropping_la
         ),
     )
     .unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(
             &eff.config,
@@ -1647,7 +1687,11 @@ fn codex_pr83_upgrading_cached_skill_to_v2_retains_v1_request_id_for_outcome_fee
         ),
     )
     .unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(
             &eff.config,
@@ -1760,7 +1804,11 @@ fn codex_pr83_tampered_cached_meta_request_id_ignored_during_outcome_feedback() 
         ),
     )
     .unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(
             &eff.config,
@@ -1896,7 +1944,11 @@ fn codex_pr83_multi_backend_skill_feedback_routes_each_pull_to_its_origin_backen
         ),
     )
     .unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(
             &eff.config,
@@ -2037,7 +2089,11 @@ fn codex_pr83_invoke_agent_and_fleet_priors_resolve_canonical_id_before_display_
         ),
     )
     .unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(
             &eff.config,
@@ -2218,7 +2274,11 @@ fn codex_pr83_repulling_identical_skill_from_second_backend_preserves_recorded_t
         ),
     )
     .unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(
             &eff.config,

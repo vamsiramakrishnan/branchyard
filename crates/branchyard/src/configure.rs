@@ -57,11 +57,24 @@ fn section(name: &str, what: impl Display) -> Error {
 /// layered (the project's `branchyard.toml` over the user file): `None`
 /// when neither exists. A file that does not load is an error naming it
 /// and its line, with the hint to check it.
+///
+/// Treats trust-gated project-file sections as untrusted
+/// ([`config::UntrustedProject`]); pass a trust store via
+/// [`configuration_with_trust`] when the user has trusted the project.
 pub fn configuration(root: &Path) -> Result<Option<Effective>, Error> {
+    configuration_with_trust(root, &config::UntrustedProject)
+}
+
+/// Like [`configuration`], consulting `trust` for trust-gated project-file
+/// sections.
+pub fn configuration_with_trust(
+    root: &Path,
+    trust: &dyn config::ProjectTrust,
+) -> Result<Option<Effective>, Error> {
     if !config::locate(root).any() {
         return Ok(None);
     }
-    config::load(root, None)
+    config::load_with_trust(root, None, trust)
         .map(Some)
         .map_err(|e| Error::Config(format!("{e}\n{HINT}")))
 }
@@ -71,6 +84,7 @@ pub fn configuration(root: &Path) -> Result<Option<Effective>, Error> {
 pub(crate) struct Configured {
     pub config: Arc<ProjectConfig>,
     pub options: TaskOptions,
+    pub notes: Vec<String>,
 }
 
 /// Options controlling host-command trust during [`Yard::configure_with`].
@@ -90,11 +104,14 @@ impl Yard {
     /// verified against the trust store via [`Yard::configure_with`].
     pub fn open_configured(path: impl AsRef<Path>) -> Result<Yard, Error> {
         let yard = Yard::open(path)?;
-        let config = yard
-            .configuration()?
-            .map(|effective| effective.config)
-            .unwrap_or_default();
-        yard.configure_with(&config, ConfigureOptions::default())?;
+        match yard.configuration()? {
+            Some(effective) => {
+                yard.configure_effective(&effective, ConfigureOptions::default())?;
+            }
+            None => {
+                yard.configure_with(&ProjectConfig::default(), ConfigureOptions::default())?;
+            }
+        }
         Ok(yard)
     }
 
@@ -105,6 +122,15 @@ impl Yard {
     /// [`Effective::sources`]. See `docs/setup.md#configuration`.
     pub fn configuration(&self) -> Result<Option<Effective>, Error> {
         configuration(self.root())
+    }
+
+    /// Like [`Yard::configuration`], consulting `trust` for trust-gated
+    /// project-file sections.
+    pub fn configuration_with_trust(
+        &self,
+        trust: &dyn config::ProjectTrust,
+    ) -> Result<Option<Effective>, Error> {
+        configuration_with_trust(self.root(), trust)
     }
 
     /// Give this yard what `config` describes: its connector gateway and
@@ -125,7 +151,23 @@ impl Yard {
         config: &ProjectConfig,
         options: ConfigureOptions,
     ) -> Result<(), Error> {
-        apply(self, config, options)
+        apply(self, config, options, Vec::new())
+    }
+
+    /// Like [`Yard::configure_with`], also attaching any project-trust notes
+    /// from `effective` so each turn's log records ignored untrusted project
+    /// keys.
+    pub fn configure_effective(
+        &self,
+        effective: &Effective,
+        options: ConfigureOptions,
+    ) -> Result<(), Error> {
+        apply(
+            self,
+            &effective.config,
+            options,
+            effective.project_trust_notes(),
+        )
     }
 
     /// The configuration [`Yard::configure`] gave this yard, if any.
@@ -133,6 +175,15 @@ impl Yard {
         projection::lock(&self.hub.config)
             .as_ref()
             .map(|c| c.config.clone())
+    }
+
+    /// Notes recorded when the repository's configuration was merged (such as
+    /// untrusted project-file keys ignored until `by config trust`).
+    pub fn config_notes(&self) -> Vec<String> {
+        projection::lock(&self.hub.config)
+            .as_ref()
+            .map(|c| c.notes.clone())
+            .unwrap_or_default()
     }
 
     /// The configuration and the options a new task starts from.
@@ -144,7 +195,12 @@ impl Yard {
 }
 
 /// [`Yard::configure`]: everything checked first, then given to the yard.
-fn apply(yard: &Yard, config: &ProjectConfig, opts: ConfigureOptions) -> Result<(), Error> {
+fn apply(
+    yard: &Yard,
+    config: &ProjectConfig,
+    opts: ConfigureOptions,
+    notes: Vec<String>,
+) -> Result<(), Error> {
     let host = sandbox_host(&config.connectors)?;
     let gateway = locate_gateway(yard, &config.connectors)?
         .map(|at| connector_gateway(yard, &config.connectors, &at))
@@ -212,6 +268,7 @@ fn apply(yard: &Yard, config: &ProjectConfig, opts: ConfigureOptions) -> Result<
     *projection::lock(&yard.hub.config) = Some(Arc::new(Configured {
         config: Arc::new(config.clone()),
         options,
+        notes,
     }));
     Ok(())
 }
