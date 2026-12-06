@@ -264,7 +264,8 @@ CHECK_GATE_STEP = """      - name: Require green Verify foundation run on tagged
         shell: bash
         run: |
           set -euo pipefail
-          runs=$(gh run list --workflow check.yml --commit "$GITHUB_SHA" --json conclusion,event)
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow check.yml \
+            --commit "$GITHUB_SHA" --json conclusion,event)
           RUNS="$runs" python3 - "$GITHUB_SHA" <<'PY'
           import json
           import os
@@ -303,10 +304,18 @@ def require_green_check(text: str) -> str:
             raise ValueError("dist plan job changed; review the check.yml gate permissions")
         plan = plan.replace(marker, marker + perms, 1)
     if CHECK_GATE_STEP not in plan:
-        checkout = re.search(r"^      - uses: actions/checkout@", plan, re.M)
-        if checkout is None:
-            raise ValueError("dist plan job has no checkout step; review the check.yml gate")
-        plan = plan[: checkout.start()] + CHECK_GATE_STEP + plan[checkout.start() :]
+        pattern = (
+            r"^      - name: Require green Verify foundation run on tagged commit\n"
+            r".*?(?=^      - uses: actions/checkout@)"
+        )
+        existing = re.search(pattern, plan, re.M | re.S)
+        if existing is not None:
+            plan = plan[: existing.start()] + CHECK_GATE_STEP + plan[existing.end() :]
+        else:
+            checkout = re.search(r"^      - uses: actions/checkout@", plan, re.M)
+            if checkout is None:
+                raise ValueError("dist plan job has no checkout step; review the check.yml gate")
+            plan = plan[: checkout.start()] + CHECK_GATE_STEP + plan[checkout.start() :]
     return text[:start] + plan + text[end:]
 
 

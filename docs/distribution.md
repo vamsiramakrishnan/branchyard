@@ -269,7 +269,7 @@ git tag vVERSION && git push origin vVERSION               # verifies green chec
 ```
 
 On a version tag (or a manual `workflow_dispatch` with `draft=true` on a tag),
-the `plan` job queries `gh run list --workflow check.yml --commit "$GITHUB_SHA" --json conclusion,event`
+the `plan` job queries `gh run list --repo "$GITHUB_REPOSITORY" --workflow check.yml --commit "$GITHUB_SHA" --json conclusion,event`
 (with `actions: read`) and refuses to proceed unless a `push` run of
 `Verify foundation` concluded `success` for that exact commit; commits that only
 ever ran on pull requests are rejected. Rehearsals via `workflow_dispatch`

@@ -853,10 +853,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "        if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.draft == true)\n",
             plan,
         )
-        self.assertIn(
-            'gh run list --workflow check.yml --commit "$GITHUB_SHA" --json conclusion,event',
-            plan,
-        )
+        self.assertIn('gh run list --repo "$GITHUB_REPOSITORY" --workflow check.yml', plan)
+        self.assertIn('--commit "$GITHUB_SHA" --json conclusion,event', plan)
         spec = importlib.util.spec_from_file_location("release_check_gate", ROOT / "tools/release_workflow.py")
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
@@ -882,7 +880,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
             fake_gh = bin_dir / "gh"
             fake_gh.write_text('#!/bin/sh\nprintf "%s\\n" "$FAKE_GH_JSON"\n')
             fake_gh.chmod(0o755)
-            base_env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}", "GITHUB_SHA": sha}
+            base_env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+                "GITHUB_REPOSITORY": "owner/repo",
+                "GITHUB_SHA": sha,
+            }
 
             ok = subprocess.run(
                 ["bash", "-c", script],
