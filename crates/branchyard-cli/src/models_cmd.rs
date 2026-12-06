@@ -267,6 +267,7 @@ pub fn main(env: &Env, target: &Target, period: &str, as_json: bool) -> Outcome 
             "routes": gateway.as_ref().map(|g| routes_json(g)).unwrap_or_default(),
             "budget": gateway.as_ref().map(|g| budget_json(g, &today, &this_month, &window_statuses)),
             "audit": gateway.as_ref().map(|g| g.audit.to_string()),
+            "unpriced_policy": models::UNPRICED_COST_POLICY,
             "period": period,
             "since_ms": since,
             "usage": totals,
@@ -415,6 +416,9 @@ fn totals_line(t: &models::UsageTotals) -> String {
     if t.unpriced > 0 {
         line.push_str(&format!(" ({} unpriced)", t.unpriced));
     }
+    if t.unknown_calls > 0 {
+        line.push_str(&format!(" ({} unknown usage)", t.unknown_calls));
+    }
     line
 }
 
@@ -429,6 +433,10 @@ fn budget_lines(
     let share = |used: f64, limit: f64| match limit > 0.0 {
         true => format!("{:.0}%", used / limit * 100.0),
         false => "100%".to_owned(),
+    };
+    let unknown_suffix = |n: u64| match n {
+        0 => String::new(),
+        u => format!(" ({u} unknown usage)"),
     };
     if let Some(limit) = b.daily_usd {
         lines.push(format!(
@@ -448,16 +456,18 @@ fn budget_lines(
     }
     if let Some(limit) = b.daily_tokens {
         lines.push(format!(
-            "daily {} of {} tokens",
+            "daily {} of {} tokens{}",
             render::tokens(today.tokens()),
-            render::tokens(limit)
+            render::tokens(limit),
+            unknown_suffix(today.unknown_calls)
         ));
     }
     if let Some(limit) = b.monthly_tokens {
         lines.push(format!(
-            "monthly {} of {} tokens",
+            "monthly {} of {} tokens{}",
             render::tokens(month.tokens()),
-            render::tokens(limit)
+            render::tokens(limit),
+            unknown_suffix(month.unknown_calls)
         ));
     }
     for w in windows {
@@ -474,12 +484,13 @@ fn budget_lines(
         }
         if let Some(limit) = w.limit_tokens {
             lines.push(format!(
-                "window {} ({}, {}) {} of {} tokens",
+                "window {} ({}, {}) {} of {} tokens{}",
                 w.name,
                 w.kind,
                 w.partition,
                 render::tokens(w.tokens),
-                render::tokens(limit)
+                render::tokens(limit),
+                unknown_suffix(w.unknown_calls)
             ));
         }
     }
@@ -553,6 +564,8 @@ fn budget_json(
         "monthly_usd": gateway.budget.monthly_usd,
         "daily_tokens": gateway.budget.daily_tokens,
         "monthly_tokens": gateway.budget.monthly_tokens,
+        "unknown_usage_tokens": gateway.unknown_usage_tokens,
+        "unpriced_policy": models::UNPRICED_COST_POLICY,
         "alert_at": gateway.budget.alert_at.unwrap_or(0.8),
         "today": today,
         "this_month": month,
@@ -602,6 +615,9 @@ pub fn summary(events: &[RecordedEvent]) -> Option<(Value, String)> {
                             totals.output_tokens += t.output;
                             totals.cache_read_tokens += t.cache_read;
                             totals.cache_write_tokens += t.cache_write + t.cache_write_1h;
+                        }
+                        if call.usage_state.is_unknown() {
+                            totals.unknown_calls += 1;
                         }
                         match call.cost_usd {
                             Some(cost) => totals.cost_usd += cost,
@@ -658,6 +674,8 @@ pub fn summary(events: &[RecordedEvent]) -> Option<(Value, String)> {
         "cache_write_tokens": totals.cache_write_tokens,
         "cost_usd": totals.cost_usd,
         "unpriced": totals.unpriced,
+        "unknown_calls": totals.unknown_calls,
+        "unpriced_policy": models::UNPRICED_COST_POLICY,
         "tool_uses": tool_uses,
         "refused": refused,
     });
@@ -764,5 +782,39 @@ mod tests {
                 "https://aiplex.example.com",
             ]
         );
+    }
+
+    #[test]
+    fn summary_and_totals_line_report_unknown_calls_and_unpriced_policy() {
+        let call: models::ModelCall = serde_json::from_value(json!({
+            "model": "custom-unpriced",
+            "api": "openai",
+            "backend": "openai",
+            "decision": "allowed",
+            "status": 200,
+            "latency_ms": 10,
+            "usage_state": "absent",
+        }))
+        .unwrap();
+        let events = vec![
+            RecordedEvent {
+                at_ms: 1,
+                activity: Activity::Model(Box::new(ModelActivity::Gateway {
+                    url: "http://127.0.0.1:1".into(),
+                    apis: vec![models::Api::Openai],
+                    models: vec!["*".into()],
+                })),
+            },
+            RecordedEvent {
+                at_ms: 2,
+                activity: Activity::Model(Box::new(ModelActivity::Call(Box::new(call)))),
+            },
+        ];
+        let (value, text) = summary(&events).unwrap();
+        assert_eq!(value["unknown_calls"], 1);
+        assert_eq!(value["unpriced"], 1);
+        assert_eq!(value["unpriced_policy"], "free_to_limit");
+        assert!(text.contains("(1 unknown usage)"), "{text}");
+        assert!(text.contains("(1 unpriced)"), "{text}");
     }
 }

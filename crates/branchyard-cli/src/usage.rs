@@ -664,6 +664,8 @@ pub struct Window {
     /// Tokens in the window, from the session files (cache reads left out).
     pub tokens: u64,
     pub cost_usd: Option<f64>,
+    /// Calls in this window whose token usage was absent or partial.
+    pub unknown_calls: u64,
     /// The harness said its limit was reached in this window.
     pub limit_reached: bool,
     /// Where `used_percent` came from: `rate_limits` (the harness's own
@@ -680,6 +682,7 @@ impl Window {
             resets_at_ms: None,
             tokens: 0,
             cost_usd: None,
+            unknown_calls: 0,
             limit_reached: false,
             source: "none",
         }
@@ -1069,6 +1072,15 @@ fn gateway_budget_windows(now: u64) -> Vec<branchyard::models::BudgetWindowStatu
     gateway.budget_window_statuses(&rows, now)
 }
 
+fn gateway_usage_totals() -> Option<branchyard::models::UsageTotals> {
+    let yard = crate::commands::open().ok()?;
+    let rows = yard.model_usage(0).ok()?;
+    if rows.is_empty() {
+        return None;
+    }
+    Some(branchyard::models::summarize(&rows).0)
+}
+
 /// `by usage [--json]`.
 pub fn show(env: &crate::commands::Env, as_json: bool) -> crate::commands::Outcome {
     let cwd = std::env::current_dir()?;
@@ -1080,14 +1092,19 @@ pub fn show(env: &crate::commands::Env, as_json: bool) -> crate::commands::Outco
     let now = now_ms();
     let logins = meter(&config, &vars, now);
     let budget_windows = gateway_budget_windows(now);
+    let gateway_usage = gateway_usage_totals();
     if as_json {
         let mut value = serde_json::json!({
             "now_ms": now,
             "near_percent": config.near_percent.unwrap_or(DEFAULT_NEAR_PERCENT),
+            "unpriced_policy": branchyard::models::UNPRICED_COST_POLICY,
             "logins": logins,
         });
         if !budget_windows.is_empty() {
             value["budget_windows"] = serde_json::json!(budget_windows);
+        }
+        if let Some(totals) = &gateway_usage {
+            value["gateway_usage"] = serde_json::json!(totals);
         }
         return crate::commands::print(&crate::json::text(&value));
     }
@@ -1153,6 +1170,15 @@ pub fn table_with_gateway(
                 render::tokens(w.tokens),
                 render::cost_text(w.cost_usd),
             ]);
+            if w.unknown_calls > 0 {
+                notes.push(format!(
+                    "{} ({}): {} call{} had unknown token usage",
+                    login.label(),
+                    w.label(),
+                    w.unknown_calls,
+                    if w.unknown_calls == 1 { "" } else { "s" }
+                ));
+            }
         }
         for note in &login.notes {
             notes.push(format!("{}: {note}", login.label()));
@@ -1177,6 +1203,15 @@ pub fn table_with_gateway(
             render::tokens(bw.tokens),
             render::cost_text(Some(bw.cost_usd)),
         ]);
+        if bw.unknown_calls > 0 {
+            notes.push(format!(
+                "gateway ({}, {}): {} call{} had unknown token usage (charged worst case to token limits)",
+                bw.name,
+                bw.partition,
+                bw.unknown_calls,
+                if bw.unknown_calls == 1 { "" } else { "s" }
+            ));
+        }
     }
     let widths: Vec<usize> = (0..6)
         .map(|c| rows.iter().map(|r| r[c].chars().count()).max().unwrap_or(0))
@@ -1548,5 +1583,34 @@ mod tests {
         assert_eq!(login_of("claude-code-stream-json"), Some("claude-code"));
         assert_eq!(login_of("codex-app-server"), Some("codex"));
         assert_eq!(login_of("gemini-cli"), None);
+    }
+
+    #[test]
+    fn table_with_gateway_notes_unknown_calls() {
+        let bw = branchyard::models::BudgetWindowStatus {
+            name: "hourly".into(),
+            kind: "rolling".into(),
+            partition: "shared".into(),
+            start_ms: 1_700_000_000_000,
+            calls: 2,
+            tokens: 0,
+            cost_usd: 0.0,
+            unknown_calls: 2,
+            limit_usd: None,
+            limit_tokens: Some(1000),
+            used_percent: Some(100.0),
+            limit_reached: true,
+        };
+        let rendered = table_with_gateway(
+            &[],
+            &[bw],
+            &UsageConfig::default(),
+            1_700_000_060_000,
+            Style::PLAIN,
+        );
+        assert!(
+            rendered.contains("2 calls had unknown token usage"),
+            "{rendered}"
+        );
     }
 }

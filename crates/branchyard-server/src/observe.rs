@@ -421,6 +421,12 @@ pub fn record_events(
                     if let Some(cost) = call.cost_usd.filter(|c| *c > 0.0) {
                         metrics.add(metrics::MODEL_COST, &[("model", &model)], cost);
                     }
+                    if call.usage_state.is_unknown() {
+                        metrics.inc(
+                            metrics::MODEL_UNKNOWN_CALLS,
+                            &[("model", &model), ("state", call.usage_state.as_str())],
+                        );
+                    }
                 }
             }
             // What the turn did with its skills: labels from closed sets
@@ -778,12 +784,18 @@ mod tests {
     #[test]
     fn model_gateway_calls_become_metrics() {
         let observability = Observability::default();
-        let call = |decision: &str, tokens: Option<serde_json::Value>, cost: Option<f64>| {
-            let call: branchyard::models::ModelCall = serde_json::from_value(serde_json::json!({
+        let call = |decision: &str,
+                    tokens: Option<serde_json::Value>,
+                    cost: Option<f64>,
+                    usage_state: Option<&str>| {
+            let mut value = serde_json::json!({
                 "model": "claude-sonnet-4-6", "api": "anthropic", "decision": decision,
                 "status": 200, "latency_ms": 5, "tokens": tokens, "cost_usd": cost
-            }))
-            .unwrap();
+            });
+            if let Some(state) = usage_state {
+                value["usage_state"] = serde_json::json!(state);
+            }
+            let call: branchyard::models::ModelCall = serde_json::from_value(value).unwrap();
             Activity::Model(Box::new(branchyard::models::ModelActivity::Call(Box::new(
                 call,
             ))))
@@ -795,11 +807,18 @@ mod tests {
                 1,
                 "a",
                 1_000,
-                call("allowed", Some(tokens.clone()), Some(0.25)),
+                call("allowed", Some(tokens.clone()), Some(0.25), None),
             ),
-            entry(2, "a", 1_100, call("allowed", Some(tokens), Some(0.5))),
-            entry(3, "a", 1_200, call("denied", None, None)),
-            entry(4, "other", 1_300, call("allowed", None, Some(9.0))),
+            entry(
+                2,
+                "a",
+                1_100,
+                call("allowed", Some(tokens), Some(0.5), None),
+            ),
+            entry(3, "a", 1_200, call("denied", None, None, None)),
+            entry(4, "other", 1_300, call("allowed", None, Some(9.0), None)),
+            entry(5, "a", 1_400, call("allowed", None, None, Some("absent"))),
+            entry(6, "a", 1_500, call("allowed", None, None, Some("partial"))),
         ];
         let branches: BTreeSet<String> = ["a".to_owned()].into();
         record_events(
@@ -813,7 +832,7 @@ mod tests {
         let model = ("model", "claude-sonnet-4-6");
         assert_eq!(
             counter(m, metrics::MODEL_CALLS, &[model, ("decision", "allowed")]),
-            2.0
+            4.0
         );
         assert_eq!(
             counter(m, metrics::MODEL_CALLS, &[model, ("decision", "denied")]),
@@ -828,6 +847,22 @@ mod tests {
             10.0
         );
         assert_eq!(counter(m, metrics::MODEL_COST, &[model]), 0.75);
+        assert_eq!(
+            counter(
+                m,
+                metrics::MODEL_UNKNOWN_CALLS,
+                &[model, ("state", "absent")]
+            ),
+            1.0
+        );
+        assert_eq!(
+            counter(
+                m,
+                metrics::MODEL_UNKNOWN_CALLS,
+                &[model, ("state", "partial")]
+            ),
+            1.0
+        );
     }
 
     #[test]

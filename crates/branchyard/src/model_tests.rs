@@ -387,6 +387,7 @@ fn build_record_b1(
             provider: "local".into(),
             isolated: false,
             guard: None,
+            usage_gaps: 0,
         },
         created_ms,
         check: None,

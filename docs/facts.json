@@ -570,6 +570,17 @@
       "help": "Metered cost, in USD, of model gateway calls in operations this process ran, by model."
     },
     {
+      "name": "branchyard_model_unknown_calls_total",
+      "exposed": "branchyard_model_unknown_calls_total",
+      "type": "counter",
+      "unit": "",
+      "labels": [
+        "model",
+        "state"
+      ],
+      "help": "Model gateway calls whose upstream token usage was absent or partial in operations this process ran, by model and state (absent, partial)."
+    },
+    {
       "name": "branchyard_webhook_deliveries_total",
       "exposed": "branchyard_webhook_deliveries_total",
       "type": "counter",
@@ -1581,5 +1592,20 @@
       ],
       "topic": "design"
     }
-  ]
+  ],
+  "skill_eval": {
+    "scenarios": 80,
+    "by_area": {
+      "connectors": 5,
+      "design": 5,
+      "distractors": 7,
+      "documents": 16,
+      "helpers": 3,
+      "knowledge": 11,
+      "memory": 5,
+      "references": 7,
+      "runtime": 3,
+      "workflows": 18
+    }
+  }
 }

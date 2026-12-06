@@ -432,6 +432,7 @@ pub(crate) fn sdk(error: &Error, branch: Option<&str>) -> Report {
             reason,
             private_home_binds,
         } => unbound(profile, reason, *private_home_binds),
+        Error::GuardUnavailable { cause, reason } => guard_unavailable(cause.as_str(), reason),
         Error::StaleRevision { .. } => Report::new(error.kind(), error.to_string())
             .next("by graph (reads the current revision and state)"),
         Error::DirtyTarget(_) => Report::new(error.kind(), error.to_string())
@@ -499,6 +500,25 @@ fn unbound(profile: &str, reason: &str, private_home_binds: bool) -> Report {
         .next("pick another profile: by harnesses --profiles")
 }
 
+/// A required file guard that cannot hold: the reason and the concrete way on.
+fn guard_unavailable(cause: &str, reason: &str) -> Report {
+    let report = Report::new(
+        "unsupported",
+        format!("unsupported: the file guard is required, but {reason}"),
+    );
+    let report = match cause {
+        "disabled_by_env" => report.next("unset BRANCHYARD_GUARD and retry"),
+        "home_holds_repo" => {
+            report.next("pass --isolated (gives the branch a private HOME the file guard can hold)")
+        }
+        _ => report.next(
+            "run on a Linux 5.13+ host with Landlock enabled, or in a sandbox (--provider \
+             microsandbox|container|substrate)",
+        ),
+    };
+    report.next("pass --guard best-effort to run unguarded with an advisory note")
+}
+
 /// The report for an error known by its `kind`, message and detail alone,
 /// as a server or a parent's engine sends it: the hints that need only the
 /// branch the message starts with, the one the command acts on, or the
@@ -531,6 +551,10 @@ fn by_kind(kind: &str, message: &str, detail: Option<&Value>, branch: Option<&st
                 .and_then(|d| d.get("private_home_binds"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+        ),
+        "unsupported" if said("unsupported") == Some("guard_unavailable") => guard_unavailable(
+            said("cause").unwrap_or("host_unavailable"),
+            said("reason").unwrap_or("this host cannot enforce Landlock write restrictions"),
         ),
         "running" if is_name(first) => report
             .next(format!("by wait {first} (blocks until it settles)"))
@@ -1026,6 +1050,55 @@ mod tests {
     }
 
     #[test]
+    fn guard_unavailable_reports_actionable_next_steps() {
+        let env_report = sdk(
+            &Error::GuardUnavailable {
+                cause: branchyard::GuardRefusalCause::DisabledByEnv,
+                reason: "BRANCHYARD_GUARD=off turns it off".into(),
+            },
+            None,
+        );
+        assert_eq!(env_report.kind, "unsupported");
+        assert!(
+            env_report
+                .next
+                .iter()
+                .any(|n| n.contains("BRANCHYARD_GUARD")),
+            "{:?}",
+            env_report.next
+        );
+
+        let home_report = sdk(
+            &Error::GuardUnavailable {
+                cause: branchyard::GuardRefusalCause::HomeHoldsRepo {
+                    home: "/home/alice".into(),
+                },
+                reason: "your HOME (/home/alice) holds this repository".into(),
+            },
+            None,
+        );
+        assert_eq!(home_report.kind, "unsupported");
+        assert!(
+            home_report.next.iter().any(|n| n.contains("--isolated")),
+            "{:?}",
+            home_report.next
+        );
+        // Remote server forwarding detail produces the exact same report.
+        let remote = sdk(
+            &Error::Remote {
+                kind: "unsupported".into(),
+                message: "unsupported: anything".into(),
+                detail: home_report.detail.clone().map(Box::new),
+            },
+            None,
+        );
+        assert_eq!(
+            (remote.message, remote.next),
+            (home_report.message, home_report.next)
+        );
+    }
+
+    #[test]
     fn a_failed_check_names_the_check_the_exit_and_that_nothing_merged() {
         let error = Error::CheckFailed {
             output_tail: "line 1\nnope\n".into(),
@@ -1253,6 +1326,10 @@ mod tests {
                 message: "no".into(),
                 detail: None,
             },
+            Error::GuardUnavailable {
+                cause: branchyard::GuardRefusalCause::DisabledByEnv,
+                reason: "BRANCHYARD_GUARD=off turns it off".into(),
+            },
             Error::Git("g".into()),
             Error::Harness("h".into()),
             Error::Io(io::Error::other("i")),
@@ -1274,6 +1351,7 @@ mod tests {
                 | Error::Unsupported(_)
                 | Error::UnroutedApprovals { .. }
                 | Error::UnboundPolicy { .. }
+                | Error::GuardUnavailable { .. }
                 | Error::Config(_)
                 | Error::NoCandidate(_)
                 | Error::TargetMoved { .. }

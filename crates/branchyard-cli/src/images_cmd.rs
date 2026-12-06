@@ -37,10 +37,13 @@ fn repo_at(cwd: &Path) -> Result<Repo, Failure> {
         .project
         .parent()
         .map_or_else(|| cwd.to_path_buf(), Path::to_path_buf);
-    let config = branchyard::configure::configuration(cwd)
-        .map_err(|e| errors::config(&e.to_string()))?
-        .map(|effective| effective.config)
-        .unwrap_or_default();
+    let config = branchyard::configure::configuration_with_trust(
+        cwd,
+        &crate::workspace_cmd::ProjectConfigTrust,
+    )
+    .map_err(|e| errors::config(&e.to_string()))?
+    .map(|effective| effective.config)
+    .unwrap_or_default();
     Ok(Repo {
         root,
         project_file: located.project,

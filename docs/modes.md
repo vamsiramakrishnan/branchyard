@@ -88,15 +88,27 @@ To enforce write scopes at the OS level, Branchyard on Linux uses Landlock to re
 | `read-only` | The branch's `HOME`, its temporary directory, and `/dev` | The branch worktree, the Git directory (no commits can be created), and the rest of the filesystem |
 | `full`, `--yes`, `--ask`, or custom rules | Anywhere your OS user can write (no Landlock guard) | — |
 
-Note that `HOME` in the table above is `.branchyard/homes/BRANCH` when `--isolated` is enabled, and **your personal `HOME` directory otherwise**. Because Landlock grants write access recursively under every allowed path and cannot carve out subdirectories, if your repository lives inside your personal `HOME` (for example, `/home/you/project`) and you run without `--isolated`, allowing writes to `HOME` would also allow writes to the repository. In that situation, the run is **not guarded**, and `by` prints a warning before starting and records the reason on the branch:
+Note that `HOME` in the table above is `.branchyard/homes/BRANCH` when `--isolated` is enabled, and **your personal `HOME` directory otherwise**. Because Landlock grants write access recursively under every allowed path and cannot carve out subdirectories, if your repository lives inside your personal `HOME` (for example, `/home/you/project`) and you run without `--isolated`, allowing writes to `HOME` would also allow writes to the repository. Under the default `best-effort` guard mode, the run is **not guarded**, and `by` prints a warning before starting and records the reason on the branch:
 
 ```text
 by: note: no file guard for this run: your HOME (/home/you) holds this repository, and a guard that lets the harness write in HOME would let it write the repository too; --isolated gives it a private HOME the guard can hold; --permissions edit-worktree decides only the tool calls the harness asks Branchyard about
 ```
 
-Pass `--isolated` so the branch uses a private `HOME` under `.branchyard/homes/` and Landlock can protect the repository checkout. Planning turns (`--plan`) automatically run under `read-only` and its Landlock guard, and delegated child branches receive their own guard scoped to their own worktree.
+Under `--guard required`, that same layout is refused before starting, with a `next:` hint naming `--isolated`. Pass `--isolated` so the branch uses a private `HOME` under `.branchyard/homes/` and Landlock can protect the repository checkout. Planning turns (`--plan`) automatically run under `read-only` and its Landlock guard, and delegated child branches receive their own guard scoped to their own worktree.
 
 When a guarded process attempts an out-of-scope write, the kernel returns `EACCES` (`Permission denied`), which the harness sees as a normal filesystem error (for example, Pi 1.4.0 on 27 October 2026 reported `EACCES: permission denied, open '…/.branchyard/worktrees/outside.txt'`).
+
+**Enforcement mode (`--guard best-effort|required`).** Like `--network-enforce` ([egress](egress.md#setting-it)), the file guard takes an enforcement mode:
+
+| Where | How |
+|---|---|
+| `by run`, `fan`, `send`, `fork`, `reincarnate`, `spawn`, `map`, `task`, `pr --watch` | `--guard best-effort\|required` (default: `best-effort`; outside a harness only) |
+| `branchyard.toml` / user config | `[defaults] guard = "best-effort"` or `"required"` (weakening a user `required` in an untrusted project file is ignored until `by config trust`) |
+| A rig seat | `guard = "best-effort"` or `"required"` (child seats inherit `required` and cannot weaken it) |
+| SDK / HTTP / `by --remote` | `Provisioning::guard` (`GuardEnforce::BestEffort \| Required`) / `provision.guard` |
+| Server and trigger defaults | `require_file_guard` and `require_trigger_file_guard` in server configuration (both `false` by default; when `true`, default unset `provision.guard` to `required`) |
+
+A branch stores its `guard` mode in its provisioning. Delegated children and `send` inherit `required` and cannot weaken it back to `best-effort`.
 
 **Reported and recorded.** Before starting a guarded local turn, `by` prints the active Landlock scope:
 
@@ -104,15 +116,19 @@ When a guarded process attempts an out-of-scope write, the kernel returns `EACCE
 by: guard: landlock (edit-worktree): the harness can write only in its worktree, its git directory, your own HOME, its temporary directory and /dev
 ```
 
-The branch record stores the guard status of its latest turn: `by show` and `by inspect` include a `guard` line under `provider` (`landlock (edit-worktree, ABI 7): writes only in …` or `none: <why>`), and `--json` outputs include `"guard": {"kind": "landlock", "preset": "edit-worktree", "abi": 7, "writable": [...]}` or `{"kind": "none", "reason": "..."}`. `by doctor` reports the host's Landlock ABI under `host.landlock`.
+Each turn also writes a `guard` event in `by log` / `by log --json`, and the branch record stores the guard status of its latest turn: `by show` and `by inspect` include a `guard` line under `provider` (`landlock (edit-worktree, ABI 7, enforced): writes only in …` or `none (advisory|refused): <why>`), and `--json` outputs include `"guard": {"kind": "landlock", "preset": "edit-worktree", "abi": 7, "writable": [...], "enforcement": "enforced"}` or `{"kind": "none", "reason": "...", "enforcement": "advisory" | "refused"}`. `by doctor` reports the host's Landlock ABI under `host.landlock` (warning when unavailable under `best-effort`, failing when `[defaults] guard = "required"`).
 
-**When Landlock is unavailable.** On Linux kernels without Landlock enabled (prior to Linux 5.13 or missing from the `lsm=` boot parameter), on macOS, or when `BRANCHYARD_GUARD=off` is set in the environment, the turn runs without the OS guard and prints a notice:
+**When Landlock is unavailable.** On Linux kernels without Landlock enabled (prior to Linux 5.13 or missing from the `lsm=` boot parameter), on macOS, when `BRANCHYARD_GUARD=off` is set in the environment, or when a non-isolated `HOME` holds the repository:
+
+- Under `best-effort` (the default), the turn runs without the OS guard, prints a notice, and records `enforcement: "advisory"`:
 
 ```text
 by: note: no file guard on this host (BRANCHYARD_GUARD=off turns it off): --permissions read-only decides only the tool calls the harness asks Branchyard about
 ```
 
-The branch record then stores `guard: none: this host cannot hold it: …`. For sandbox providers, the branch records `none: the harness runs in a sandbox (…), which is its boundary`; Microsandbox, Substrate, and recipe providers reject an `ExecSpec::writable` request rather than silently ignoring it.
+- Under `required`, `by run`, `by send`, `by fork`, and `by spawn` refuse before creating or starting the turn (`unsupported`), naming the cause and a remediation step (`unset BRANCHYARD_GUARD`, `pass --isolated`, or run on a Linux kernel with Landlock / use a sandbox provider); `BRANCHYARD_GUARD=off` never downgrades `required` silently. When a turn fails after starting its record, it records `guard` with `enforcement: "refused"`.
+
+For sandbox providers, the branch records `none (advisory): the harness runs in a sandbox (…), which is its boundary`; Microsandbox, Substrate, and recipe providers reject an `ExecSpec::writable` request rather than silently ignoring it.
 
 **What the file guard does not restrict:**
 

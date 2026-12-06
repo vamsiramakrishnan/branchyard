@@ -50,6 +50,9 @@ pub struct Settings {
     /// Which served repositories' triggers may run a precheck: the
     /// operator's decision, like `allow_workspace_scripts`.
     pub allow_prechecks: WorkspaceScripts,
+    /// Default trigger-dispatched turns to `guard = "required"` when their
+    /// task provisioning leaves `guard` unset. Off by default (`best_effort`).
+    pub require_file_guard: bool,
     /// How often the dispatcher looks for due schedules and pending runs
     /// besides when it is woken.
     pub tick: Duration,
@@ -64,6 +67,7 @@ impl Default for Settings {
         Settings {
             public_url: None,
             allow_prechecks: WorkspaceScripts::Denied,
+            require_file_guard: false,
             tick: Duration::from_secs(1),
             clock: Clock::system(),
             dispatch: true,

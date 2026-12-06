@@ -1765,6 +1765,7 @@ fn the_router_skips_what_cannot_run_and_installs_on_demand_under_auto() {
          = \"{agent}\" }},\n]\n"
     );
     fs::write(w.repo.join("branchyard.toml"), &fleet).unwrap();
+    w.ok(&["config", "trust"]);
     let route = w.json(&["fleet", "route", "fix the bug", "--seed", "1", "--json"]);
     assert_eq!(
         route["picks"][0]["candidate"]["harness"], "gemini-cli",

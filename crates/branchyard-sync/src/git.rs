@@ -28,7 +28,7 @@ impl Git {
     }
 
     fn command(&self) -> Command {
-        let mut c = Command::new("git");
+        let mut c = branchyard_support::child::git_command();
         c.arg("--git-dir").arg(&self.dir);
         c.env("GIT_TERMINAL_PROMPT", "0");
         c
@@ -162,7 +162,7 @@ impl Git {
     /// the worktree has no changes; false when it has some (or the move is
     /// not a fast-forward), leaving it as it was.
     pub fn fast_forward_worktree(&self, worktree: &Path, commit: &str) -> Result<bool> {
-        let status = Command::new("git")
+        let status = branchyard_support::child::git_command()
             .arg("-C")
             .arg(worktree)
             .args(["status", "--porcelain", "--untracked-files=no"])
@@ -172,7 +172,7 @@ impl Git {
         if !status.status.success() || !status.stdout.is_empty() {
             return Ok(false);
         }
-        let merged = Command::new("git")
+        let merged = branchyard_support::child::git_command()
             .arg("-C")
             .arg(worktree)
             .args(["merge", "--ff-only", "--quiet", commit])

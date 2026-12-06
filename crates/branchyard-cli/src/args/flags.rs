@@ -254,6 +254,11 @@ pub struct Perms {
     /// docs/harness-integration.md#composing-with-a-harnesss-own-permissions
     #[arg(long)]
     allow_unapproved_tools: bool,
+    /// Refuse to run a local turn under read-only or edit-worktree when the Landlock file guard
+    /// cannot hold (required), or run unguarded with an advisory note (best-effort, the default);
+    /// see docs/modes.md#the-file-guard
+    #[arg(long, value_name = "MODE", value_parser = branchyard::GuardEnforce::parse)]
+    guard: Option<branchyard::GuardEnforce>,
 }
 
 impl Perms {
@@ -265,6 +270,7 @@ impl Perms {
             (false, false, None) => Permissions::Unset,
         };
         task.unapproved_tools = self.allow_unapproved_tools;
+        task.guard = self.guard;
     }
 }
 

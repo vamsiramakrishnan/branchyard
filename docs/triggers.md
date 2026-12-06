@@ -392,8 +392,9 @@ curl -sS https://by.example.com/v1/triggers/trg_…/fire \
 |---|---|---|
 | `public_url` | `--public-url URL` | The base of every event trigger's webhook URL. Default `http(s)://<listen>` |
 | `allow_trigger_prechecks` | `--allow-trigger-prechecks` (every repository) | `true`, or served repositories whose triggers may run prechecks. Off by default |
+| `require_trigger_file_guard` | — | Default trigger-created branches to `guard = "required"`, refusing local `read-only` / `edit-worktree` turns when Landlock cannot hold ([file guard](modes.md#the-file-guard)). Off by default |
 
-Both are in [`schema/server.config.json`](../schema/server.config.json). Every server and `by worker` runs a trigger dispatcher for the repositories it serves; it looks every second, and at once when a webhook records a run. `/metrics` counts its looks (`branchyard_trigger_looks_total`, [observability](observability.md)): a count that stops rising on a server that dispatches means its dispatcher has stopped.
+All three are in [`schema/server.config.json`](../schema/server.config.json). Every server and `by worker` runs a trigger dispatcher for the repositories it serves; it looks every second, and at once when a webhook records a run. `/metrics` counts its looks (`branchyard_trigger_looks_total`, [observability](observability.md)): a count that stops rising on a server that dispatches means its dispatcher has stopped.
 
 ## Security
 

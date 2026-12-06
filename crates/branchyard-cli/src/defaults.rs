@@ -194,7 +194,11 @@ fn load(cwd: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<Proje
         return Ok(None);
     }
     // Files only: the variables are already in `globals`, and win.
-    let effective = branchyard::configure::configuration(cwd).map_err(|e| e.to_string())?;
+    let effective = branchyard::configure::configuration_with_trust(
+        cwd,
+        &crate::workspace_cmd::ProjectConfigTrust,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(effective.map(|effective| effective.config))
 }
 
@@ -273,6 +277,13 @@ pub fn apply_task(config: &ProjectConfig, task: &mut TaskArgs, scope: Scope) -> 
             }
             Some(PermissionsMode::Full) => Permissions::Preset(branchyard::PolicyPreset::Full),
             None => Permissions::Unset,
+        };
+    }
+    if task.guard.is_none() {
+        let default = d.guard.map(branchyard_setup::config::GuardMode::enforce);
+        task.guard = match scope {
+            Scope::NewBranch => default,
+            Scope::Continue => default.filter(|g| *g == branchyard::GuardEnforce::Required),
         };
     }
     if scope == Scope::Continue {

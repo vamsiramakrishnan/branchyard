@@ -967,6 +967,7 @@ fn aiplex_skills_cli_publish_share_pull_fork_ls_list_and_show() {
         ),
     )
     .unwrap();
+    repo.ok(&["config", "trust"]);
 
     // Create a local skill bundle to publish.
     let bundle_dir = repo.dir.join("mig-check");

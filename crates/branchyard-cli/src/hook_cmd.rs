@@ -714,11 +714,7 @@ fn write_cursor(path: &Path, cursor: &Cursor) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let text = serde_json::to_string(cursor).map_err(std::io::Error::other)?;
-    let temporary = path.with_extension(format!("json.{}", std::process::id()));
-    std::fs::write(&temporary, text)?;
-    std::fs::rename(&temporary, path).inspect_err(|_| {
-        branchyard_support::cleanup_file(&temporary);
-    })
+    branchyard_support::fs::write_atomically(path, text.as_bytes(), None)
 }
 
 /// A session id as a file name: letters, digits, `-` and `_` only.
@@ -1143,6 +1139,7 @@ mod tests {
             provider: "local".into(),
             isolated: false,
             guard: None,
+            usage_gaps: 0,
             children: Vec::new(),
             depth: u32::from(parent.is_some()),
             base: "0123456789abcdef".into(),

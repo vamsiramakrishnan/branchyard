@@ -92,11 +92,13 @@ pub fn spawn(env: &Env, target: &Target, prompt: &str, args: &SpawnArgs) -> Outc
         if args.parent.is_some()
             || task.permissions != args::Permissions::Unset
             || task.unapproved_tools
+            || task.guard.is_some()
         {
             let error = branchyard::Error::Denied(
                 "inside a harness, the parent is the harness's own branch and the child \
-                 inherits its policy and approval routing; drop --parent, --yes, --ask, \
-                 --permissions and --allow-unapproved-tools (by spawn --help says why)"
+                 inherits its policy, file guard enforcement and approval routing; drop --parent, \
+                 --yes, --ask, --permissions, --guard and --allow-unapproved-tools (by spawn \
+                 --help says why)"
                     .into(),
             );
             return fail(json, &error);

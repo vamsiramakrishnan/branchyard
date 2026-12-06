@@ -25,7 +25,7 @@
 use branchyard_support::LockExt as _;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -135,20 +135,11 @@ impl RecipeProvider {
         };
         match machine {
             Some(machine) => {
-                use std::os::unix::fs::OpenOptionsExt;
                 if let Some(dir) = file.parent() {
                     std::fs::create_dir_all(dir)?;
                 }
                 let text = serde_json::to_string_pretty(&machine).map_err(io::Error::other)?;
-                let temporary = file.with_extension(format!("json.{}", std::process::id()));
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .mode(0o600)
-                    .open(&temporary)?
-                    .write_all(text.as_bytes())?;
-                std::fs::rename(&temporary, &file)?;
+                branchyard_support::fs::write_atomically(&file, text.as_bytes(), Some(0o600))?;
             }
             None => {
                 branchyard_support::cleanup_file(&file);

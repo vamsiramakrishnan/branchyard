@@ -25,6 +25,7 @@ def copy_tree(root):
         shutil.copy(REPO / name, root / name)
     for name in ("docs", "tools", "patches"):
         shutil.copytree(REPO / name, root / name, ignore=KEEP)
+    shutil.copytree(REPO / "evals/skills/scenarios", root / "evals/skills/scenarios", ignore=KEEP)
     (root / "plugins/branchyard").mkdir(parents=True)
     shutil.copy(REPO / "plugins/branchyard/capabilities.json", root / "plugins/branchyard/capabilities.json")
     for crate in (REPO / "crates").iterdir():
@@ -247,6 +248,41 @@ class DocsFacts(Tree):
         self.assertNotEqual(self.facts("--check").returncode, 0)
         with (self.root / "tools" / "docs_facts_allow.txt").open("a") as allow:
             allow.write("/v1/frobnicate\n")
+        self.assertEqual(self.facts("--check").returncode, 0)
+
+    def test_skill_eval_scenario_counts_follow_the_scenario_files(self):
+        before = json.loads((self.root / "docs/facts.json").read_text())["skill_eval"]
+        total = before["scenarios"]
+        helpers = before["by_area"]["helpers"]
+        self.assertEqual(total, sum(before["by_area"].values()))
+
+        # Add one scenario to helpers.toml: --check fails until --write updates
+        # facts.json and all three current-count docs without touching dated history.
+        helpers_toml = self.root / "evals/skills/scenarios/helpers.toml"
+        helpers_toml.write_text(
+            helpers_toml.read_text()
+            + '\n[[scenario]]\nid = "helper-extra-check"\narea = "helpers"\n'
+            + 'prompt = "Delegate a quick check."\nhelpers = true\nexpect_helpers = ["own"]\n'
+        )
+        done = self.facts("--check")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("stale", done.stderr)
+
+        self.assertEqual(self.facts("--write").returncode, 0)
+        after = json.loads((self.root / "docs/facts.json").read_text())["skill_eval"]
+        self.assertEqual(after["scenarios"], total + 1)
+        self.assertEqual(after["by_area"]["helpers"], helpers + 1)
+
+        for rel in ("docs/README.md", "docs/tools-model.md", "docs/skill-eval.md"):
+            self.assertIn(
+                f"<!-- fact:skill_eval.scenarios -->{total + 1}<!-- /fact -->",
+                (self.root / rel).read_text(),
+                rel,
+            )
+        skill_eval_doc = (self.root / "docs/skill-eval.md").read_text()
+        self.assertIn(f"<!-- fact:skill_eval.area.helpers -->{helpers + 1}<!-- /fact -->", skill_eval_doc)
+        # Historical dated result rows stay untouched.
+        self.assertIn("| Measure (72 scenarios, 70 ids) |", skill_eval_doc)
         self.assertEqual(self.facts("--check").returncode, 0)
 
 

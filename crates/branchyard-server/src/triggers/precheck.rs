@@ -24,7 +24,7 @@
 use branchyard_support::LockExt as _;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -221,7 +221,7 @@ pub struct Worktree {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<(), String> {
-    let out = Command::new("git")
+    let out = branchyard_support::child::git_command()
         .arg("-C")
         .arg(root)
         .args(args)

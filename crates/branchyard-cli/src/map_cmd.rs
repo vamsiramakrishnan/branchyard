@@ -207,31 +207,22 @@ pub fn spec_of(
 /// Write `text` to `path` through a temporary file beside it and a rename,
 /// so a reader never sees half of it.
 pub fn write_atomic(path: &Path, text: &str) -> Result<(), Failure> {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let file = path.file_name().ok_or_else(|| {
-        crate::errors::Report::usage(format!("{} is not a file name", path.display()))
-    })?;
-    let temporary = dir.join(format!(
-        ".{}.tmp.{}",
-        file.to_string_lossy(),
-        std::process::id()
-    ));
-    std::fs::write(&temporary, text)
-        .and_then(|()| std::fs::rename(&temporary, path))
-        .map_err(|e| {
-            crate::errors::Report::new(
-                "io",
-                format!(
-                    "could not write {}: {}",
-                    path.display(),
-                    crate::errors::plain_io(&e)
-                ),
-            )
-            .into()
-        })
+    if path.file_name().is_none() {
+        return Err(
+            crate::errors::Report::usage(format!("{} is not a file name", path.display())).into(),
+        );
+    }
+    branchyard_support::fs::write_atomically(path, text.as_bytes(), None).map_err(|e| {
+        crate::errors::Report::new(
+            "io",
+            format!(
+                "could not write {}: {}",
+                path.display(),
+                crate::errors::plain_io(&e)
+            ),
+        )
+        .into()
+    })
 }
 
 /// The results file's text: CSV for a `.csv` path, else JSON lines.

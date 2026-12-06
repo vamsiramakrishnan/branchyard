@@ -24,7 +24,11 @@
 //!   being ended by it.
 //!
 //! - [`child::command`] makes a child process without the variables this
-//!   process holds a secret in ([`child::hide`]).
+//!   process holds a secret in ([`child::hide`]), and [`child::git_command`]
+//!   builds a host-side `git` invocation with inert configuration overrides
+//!   ([`child::GIT_INERT_ARGS`]).
+//! - [`fs::write_atomically`] writes a file through a same-directory temporary
+//!   file, fsyncing both file and parent directory and cleaning up on error.
 //! - [`time`] is the one clock and the one set of date formats (on `jiff`),
 //!   [`rng`] the one seedable generator and the system entropy (on
 //!   `getrandom`), and [`new_ulid`] mints ids from both.
@@ -35,6 +39,7 @@
 
 mod best_effort;
 pub mod child;
+pub mod fs;
 mod id;
 mod locks;
 mod process;
@@ -51,6 +56,7 @@ pub use best_effort::{
     best_effort, best_effort_once, cleanup_dir, cleanup_file, collect_failures, set_failure_sink,
     Failure, FailureSink,
 };
+pub use fs::write_atomically;
 pub use id::{new_ulid, ulid_from_parts};
 pub use locks::{CondvarExt, LockExt, RwLockExt};
 pub use process::{kill_group, kill_process, terminate_group};

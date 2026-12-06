@@ -702,6 +702,14 @@ pub fn activity_line(activity: &Activity, style: Style) -> Option<String> {
             },
             &egress.describe(),
         ),
+        Activity::Guard(guard) => style.paint(
+            match guard.enforcement() {
+                branchyard::GuardEnforcement::Enforced => Tone::Cyan,
+                branchyard::GuardEnforcement::Advisory => Tone::Yellow,
+                branchyard::GuardEnforcement::Refused => Tone::Red,
+            },
+            &format!("guard: {}", guard.describe()),
+        ),
         Activity::Sandbox(event) => style.paint(
             match event.as_ref() {
                 branchyard::SandboxEvent::Started {
@@ -1669,6 +1677,16 @@ pub fn inspection(i: &branchyard::Inspection, style: Style) -> String {
         ("turns", i.turns.to_string()),
         ("cost", money(i.cost_usd)),
     ]);
+    if i.usage_gaps > 0 {
+        pairs.push((
+            "usage gaps",
+            format!(
+                "{} usage row{} failed to store",
+                i.usage_gaps,
+                if i.usage_gaps == 1 { "" } else { "s" }
+            ),
+        ));
+    }
     pairs.extend(budget_lines(i, true));
     pairs.push(("check", check_text(i)));
     if !i.owns.is_empty() || !i.owns_within.is_empty() {
@@ -2689,6 +2707,7 @@ mod tests {
             provider: "local".into(),
             isolated: false,
             guard: None,
+            usage_gaps: 0,
         }
     }
 
@@ -3355,12 +3374,13 @@ mod tests {
             preset: branchyard::PolicyPreset::EditWorktree,
             abi: 7,
             writable: vec!["/w".into()],
+            enforcement: branchyard::GuardEnforcement::Enforced,
         });
         let shown = details(&b, None, 100, Style::PLAIN, Vec::new());
         assert_eq!(
             guard_line(&shown).as_deref(),
             Some(
-                "landlock (edit-worktree, ABI 7): writes only in its worktree, its git \
+                "landlock (edit-worktree, ABI 7, enforced): writes only in its worktree, its git \
                  directory, HOME, its temporary directory and /dev"
             )
         );
@@ -3380,7 +3400,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             guard_line(&inspection(&i, Style::PLAIN)).as_deref(),
-            Some("none: the full preset allows every tool and names no file scope")
+            Some("none (advisory): the full preset allows every tool and names no file scope")
         );
     }
 

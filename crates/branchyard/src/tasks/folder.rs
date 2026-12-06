@@ -944,20 +944,11 @@ fn apply(root: &Path, owned: &Owned, plan: &[Change]) -> Result<(Vec<String>, Ve
                 .store
                 .restore_file(&pointer, &disk, new.mode == "100755")?;
         } else {
-            let temp = large::temp_beside(&disk);
-            let wrote = fs::write(&temp, &bytes)
-                .map_err(Error::from)
-                .and_then(|()| large::set_executable(&temp, new.mode == "100755"))
-                .and_then(|()| {
-                    if fs::symlink_metadata(&disk).is_ok_and(|m| m.is_dir()) {
-                        fs::remove_dir_all(&disk)?;
-                    }
-                    fs::rename(&temp, &disk).map_err(Error::from)
-                });
-            if wrote.is_err() {
-                branchyard_support::cleanup_file(&temp);
+            if fs::symlink_metadata(&disk).is_ok_and(|m| m.is_dir()) {
+                fs::remove_dir_all(&disk)?;
             }
-            wrote?;
+            let mode = (new.mode == "100755").then_some(0o755);
+            branchyard_support::fs::write_atomically(&disk, &bytes, mode)?;
         }
         written.push(change.path.clone());
     }

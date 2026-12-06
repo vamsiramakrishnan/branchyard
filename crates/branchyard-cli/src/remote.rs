@@ -1849,6 +1849,7 @@ mod tests {
             provider: provider.into(),
             isolated,
             guard: None,
+            usage_gaps: 0,
         }
     }
 

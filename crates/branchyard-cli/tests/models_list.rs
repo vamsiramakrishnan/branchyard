@@ -202,6 +202,7 @@ fn every_source_with_a_key_is_listed_with_its_unpriced_models_marked() {
          input = 0.2\noutput = 0.6\n",
         local.url()
     ));
+    repo.ok(&["config", "trust"]);
     for (variable, key) in [
         ("GEMINI_API_KEY", GEMINI_KEY),
         ("OPENAI_API_KEY", OPENAI_KEY),
@@ -464,6 +465,7 @@ fn a_control_planes_key_in_a_providers_variable_is_sent_to_no_provider() {
     let listed = |toml: &str, variables: &[(&str, &str)]| {
         let (gemini, openai, anthropic) = (silent(), silent(), silent());
         let mut repo = Repo::new(toml);
+        repo.ok(&["config", "trust"]);
         repo.0.remove_env("ZAI_API_KEY");
         repo.0.remove_env("AIPLEX_TOKEN");
         for (name, value) in variables {

@@ -317,7 +317,12 @@ fn a_message_is_steered_into_the_parents_running_turn_and_never_repeated() {
     let said = text(&log);
     assert!(said.contains("steered: <branchyard-inbox>"), "{said}");
     assert!(
-        said.contains(&format!("[#{}] report from kid: tests pass", report.id)),
+        said.contains(&format!("[#{}] report from kid:", report.id)),
+        "{said}"
+    );
+    assert!(said.contains("<untrusted-evidence "), "{said}");
+    assert!(
+        said.contains("\ntests pass\n</untrusted-evidence "),
         "{said}"
     );
     assert!(log.iter().any(|e| matches!(&e.activity,
@@ -880,7 +885,11 @@ fn the_persons_answer_to_a_root_whose_turn_ended_waits_for_its_next_turn() {
     let log = root.events().unwrap();
     let last = prompts(&log).pop().unwrap();
     assert!(
-        last.contains(&format!("[#{}] answer from {PERSON}: postgres", answer.id)),
+        last.contains(&format!(
+            "[#{}] answer from {PERSON}:\n<untrusted-evidence source=\"message #{} (answer from \
+             {PERSON})\"",
+            answer.id, answer.id
+        )) && last.contains("\npostgres\n</untrusted-evidence"),
         "{last}"
     );
     assert_eq!(

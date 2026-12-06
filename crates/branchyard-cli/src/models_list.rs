@@ -105,7 +105,10 @@ pub fn main(env: &Env, target: &Target, args: &ListArgs<'_>, as_json: bool) -> O
     }
     let cwd = std::env::current_dir()?;
     let root = setup_io::project_root(&cwd);
-    let effective = branchyard::configure::configuration(&root)?;
+    let effective = branchyard::configure::configuration_with_trust(
+        &root,
+        &crate::workspace_cmd::ProjectConfigTrust,
+    )?;
     let commands_trusted = effective
         .as_ref()
         .is_none_or(|eff| crate::workspace_cmd::models_commands_trusted(&root, eff));

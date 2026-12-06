@@ -105,3 +105,53 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     scrub(&mut command);
     command
 }
+
+/// Configuration overrides prepended to every host-side `git` invocation
+/// so repository config in a harness-writable worktree cannot launch an
+/// external program (fsmonitor, pager, or `ext::` remote helper).
+pub const GIT_INERT_ARGS: &[&str] = &[
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "protocol.ext.allow=never",
+];
+
+/// `command("git")` with [`GIT_INERT_ARGS`] prepended before any caller
+/// argument, so repository configuration in a harness-writable worktree
+/// cannot execute a program on the host.
+pub fn git_command() -> Command {
+    let mut cmd = command("git");
+    cmd.args(GIT_INERT_ARGS);
+    cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_command_prepends_inert_config_before_caller_args() {
+        let mut cmd = git_command();
+        cmd.args(["status", "--porcelain"]);
+        assert_eq!(cmd.get_program(), "git");
+        let args: Vec<&str> = cmd
+            .get_args()
+            .map(|a| a.to_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.pager=cat",
+                "-c",
+                "protocol.ext.allow=never",
+                "status",
+                "--porcelain",
+            ]
+        );
+    }
+}

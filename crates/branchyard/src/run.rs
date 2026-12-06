@@ -183,6 +183,7 @@ pub(crate) fn new_record(store: &crate::state::Store, new: NewBranch<'_>) -> Res
             provider: crate::providers::label_of(new.provider.as_ref()),
             isolated: new.home.is_some() && !placement::sandboxed(new.provider.as_ref()),
             guard: None,
+            usage_gaps: 0,
         },
         created_ms,
         check: new.check,
@@ -478,6 +479,18 @@ pub(crate) fn run(yard: &Yard, prompt: &str, options: &TaskOptions) -> Result<Br
     let grant = root_grant(options, new_home_private(options))?;
     crate::provisioning::check(options.provision.as_ref(), new_home_private(options))?;
     crate::egress::check(options.provision.as_ref(), options.provider.as_ref())?;
+    let guard_preset = match options.plan {
+        true => Some(crate::PolicyPreset::ReadOnly),
+        false => options.policy.preset(),
+    };
+    crate::guard::check(
+        yard,
+        guard_preset,
+        options.provision.as_ref(),
+        options.provider.as_ref(),
+        options.isolated,
+        None,
+    )?;
     let base = resolve_base(yard, options.base.as_deref())?;
     let skills = crate::skills::fix(&yard.root, &base, &options.repository_skills);
     let store = yard.store();
@@ -559,6 +572,18 @@ pub(crate) fn run_on(
     let grant = root_grant(options, new_home_private(options))?;
     crate::provisioning::check(options.provision.as_ref(), new_home_private(options))?;
     crate::egress::check(options.provision.as_ref(), options.provider.as_ref())?;
+    let guard_preset = match options.plan {
+        true => Some(crate::PolicyPreset::ReadOnly),
+        false => options.policy.preset(),
+    };
+    crate::guard::check(
+        yard,
+        guard_preset,
+        options.provision.as_ref(),
+        options.provider.as_ref(),
+        options.isolated,
+        None,
+    )?;
     let base = resolve_base(yard, options.base.as_deref())?;
     let skills = crate::skills::fix(&yard.root, &base, &options.repository_skills);
     let store = yard.store();
@@ -712,6 +737,18 @@ pub(crate) fn run_attempts(
     for o in &per {
         crate::provisioning::check(o.provision.as_ref(), new_home_private(o))?;
         crate::egress::check(o.provision.as_ref(), o.provider.as_ref())?;
+        let guard_preset = match o.plan {
+            true => Some(crate::PolicyPreset::ReadOnly),
+            false => o.policy.preset(),
+        };
+        crate::guard::check(
+            yard,
+            guard_preset,
+            o.provision.as_ref(),
+            o.provider.as_ref(),
+            o.isolated,
+            None,
+        )?;
     }
     let first = first_prompt(prompt, options);
     let base = resolve_base(yard, options.base.as_deref())?;
@@ -1306,10 +1343,28 @@ fn prepare(
         (None, None) => None,
     };
     if let Some(asked) = asked {
-        let mut spec = same_model(name, &record, asked)?;
+        // When the caller only updated `guard`, keep the rest of the branch's
+        // stored provisioning intact (secrets, model, network, etc.).
+        let merged = if asked.guard.is_some()
+            && asked
+                == (crate::Provisioning {
+                    guard: asked.guard,
+                    ..Default::default()
+                }) {
+            let mut spec = record.provision.clone().unwrap_or_default();
+            spec.guard = asked.guard;
+            spec
+        } else {
+            let mut spec = same_model(name, &record, asked)?;
+            if spec.guard.is_none() {
+                spec.guard = record.provision.as_ref().and_then(|p| p.guard);
+            }
+            spec
+        };
+        let mut spec = merged;
         // A delegated child's connectors stay within its parent's grant,
         // whoever sends it.
-        // So does its network policy.
+        // So do its network policy and file guard enforcement.
         if let (Some(parent), true) = (&record.info.parent, record.info.depth > 0) {
             let parent_spec = store.read(parent).ok().and_then(|p| p.provision);
             let parent_grant = parent_spec
@@ -1326,6 +1381,11 @@ fn prepare(
             spec.network = branchyard_provision::network::narrow(
                 asked.as_ref(),
                 parent_spec.as_ref().and_then(|p| p.network.as_ref()),
+            )
+            .map_err(|why| Error::Denied(format!("{name}: {why}")))?;
+            spec.guard = branchyard_provision::narrow_guard(
+                spec.guard,
+                parent_spec.as_ref().and_then(|p| p.guard),
             )
             .map_err(|why| Error::Denied(format!("{name}: {why}")))?;
             // And its models.
@@ -1349,6 +1409,23 @@ fn prepare(
     record.info.model = record.provision.as_ref().and_then(|p| p.model.clone());
     crate::provisioning::check(record.provision.as_ref(), record.home.is_some())?;
     crate::egress::check(record.provision.as_ref(), record.provider.as_ref())?;
+    let guard_preset = if record
+        .plan
+        .as_ref()
+        .is_some_and(|p| p.phase == crate::plan::PlanPhase::Planning)
+    {
+        Some(crate::PolicyPreset::ReadOnly)
+    } else {
+        composing.policy.preset()
+    };
+    crate::guard::check(
+        yard,
+        guard_preset,
+        record.provision.as_ref(),
+        record.provider.as_ref(),
+        record.home.is_some(),
+        Some(&record.info.worktree),
+    )?;
     // A delegated child keeps the envelope and seats its parent gave it.
     if let (Some(envelope), 0) = (&options.delegation, record.info.depth) {
         crate::projection::tools(options)?;
@@ -1598,9 +1675,43 @@ pub(crate) fn fork(
     // Checked before the name is reserved, so a refusal holds no name. The
     // fork has a private home when its parent had one, when it runs
     // isolated, or when its provider is a sandbox (`create` gives it one).
-    let provision = options.provision.clone().or(parent.provision.clone());
+    let provision = match (&options.provision, &parent.provision) {
+        (Some(asked), Some(inherited))
+            if *asked
+                == (crate::Provisioning {
+                    guard: asked.guard,
+                    ..Default::default()
+                }) =>
+        {
+            let mut spec = inherited.clone();
+            spec.guard = asked.guard;
+            Some(spec)
+        }
+        (Some(asked), Some(inherited)) => {
+            let mut spec = asked.clone();
+            if spec.guard.is_none() {
+                spec.guard = inherited.guard;
+            }
+            Some(spec)
+        }
+        (Some(asked), None) => Some(asked.clone()),
+        (None, Some(inherited)) => Some(inherited.clone()),
+        (None, None) => None,
+    };
     crate::provisioning::check(provision.as_ref(), private)?;
     crate::egress::check(provision.as_ref(), provider.as_ref())?;
+    let guard_preset = match options.plan {
+        true => Some(crate::PolicyPreset::ReadOnly),
+        false => composing.policy.preset(),
+    };
+    crate::guard::check(
+        yard,
+        guard_preset,
+        provision.as_ref(),
+        provider.as_ref(),
+        options.isolated || parent.home.is_some(),
+        None,
+    )?;
     let joining = crate::tasks::joining_fork(yard, name, at, prompt, options)?;
     let reserved =
         names::reserve(&store, &yard.root, options.name.as_deref(), prompt, &[])?.remove(0);

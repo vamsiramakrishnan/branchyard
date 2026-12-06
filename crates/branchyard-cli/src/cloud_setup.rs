@@ -265,12 +265,7 @@ fn resources() -> Result<PathBuf, Failure> {
         ),
     ];
     for (name, contents) in resources {
-        let id = branchyard_support::new_ulid().map_err(|error| {
-            Report::new("io", error.to_string()).next("rerun by setup --guided")
-        })?;
-        let staged = cache.join(format!(".{name}-{id}.tmp"));
-        fs::write(&staged, contents)?;
-        fs::rename(staged, cache.join(name))?;
+        branchyard_support::fs::write_atomically(&cache.join(name), contents.as_bytes(), None)?;
     }
     Ok(cache)
 }
@@ -452,7 +447,11 @@ pub(crate) fn discover_saved_environments_in(prefix: &Path) -> Vec<SavedEnvironm
 
 /// Refresh authentication and local forwards for an owned saved GKE connection.
 pub(crate) fn refresh_saved(directory: &Path) -> Result<(), Failure> {
-    let Some(effective) = branchyard::configure::configuration(directory)? else {
+    let Some(effective) = branchyard::configure::configuration_with_trust(
+        directory,
+        &crate::workspace_cmd::ProjectConfigTrust,
+    )?
+    else {
         return Ok(());
     };
     let Some(saved) = effective.config.substrate.as_ref() else {

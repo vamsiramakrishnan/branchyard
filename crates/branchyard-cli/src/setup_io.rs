@@ -7,7 +7,7 @@
 
 use branchyard_support::LockExt as _;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -21,8 +21,18 @@ use branchyard_setup::probe::{
 use branchyard_setup::protocol::Applied;
 
 pub use branchyard_config::{
-    home, load, locate, project_root, read_layer, resolve, user_file, Located,
+    home, load_with_trust, locate, project_root, read_layer, resolve, user_file, Located,
 };
+
+/// Load and merge the user and project configuration files, consulting the
+/// per-user config trust store (`by config trust`) for trust-gated project
+/// sections.
+pub fn load_trusted(
+    cwd: &Path,
+    env: Option<&branchyard_config::EnvReader>,
+) -> Result<branchyard_config::Effective, branchyard_config::ConfigError> {
+    load_with_trust(cwd, env, &crate::workspace_cmd::ProjectConfigTrust)
+}
 
 /// This machine and repository.
 pub struct HostProbe {
@@ -425,26 +435,7 @@ impl Validator for HostValidator {
 /// Write `body` to `path` with `mode` through a temporary file and a
 /// rename, so a reader never sees half a file.
 pub fn write_file(path: &Path, body: &str, mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let temp = path.with_file_name(format!(".{name}.by-init-{}", std::process::id()));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(&temp)?;
-    let result = file
-        .write_all(body.as_bytes())
-        .and_then(|_| file.sync_all())
-        .and_then(|_| fs::set_permissions(&temp, fs::Permissions::from_mode(mode)))
-        .and_then(|_| fs::rename(&temp, path));
-    if result.is_err() {
-        branchyard_support::cleanup_file(&temp);
-    }
-    result
+    branchyard_support::fs::write_atomically(path, body.as_bytes(), Some(mode))
 }
 
 /// Why a plan was not applied.

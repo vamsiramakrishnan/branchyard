@@ -171,9 +171,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    let temp = path.with_extension("tmp");
-    fs::write(&temp, bytes).map_err(|e| format!("{}: {e}", temp.display()))?;
-    fs::rename(&temp, path).map_err(|e| format!("{}: {e}", path.display()))
+    branchyard_support::fs::write_atomically(path, bytes, None)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// What the cache holds, each derived file verified: `None` for a part

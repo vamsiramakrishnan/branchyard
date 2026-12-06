@@ -868,25 +868,12 @@ impl FileStore {
         let latest = read_latest(&path)?;
         // Rewrite atomically with one line per operation, dropping any torn
         // final line.
-        let temp = path.with_extension("jsonl.tmp");
-        {
-            let mut out = File::create(&temp)?;
-            for op in &latest {
-                serde_json::to_writer(&mut out, op)?;
-                out.write_all(b"\n")?;
-            }
-            out.sync_all()?;
+        let mut bytes = Vec::new();
+        for op in &latest {
+            serde_json::to_writer(&mut bytes, op)?;
+            bytes.push(b'\n');
         }
-        fs::rename(&temp, &path)?;
-        if let Some(parent) = path.parent() {
-            // Make the rename durable.
-            if let Ok(dir) = File::open(parent) {
-                branchyard_support::best_effort(
-                    "sync the directory of the store file",
-                    dir.sync_all(),
-                );
-            }
-        }
+        branchyard_support::fs::write_atomically(&path, &bytes, None)?;
         let file = OpenOptions::new().append(true).open(&path)?;
         Ok(FileStore {
             path,

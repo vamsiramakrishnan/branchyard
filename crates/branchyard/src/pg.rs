@@ -388,6 +388,8 @@ const STEPS: &[(&str, &str)] = &[
             streamed BOOLEAN NOT NULL,
             dag TEXT,
             requested_model TEXT,
+            usage_state TEXT,
+            requested_max_tokens BIGINT,
             PRIMARY KEY (repo, id)
         )",
     ),
@@ -1012,6 +1014,8 @@ impl Postgres {
             for sql in [
                 "ALTER TABLE by_model_usage ADD COLUMN IF NOT EXISTS dag TEXT",
                 "ALTER TABLE by_model_usage ADD COLUMN IF NOT EXISTS requested_model TEXT",
+                "ALTER TABLE by_model_usage ADD COLUMN IF NOT EXISTS usage_state TEXT",
+                "ALTER TABLE by_model_usage ADD COLUMN IF NOT EXISTS requested_max_tokens BIGINT",
             ] {
                 tx.execute(sql, &[]).map_err(db("schema"))?;
             }
@@ -3793,10 +3797,15 @@ impl crate::fleet::OutcomeBackend for Postgres {
 
 const USAGE_COLUMNS: &str = "id, at_ms, branch, turn, subject, model, api, backend, input, \
      output, cache_read, cache_write, cache_write_1h, cost_usd, latency_ms, status, streamed, \
-     dag, requested_model";
+     dag, requested_model, usage_state, requested_max_tokens";
 
 fn usage_row(r: &Row) -> Result<crate::models::UsageRecord, Error> {
     let api: String = r.get(6);
+    let usage_state: Option<String> = r.get(19);
+    let usage_state = match usage_state {
+        Some(text) => parse_text("usage_state", &text)?,
+        None => crate::models::UsageState::Reported,
+    };
     Ok(crate::models::UsageRecord {
         id: r.get(0),
         at_ms: from_db("at_ms", r.get(1))?,
@@ -3813,6 +3822,8 @@ fn usage_row(r: &Row) -> Result<crate::models::UsageRecord, Error> {
             cache_write: from_db("cache_write", r.get(11))?,
             cache_write_1h: from_db("cache_write_1h", r.get(12))?,
         },
+        usage_state,
+        requested_max_tokens: from_db_opt("requested_max_tokens", r.get(20))?,
         cost_usd: r.get(13),
         latency_ms: from_db("latency_ms", r.get(14))?,
         status: from_db_u16("status", r.get::<_, i64>(15))?,
@@ -3829,8 +3840,8 @@ impl crate::models::UsageBackend for Postgres {
             tx.execute(
                 &format!(
                     "INSERT INTO by_model_usage (repo, {USAGE_COLUMNS}) VALUES ($1, $2, $3, $4, \
-                     $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) \
-                     ON CONFLICT (repo, id) DO NOTHING"
+                     $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, \
+                     $21, $22) ON CONFLICT (repo, id) DO NOTHING"
                 ),
                 &[
                     &self.repo,
@@ -3853,6 +3864,8 @@ impl crate::models::UsageBackend for Postgres {
                     &row.streamed,
                     &row.dag,
                     &row.requested_model,
+                    &row.usage_state.as_str(),
+                    &to_db_opt("requested_max_tokens", row.requested_max_tokens)?,
                 ],
             )
             .map_err(db("model usage"))?;

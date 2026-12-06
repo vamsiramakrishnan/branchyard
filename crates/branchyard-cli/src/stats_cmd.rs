@@ -41,11 +41,18 @@ pub struct Stats {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_calls: Option<BTreeMap<String, u64>>,
     /// From the event store: what the model gateway's calls cost, metered,
-    /// in USD, and their tokens.
+    /// in USD, their tokens, and calls whose upstream token usage was absent
+    /// or partial.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_cost_usd: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_tokens: Option<u64>,
+    /// Model gateway calls whose upstream token usage was absent or partial.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown_calls: Option<u64>,
+    /// Usage rows across branches that failed to persist to the store.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_gaps: Option<u64>,
     /// With `--remote`: the server's unfinished operations of this
     /// repository visible to the caller.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -122,12 +129,17 @@ impl Stats {
     /// From the branches' records.
     pub fn from_branches(infos: &[BranchInfo]) -> Stats {
         let mut stats = Stats::default();
+        let mut usage_gaps = 0u64;
         for info in infos {
             *stats.branches.entry(state(&info.status)).or_default() += 1;
             *stats.turns.entry(info.harness.clone()).or_default() += u64::from(info.turns);
             if let Some(cost) = info.cost_usd {
                 *stats.cost_usd.entry(info.harness.clone()).or_default() += cost;
             }
+            usage_gaps = usage_gaps.saturating_add(info.usage_gaps);
+        }
+        if usage_gaps > 0 {
+            stats.usage_gaps = Some(usage_gaps);
         }
         stats
     }
@@ -139,6 +151,7 @@ impl Stats {
         let mut model_calls: BTreeMap<String, u64> = BTreeMap::new();
         let mut model_cost = 0.0;
         let mut model_tokens = 0;
+        let mut unknown_calls = 0u64;
         let mut tools = 0;
         let mut started: BTreeMap<&str, u64> = BTreeMap::new();
         let mut durations: Vec<f64> = Vec::new();
@@ -207,6 +220,9 @@ impl Stats {
                         *model_calls.entry(call.decision.clone()).or_default() += 1;
                         model_cost += call.cost_usd.unwrap_or(0.0);
                         model_tokens += call.tokens.map_or(0, |t| t.total());
+                        if call.usage_state.is_unknown() {
+                            unknown_calls += 1;
+                        }
                     }
                 }
                 _ => {}
@@ -229,6 +245,7 @@ impl Stats {
             self.model_calls = Some(model_calls);
             self.model_cost_usd = Some(model_cost);
             self.model_tokens = Some(model_tokens);
+            self.unknown_calls = Some(unknown_calls);
         }
         if pool.hits + pool.misses > 0 {
             pool.start_hit_seconds = percentiles(start_hit);
@@ -317,12 +334,19 @@ impl Stats {
         }
         if let Some(calls) = self.model_calls.as_ref().filter(|c| !c.is_empty()) {
             let n: u64 = calls.values().sum();
+            let unknown = match self.unknown_calls.unwrap_or(0) {
+                0 => String::new(),
+                u => format!(", {u} unknown usage"),
+            };
             out += &format!(
-                "models    {n} calls{}, {} tokens, ${:.4} metered\n",
+                "models    {n} calls{}, {} tokens, ${:.4} metered{unknown}\n",
                 listed(calls.iter().map(|(k, v)| format!("{k} {v}"))),
                 self.model_tokens.unwrap_or(0),
                 self.model_cost_usd.unwrap_or(0.0)
             );
+        }
+        if let Some(gaps) = self.usage_gaps.filter(|g| *g > 0) {
+            out += &format!("usage gaps {gaps} failed store writes\n");
         }
         let cost: f64 = self.cost_usd.values().sum();
         out += &format!(
@@ -593,5 +617,33 @@ mod tests {
         let json = serde_json::to_value(&stats).unwrap();
         assert_eq!(json["pool"]["hits"], 1);
         assert_eq!(json["pool"]["start_miss_seconds"]["median"], 4.0);
+    }
+
+    #[test]
+    fn unknown_calls_and_usage_gaps_appear_in_stats_text_and_json() {
+        let mut branch = info("a", "codex", BranchStatus::Ready, 1, 0.0);
+        branch.usage_gaps = 2;
+        let mut stats = Stats::from_branches(&[branch]);
+        let absent: branchyard::models::ModelCall = serde_json::from_value(serde_json::json!({
+            "model": "gpt-5", "api": "openai", "decision": "allowed",
+            "status": 200, "latency_ms": 5, "usage_state": "absent"
+        }))
+        .unwrap();
+        stats.add_events(&[event(
+            1,
+            "a",
+            1_000,
+            Activity::Model(Box::new(branchyard::models::ModelActivity::Call(Box::new(
+                absent,
+            )))),
+        )]);
+        assert_eq!(stats.unknown_calls, Some(1));
+        assert_eq!(stats.usage_gaps, Some(2));
+        let text = stats.render();
+        assert!(text.contains("1 unknown usage"), "{text}");
+        assert!(text.contains("usage gaps 2 failed store writes"), "{text}");
+        let json = serde_json::to_value(&stats).unwrap();
+        assert_eq!(json["unknown_calls"], 1);
+        assert_eq!(json["usage_gaps"], 2);
     }
 }

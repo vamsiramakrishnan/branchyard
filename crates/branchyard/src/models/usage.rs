@@ -69,9 +69,10 @@ fn number(value: &Value, path: &[&str]) -> Option<u64> {
     at.as_u64()
 }
 
-/// Tokens from a `usage` object of `api`'s shape; `None` when it has none
-/// of the fields.
-pub fn from_usage(api: Api, usage: &Value) -> Option<Tokens> {
+/// Tokens from a `usage` object of `api`'s shape and whether both input and
+/// output sides were reported (`Reported`) or only one (`Partial`); `None`
+/// when it has none of the fields.
+fn from_usage_with_state(api: Api, usage: &Value) -> Option<(Tokens, super::UsageState)> {
     if !usage.is_object() {
         return None;
     }
@@ -79,42 +80,60 @@ pub fn from_usage(api: Api, usage: &Value) -> Option<Tokens> {
     // OpenAI's chat completions.
     if let Some(prompt) = get(&["prompt_tokens"]) {
         let cached = get(&["prompt_tokens_details", "cached_tokens"]).unwrap_or(0);
-        return Some(Tokens {
-            input: prompt.saturating_sub(cached),
-            output: get(&["completion_tokens"]).unwrap_or(0),
-            cache_read: cached.min(prompt),
-            ..Tokens::default()
-        });
+        let completion = get(&["completion_tokens"]);
+        let state = match completion {
+            Some(_) => super::UsageState::Reported,
+            None => super::UsageState::Partial,
+        };
+        return Some((
+            Tokens {
+                input: prompt.saturating_sub(cached),
+                output: completion.unwrap_or(0),
+                cache_read: cached.min(prompt),
+                ..Tokens::default()
+            },
+            state,
+        ));
     }
     let input = get(&["input_tokens"]);
     let output = get(&["output_tokens"]);
     if input.is_none() && output.is_none() {
         return None;
     }
+    let state = match (input, output) {
+        (Some(_), Some(_)) => super::UsageState::Reported,
+        _ => super::UsageState::Partial,
+    };
     let openai_responses = api == Api::Openai
         || usage.get("input_tokens_details").is_some()
         || usage.get("output_tokens_details").is_some();
     if openai_responses {
         let input = input.unwrap_or(0);
         let cached = get(&["input_tokens_details", "cached_tokens"]).unwrap_or(0);
-        return Some(Tokens {
-            input: input.saturating_sub(cached),
-            output: output.unwrap_or(0),
-            cache_read: cached.min(input),
-            ..Tokens::default()
-        });
+        return Some((
+            Tokens {
+                input: input.saturating_sub(cached),
+                output: output.unwrap_or(0),
+                cache_read: cached.min(input),
+                ..Tokens::default()
+            },
+            state,
+        ));
     }
     let created = get(&["cache_creation_input_tokens"]).unwrap_or(0);
     let one_hour = get(&["cache_creation", "ephemeral_1h_input_tokens"])
         .unwrap_or(0)
         .min(created);
-    Some(Tokens {
-        input: input.unwrap_or(0),
-        output: output.unwrap_or(0),
-        cache_read: get(&["cache_read_input_tokens"]).unwrap_or(0),
-        cache_write: created - one_hour,
-        cache_write_1h: one_hour,
-    })
+    Some((
+        Tokens {
+            input: input.unwrap_or(0),
+            output: output.unwrap_or(0),
+            cache_read: get(&["cache_read_input_tokens"]).unwrap_or(0),
+            cache_write: created - one_hour,
+            cache_write_1h: one_hour,
+        },
+        state,
+    ))
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -128,7 +147,7 @@ struct GeminiStreamUsage {
 }
 
 impl GeminiStreamUsage {
-    fn update(&mut self, usage: &Value) -> Option<Tokens> {
+    fn update(&mut self, usage: &Value) -> Option<(Tokens, super::UsageState)> {
         if !usage.is_object() {
             return None;
         }
@@ -167,10 +186,10 @@ impl GeminiStreamUsage {
         if let Some(v) = total {
             self.total = Some(v);
         }
-        self.to_tokens()
+        self.to_tokens_with_state()
     }
 
-    fn to_tokens(self) -> Option<Tokens> {
+    fn to_tokens_with_state(self) -> Option<(Tokens, super::UsageState)> {
         if self.prompt.is_none()
             && self.candidates.is_none()
             && self.thoughts.is_none()
@@ -186,33 +205,38 @@ impl GeminiStreamUsage {
             || self.cached.is_some()
             || self.tool_prompt.is_some();
         if !has_breakdown {
-            return Some(Tokens {
-                input: self.total.unwrap_or(0),
-                ..Tokens::default()
-            });
+            return Some((
+                Tokens {
+                    input: self.total.unwrap_or(0),
+                    ..Tokens::default()
+                },
+                super::UsageState::Partial,
+            ));
         }
         let raw_input = self
             .prompt
             .unwrap_or(0)
             .saturating_add(self.tool_prompt.unwrap_or(0));
         let cache_read = self.cached.unwrap_or(0).min(raw_input);
-        Some(Tokens {
-            input: raw_input.saturating_sub(cache_read),
-            output: self
-                .candidates
-                .unwrap_or(0)
-                .saturating_add(self.thoughts.unwrap_or(0)),
-            cache_read,
-            ..Tokens::default()
-        })
+        let has_input = self.prompt.is_some() || self.tool_prompt.is_some();
+        let has_output = self.candidates.is_some() || self.thoughts.is_some();
+        let state = match (has_input, has_output) {
+            (true, true) => super::UsageState::Reported,
+            _ => super::UsageState::Partial,
+        };
+        Some((
+            Tokens {
+                input: raw_input.saturating_sub(cache_read),
+                output: self
+                    .candidates
+                    .unwrap_or(0)
+                    .saturating_add(self.thoughts.unwrap_or(0)),
+                cache_read,
+                ..Tokens::default()
+            },
+            state,
+        ))
     }
-}
-
-/// Tokens from a Gemini / Business AI Code `usageMetadata` object; `None` when
-/// none of the Gemini token fields is present (never coercing unknown to `0`).
-pub fn from_gemini_usage(usage: &Value) -> Option<Tokens> {
-    let mut state = GeminiStreamUsage::default();
-    state.update(usage)
 }
 
 /// Unwrap Business AI Code's `{"response": {...}}` envelope when present.
@@ -230,12 +254,15 @@ fn gemini_payload(value: &Value) -> &Value {
     }
 }
 
-fn gemini_usage(value: &Value) -> Option<Tokens> {
+fn gemini_usage_with_state(value: &Value) -> Option<(Tokens, super::UsageState)> {
     let payload = gemini_payload(value);
     payload
         .get("usageMetadata")
         .or_else(|| payload.get("usage_metadata"))
-        .and_then(from_gemini_usage)
+        .and_then(|u| {
+            let mut state = GeminiStreamUsage::default();
+            state.update(u)
+        })
 }
 
 fn gemini_model_version(value: &Value) -> Option<String> {
@@ -316,6 +343,9 @@ pub struct Meter {
     overflow: bool,
     events: Events,
     tokens: Option<Tokens>,
+    usage_state: super::UsageState,
+    saw_input: bool,
+    saw_output: bool,
     gemini_stream: GeminiStreamUsage,
     model: Option<String>,
 }
@@ -329,6 +359,9 @@ impl Meter {
             overflow: false,
             events: Events::default(),
             tokens: None,
+            usage_state: super::UsageState::Absent,
+            saw_input: false,
+            saw_output: false,
             gemini_stream: GeminiStreamUsage::default(),
             model: None,
         }
@@ -349,7 +382,7 @@ impl Meter {
         }
     }
 
-    fn merge_gemini_value(&mut self, value: &Value) -> Option<Tokens> {
+    fn merge_gemini_value(&mut self, value: &Value) -> Option<(Tokens, super::UsageState)> {
         let payload = gemini_payload(value);
         payload
             .get("usageMetadata")
@@ -367,21 +400,38 @@ impl Meter {
             Some("message_start") => {
                 let message = &value["message"];
                 self.note_model(message);
-                if let Some(tokens) = from_usage(Api::Anthropic, &message["usage"]) {
+                let usage = &message["usage"];
+                if let Some((tokens, state)) = from_usage_with_state(Api::Anthropic, usage) {
+                    if usage.get("input_tokens").is_some() {
+                        self.saw_input = true;
+                    }
+                    if usage.get("output_tokens").is_some() {
+                        self.saw_output = true;
+                    }
                     self.tokens = Some(tokens);
+                    self.usage_state = if self.saw_input && self.saw_output {
+                        super::UsageState::Reported
+                    } else {
+                        state
+                    };
                 }
             }
             Some("message_delta") => {
                 let usage = &value["usage"];
                 let mut tokens = self.tokens.unwrap_or_default();
+                let mut updated = false;
                 if let Some(output) = number(usage, &["output_tokens"]) {
                     tokens.output = output;
+                    self.saw_output = true;
+                    updated = true;
                 }
                 // Newer streams repeat the input side here; take it when
                 // they do.
-                if let Some(full) = from_usage(Api::Anthropic, usage) {
+                if let Some((full, _)) = from_usage_with_state(Api::Anthropic, usage) {
+                    updated = true;
                     if usage.get("input_tokens").is_some() {
                         tokens.input = full.input;
+                        self.saw_input = true;
                     }
                     if usage.get("cache_read_input_tokens").is_some() {
                         tokens.cache_read = full.cache_read;
@@ -391,25 +441,36 @@ impl Meter {
                         tokens.cache_write_1h = full.cache_write_1h;
                     }
                 }
-                self.tokens = Some(tokens);
+                if updated || self.tokens.is_some() {
+                    self.tokens = Some(tokens);
+                    self.usage_state = if self.saw_input && self.saw_output {
+                        super::UsageState::Reported
+                    } else {
+                        super::UsageState::Partial
+                    };
+                }
             }
             // OpenAI responses: the final response.
             Some("response.completed") | Some("response.incomplete") | Some("response.failed") => {
                 let response = &value["response"];
                 self.note_model(response);
-                if let Some(tokens) = from_usage(Api::Openai, &response["usage"]) {
+                if let Some((tokens, state)) =
+                    from_usage_with_state(Api::Openai, &response["usage"])
+                {
                     self.tokens = Some(tokens);
+                    self.usage_state = state;
                 }
             }
             // OpenAI chat completions and Google GenAI / Business AI Code SSE chunks.
             _ => {
                 self.note_model(&value);
-                if let Some(tokens) = value
+                if let Some((tokens, state)) = value
                     .get("usage")
-                    .and_then(|u| from_usage(self.api, u))
+                    .and_then(|u| from_usage_with_state(self.api, u))
                     .or_else(|| self.merge_gemini_value(&value))
                 {
                     self.tokens = Some(tokens);
+                    self.usage_state = state;
                 }
             }
         }
@@ -426,45 +487,67 @@ impl Meter {
         }
     }
 
-    /// The call's tokens and the model the provider says answered.
-    pub fn finish(mut self) -> (Option<Tokens>, Option<String>) {
+    /// The call's tokens, the model the provider says answered, and whether
+    /// token usage was complete (`Reported`), partial (`Partial`), or absent
+    /// (`Absent`).
+    pub fn finish_with_state(mut self) -> (Option<Tokens>, Option<String>, super::UsageState) {
         if self.sse {
             for data in self.events.finish() {
                 self.event(&data);
             }
-            return (self.tokens, self.model);
+            let state = match self.tokens {
+                Some(_) => self.usage_state,
+                None => super::UsageState::Absent,
+            };
+            return (self.tokens, self.model, state);
         }
         if self.overflow {
-            return (None, None);
+            return (None, None, super::UsageState::Absent);
         }
         let Ok(value) = serde_json::from_slice::<Value>(&self.body) else {
-            return (None, None);
+            return (None, None, super::UsageState::Absent);
         };
         if let Value::Array(items) = &value {
             for item in items {
                 self.note_model(item);
-                if let Some(tokens) = item
+                if let Some((tokens, state)) = item
                     .get("usage")
-                    .and_then(|u| from_usage(self.api, u))
+                    .and_then(|u| from_usage_with_state(self.api, u))
                     .or_else(|| self.merge_gemini_value(item))
                 {
                     self.tokens = Some(tokens);
+                    self.usage_state = state;
                 }
             }
-            return (self.tokens, self.model);
+            let state = match self.tokens {
+                Some(_) => self.usage_state,
+                None => super::UsageState::Absent,
+            };
+            return (self.tokens, self.model, state);
         }
         // A responses object nests nothing; a chat completion and a
         // message carry `usage` at the top; GenAI and Business AI Code
         // carry `usageMetadata` (top-level or under `response`).
-        let tokens = value
+        let usage = value
             .get("usage")
-            .and_then(|u| from_usage(self.api, u))
-            .or_else(|| gemini_usage(&value));
+            .and_then(|u| from_usage_with_state(self.api, u))
+            .or_else(|| gemini_usage_with_state(&value));
+        let (tokens, state) = match usage {
+            Some((tokens, state)) => (Some(tokens), state),
+            None => (None, super::UsageState::Absent),
+        };
         let model = value
             .get("model")
             .and_then(Value::as_str)
             .map(str::to_owned)
             .or_else(|| gemini_model_version(&value));
+        (tokens, model, state)
+    }
+
+    /// The call's tokens and the model the provider says answered.
+    #[cfg(test)]
+    pub fn finish(self) -> (Option<Tokens>, Option<String>) {
+        let (tokens, model, _) = self.finish_with_state();
         (tokens, model)
     }
 }

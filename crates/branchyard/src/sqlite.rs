@@ -264,7 +264,9 @@ CREATE TABLE IF NOT EXISTS model_usage (
     status INTEGER NOT NULL,
     streamed INTEGER NOT NULL,
     dag TEXT,
-    requested_model TEXT
+    requested_model TEXT,
+    usage_state TEXT,
+    requested_max_tokens INTEGER
 );
 CREATE INDEX IF NOT EXISTS model_usage_at ON model_usage (at_ms);
 CREATE TABLE IF NOT EXISTS knowledge (
@@ -900,6 +902,17 @@ impl Sqlite {
             if !usage_cols.iter().any(|name| name == "requested_model") {
                 tx.execute(
                     "ALTER TABLE model_usage ADD COLUMN requested_model TEXT",
+                    [],
+                )
+                .map_err(|e| db("schema", e))?;
+            }
+            if !usage_cols.iter().any(|name| name == "usage_state") {
+                tx.execute("ALTER TABLE model_usage ADD COLUMN usage_state TEXT", [])
+                    .map_err(|e| db("schema", e))?;
+            }
+            if !usage_cols.iter().any(|name| name == "requested_max_tokens") {
+                tx.execute(
+                    "ALTER TABLE model_usage ADD COLUMN requested_max_tokens INTEGER",
                     [],
                 )
                 .map_err(|e| db("schema", e))?;
@@ -3363,10 +3376,15 @@ impl crate::fleet::OutcomeBackend for Sqlite {
 
 const USAGE_COLUMNS: &str = "id, at_ms, branch, turn, subject, model, api, backend, input, \
      output, cache_read, cache_write, cache_write_1h, cost_usd, latency_ms, status, streamed, \
-     dag, requested_model";
+     dag, requested_model, usage_state, requested_max_tokens";
 
 fn usage_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<crate::models::UsageRecord> {
     let api: String = r.get(6)?;
+    let usage_state: Option<String> = r.get(19)?;
+    let usage_state = match usage_state {
+        Some(text) => parse_text("usage_state", &text)?,
+        None => crate::models::UsageState::Reported,
+    };
     Ok(crate::models::UsageRecord {
         id: r.get(0)?,
         at_ms: from_db("at_ms", r.get(1)?)?,
@@ -3383,6 +3401,8 @@ fn usage_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<crate::models::UsageReco
             cache_write: from_db("cache_write", r.get(11)?)?,
             cache_write_1h: from_db("cache_write_1h", r.get(12)?)?,
         },
+        usage_state,
+        requested_max_tokens: from_db_opt("requested_max_tokens", r.get(20)?)?,
         cost_usd: r.get(13)?,
         latency_ms: from_db("latency_ms", r.get(14)?)?,
         status: from_db_u16("status", r.get::<_, i64>(15)?)?,
@@ -3400,7 +3420,7 @@ impl crate::models::UsageBackend for Sqlite {
                 &format!(
                     "INSERT OR REPLACE INTO model_usage ({USAGE_COLUMNS}) VALUES \
                      (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-                      ?17, ?18, ?19)"
+                      ?17, ?18, ?19, ?20, ?21)"
                 ),
                 params![
                     row.id,
@@ -3421,7 +3441,9 @@ impl crate::models::UsageBackend for Sqlite {
                     i64::from(row.status),
                     row.streamed,
                     row.dag,
-                    row.requested_model
+                    row.requested_model,
+                    row.usage_state.as_str(),
+                    to_db_opt("requested_max_tokens", row.requested_max_tokens)?
                 ],
             )
             .map_err(|e| db("model usage", e))?;

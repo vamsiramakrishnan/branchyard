@@ -76,3 +76,117 @@ ban = "host-port"
 path = "crates/branchyard/src/connectors/gateway.rs"
 count = 1
 reason = "A two-line wrapper over url::Url that the gateway supervisor and `by gateway` share; it parses nothing itself."
+
+[[ban]]
+id = "raw-peer-text-line"
+pattern = '(\[#\{\}\] \{\} from \{\}: \{\}|payload: \{payload\}|Handoff from \{\} turn \{\} result event \{\}: \{\}|  last message: \{\})'
+use = "crate::untrusted::quote to fence peer or child text"
+
+[[ban]]
+id = "raw-git-command"
+pattern = 'Command::new\("git"\)'
+exclude_tests = true
+use = "branchyard_support::child::git_command() (or branchyard_workspace::Git::new), which prepends -c core.fsmonitor=false -c core.pager=cat -c protocol.ext.allow=never"
+
+[[allow]]
+ban = "raw-git-command"
+path = "crates/branchyard-cli/src/onboarding.rs"
+count = 1
+reason = "Runs `git init --quiet` on a fresh user-chosen directory during guided setup, never over a harness-writable worktree."
+
+[[ban]]
+id = "raw-fs-rename"
+pattern = 'fs::rename\('
+exclude_tests = true
+exclude_paths = ["crates/branchyard-support/"]
+use = "branchyard_support::fs::write_atomically for atomic file writes (or add a counted [[allow]] row for a directory swap, file move, or streaming install)"
+
+[[allow]]
+ban = "raw-fs-rename"
+path = "crates/branchyard/src/aiplex_sync.rs"
+count = 3
+reason = "Directory swap (target -> old, staging -> target, rollback old -> target) installing a cached AIPlex skill directory."
+
+[[allow]]
+ban = "raw-fs-rename"
+path = "crates/branchyard/src/connectors/mod.rs"
+count = 2
+reason = "Moves staged connector package directories into place in the branch home and cache."
+
+[[allow]]
+ban = "raw-fs-rename"
+path = "crates/branchyard/src/environments.rs"
+count = 5
+reason = "Moves files between worktree and environment staging (with undo) and swaps the cached environment directory."
+
+[[allow]]
+ban = "raw-fs-rename"
+path = "crates/branchyard/src/sqlite.rs"
+count = 1
+reason = "Moves legacy .branchyard/branches and events directories into .branchyard/legacy after SQLite import."
+
+[[allow]]
+ban = "raw-fs-rename"
+path = "crates/branchyard/src/storage.rs"
+count = 1
+reason = "Installs a streamed and hashed content-addressed artifact blob file after marking it read-only."
+
+[[allow]]
+ban = "raw-fs-rename"
+path = "crates/branchyard/src/tasks/folder.rs"
+count = 1
+reason = "Installs a staged symbolic link (mode 120000) atomically over a task folder entry."
+
+[[allow]]
+ban = "raw-fs-rename"
+path = "crates/branchyard/src/tasks/large.rs"
+count = 1
+reason = "Installs a multi-chunk streamed file after reassembly and BLAKE3 verification."
+
+[[allow]]
+ban = "raw-fs-rename"
+path = "crates/branchyard/src/toolstore.rs"
+count = 1
+reason = "Publishes a staged tool cache directory into place (racing publishers discard losers)."
+
+[[allow]]
+ban = "raw-fs-rename"
+path = "crates/branchyard-bridge/src/server.rs"
+count = 1
+reason = "Installs a streamed framed file received over the bridge protocol after chmod and fsync."
+
+[[allow]]
+ban = "raw-fs-rename"
+path = "crates/branchyard-cli/src/detach.rs"
+count = 1
+reason = "Renames an already-open detached command log file once the branch name is known."
+
+[[allow]]
+ban = "raw-fs-rename"
+path = "crates/branchyard-cli/src/skills_cmd.rs"
+count = 3
+reason = "Directory swap (target -> old, staging -> target, rollback old -> target) installing a skill directory."
+
+[[allow]]
+ban = "raw-fs-rename"
+path = "crates/branchyard-server/src/preview/cache.rs"
+count = 1
+reason = "Publishes a staged preview cache directory into place."
+
+[[allow]]
+ban = "raw-fs-rename"
+path = "crates/branchyard-server/src/store.rs"
+count = 1
+reason = "Archives legacy operations.jsonl to operations.jsonl.imported after SQLite import."
+
+[[allow]]
+ban = "raw-fs-rename"
+path = "crates/branchyard-substrate/src/transfer.rs"
+count = 3
+reason = "Directory swap (to -> old, incoming -> to, rollback old -> to) for a transferred guest tree."
+
+[[allow]]
+ban = "raw-fs-rename"
+path = "crates/branchyard-sync/src/store/file.rs"
+count = 1
+reason = "Commits a caller-staged file under an exclusive lock after CAS generation check."

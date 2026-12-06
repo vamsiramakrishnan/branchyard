@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use branchyard::doctor::{store_schema, SchemaState};
 use branchyard::inventory::Inventory;
 use branchyard::Yard;
-use branchyard_setup::config::ProjectConfig;
+use branchyard_setup::config::{Effective, ProjectConfig};
 use branchyard_workspace::{GitError, Repository};
 
 use crate::args::Globals;
@@ -48,7 +48,7 @@ pub(crate) struct Configuration {
 /// The merged configuration, or why there is none.
 pub(crate) enum Merged {
     /// The files merged (an empty configuration when there are none).
-    Ready(Box<ProjectConfig>),
+    Ready(Box<Effective>),
     /// A file above did not load, so nothing was merged.
     Blocked,
     /// Both files load but do not merge, or a variable is refused.
@@ -124,8 +124,8 @@ impl Context {
     ) -> Context {
         let configuration = load_configuration(&base, &vars);
         let mut globals = globals.clone();
-        if let Merged::Ready(config) = &configuration.merged {
-            crate::defaults::apply_globals(config, &mut globals);
+        if let Merged::Ready(effective) = &configuration.merged {
+            crate::defaults::apply_globals(&effective.config, &mut globals);
         }
         Context {
             base,
@@ -156,12 +156,17 @@ impl Context {
         self.server.get_or_init(|| super::checks::ask_server(self))
     }
 
-    /// The merged configuration, when the files load and merge.
-    pub(crate) fn config(&self) -> Option<&ProjectConfig> {
+    /// The merged effective configuration, when the files load and merge.
+    pub(crate) fn effective(&self) -> Option<&Effective> {
         match &self.configuration.merged {
-            Merged::Ready(config) => Some(config),
+            Merged::Ready(effective) => Some(effective),
             Merged::Blocked | Merged::Refused(_) => None,
         }
+    }
+
+    /// The merged configuration, when the files load and merge.
+    pub(crate) fn config(&self) -> Option<&ProjectConfig> {
+        self.effective().map(|effective| &effective.config)
     }
 
     /// The repository's top level, when there is one.
@@ -226,8 +231,8 @@ fn load_configuration(base: &Path, vars: &Vars) -> Configuration {
     let project = layer(&located.project, located.project_exists);
     let merged = match (&user, &project) {
         (Layer::Refused(_), _) | (_, Layer::Refused(_)) => Merged::Blocked,
-        _ => match setup_io::load(base, Some(vars.as_ref())) {
-            Ok(effective) => Merged::Ready(Box::new(effective.config)),
+        _ => match setup_io::load_trusted(base, Some(vars.as_ref())) {
+            Ok(effective) => Merged::Ready(Box::new(effective)),
             Err(error) => Merged::Refused(error.to_string()),
         },
     };

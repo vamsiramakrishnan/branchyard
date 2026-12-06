@@ -123,6 +123,66 @@ impl SessionPatch {
     }
 }
 
+/// Whether a turn may run when its file guard (Landlock write scope for
+/// `read-only` / `edit-worktree`) cannot hold on a local host.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardEnforce {
+    /// Run unguarded with an advisory note and record `enforcement: "advisory"`.
+    #[default]
+    #[serde(alias = "best-effort")]
+    BestEffort,
+    /// Refuse to start the turn when the file guard cannot hold.
+    Required,
+}
+
+impl GuardEnforce {
+    /// Parse `best-effort`, `best_effort`, or `required`.
+    pub fn parse(text: &str) -> Result<GuardEnforce, String> {
+        match text {
+            "best_effort" | "best-effort" => Ok(GuardEnforce::BestEffort),
+            "required" => Ok(GuardEnforce::Required),
+            other => Err(format!(
+                "file guard mode {other:?} is not best-effort or required"
+            )),
+        }
+    }
+
+    /// The canonical kebab-case CLI label (`best-effort` or `required`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            GuardEnforce::BestEffort => "best-effort",
+            GuardEnforce::Required => "required",
+        }
+    }
+}
+
+impl fmt::Display for GuardEnforce {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Narrow a child's or send's file guard enforcement against its parent's:
+/// `required` is inherited and may never be weakened to `best_effort`.
+pub fn narrow_guard(
+    child: Option<GuardEnforce>,
+    parent: Option<GuardEnforce>,
+) -> Result<Option<GuardEnforce>, String> {
+    if parent == Some(GuardEnforce::Required) && child == Some(GuardEnforce::BestEffort) {
+        return Err("file guard mode required cannot be weakened to best-effort".into());
+    }
+    Ok(match (child, parent) {
+        (Some(GuardEnforce::Required), _) | (_, Some(GuardEnforce::Required)) => {
+            Some(GuardEnforce::Required)
+        }
+        (Some(mode), _) => Some(mode),
+        (None, Some(mode)) => Some(mode),
+        (None, None) => None,
+    })
+}
+
 /// What a task asks to have provisioned. Stored with the branch, so it
 /// holds where secrets come from, never their values; every turn resolves
 /// them again.
@@ -175,6 +235,13 @@ pub struct Provisioning {
     /// host. A delegated child's is narrowed to its parent's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<network::Network>,
+    /// Whether a local turn under `read-only` or `edit-worktree` must
+    /// refuse (`required`) when the Landlock file guard cannot hold, or
+    /// run with an advisory note (`best_effort`, the default); see
+    /// `docs/modes.md#the-file-guard`. A delegated child inherits `required`
+    /// and may not weaken it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<GuardEnforce>,
     /// Whether the harness calls its model provider through Branchyard's
     /// model gateway (`--model-gateway`), and which models it may call
     /// there; see `docs/model-gateway.md`. Unset: the harness calls its

@@ -118,12 +118,8 @@ pub(crate) fn load(yard: &Yard) -> Result<Option<TryState>, Error> {
 fn save(yard: &Yard, state: &TryState) -> Result<(), Error> {
     let dir = dir(yard);
     fs::create_dir_all(&dir)?;
-    let temp = dir.join("state.json.tmp");
-    let mut file = fs::File::create(&temp)?;
-    file.write_all(&serde_json::to_vec_pretty(state).unwrap_or_default())?;
-    file.sync_all()?;
-    fs::rename(&temp, state_path(yard))?;
-    fs::File::open(&dir)?.sync_all()?;
+    let bytes = serde_json::to_vec_pretty(state).unwrap_or_default();
+    branchyard_support::fs::write_atomically(&state_path(yard), &bytes, None)?;
     Ok(())
 }
 

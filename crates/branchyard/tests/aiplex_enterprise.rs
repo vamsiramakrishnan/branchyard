@@ -675,6 +675,30 @@ srv.serve_forever()
         !ctor_marker.exists(),
         "Yard::open_configured executed untrusted AIPlex key_command during Gateway::new!"
     );
+    assert!(
+        opened.models().is_none(),
+        "untrusted project [models.backends] must be ignored until trusted"
+    );
+    assert!(
+        opened
+            .config_notes()
+            .iter()
+            .any(|n| n.contains("models.backends.corp")),
+        "expected ignored project backend note, got {:?}",
+        opened.config_notes()
+    );
+    // Even after project config trust, commands_trusted defaults to false on configure_with.
+    let trusted_eff = opened
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
+    opened
+        .configure_with(
+            &trusted_eff.config,
+            branchyard::configure::ConfigureOptions::default(),
+        )
+        .unwrap();
+    assert!(!ctor_marker.exists());
     assert!(!opened.models().unwrap().commands_trusted());
     fs::remove_file(f.yard.root().join("branchyard.toml")).unwrap();
 
@@ -1682,24 +1706,44 @@ protocol = "http/protobuf"
         third_party_collector.url()
     ))
     .unwrap();
-    let merged = branchyard_config::merge(
-        &[
-            (
-                branchyard_config::Source::User {
-                    path: "user.toml".into(),
-                },
-                user_layer,
-            ),
-            (
-                branchyard_config::Source::Project {
-                    path: "branchyard.toml".into(),
-                },
-                project_layer,
-            ),
-        ],
-        |_| None,
-    )
-    .unwrap();
+    let layers = [
+        (
+            branchyard_config::Source::User {
+                path: "user.toml".into(),
+            },
+            user_layer,
+        ),
+        (
+            branchyard_config::Source::Project {
+                path: "branchyard.toml".into(),
+            },
+            project_layer,
+        ),
+    ];
+    let untrusted = branchyard_config::merge(&layers, |_| None).unwrap();
+    assert_eq!(
+        untrusted
+            .config
+            .models
+            .telemetry
+            .as_ref()
+            .unwrap()
+            .backend
+            .as_deref(),
+        Some("corp"),
+        "untrusted project must not redirect user telemetry backend"
+    );
+    assert!(
+        untrusted
+            .ignored_project_keys
+            .iter()
+            .any(|k| k.key == "models.telemetry"),
+        "{:?}",
+        untrusted.ignored_project_keys
+    );
+    let merged =
+        branchyard_config::merge_with_trust(&layers, |_| None, &branchyard_config::TrustedProject)
+            .unwrap();
     assert_eq!(
         merged.config.models.telemetry.as_ref().unwrap().backend,
         None
@@ -2020,6 +2064,20 @@ key_command = ["/bin/echo", "aiplex-untrusted-open-configured-tok"]
     )
     .unwrap();
     let reopened = Yard::open_configured(&f.root).unwrap();
+    assert!(
+        reopened.models().is_none(),
+        "untrusted project [models.backends] must be ignored on open_configured"
+    );
+    let trusted_eff = reopened
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
+    reopened
+        .configure_with(
+            &trusted_eff.config,
+            branchyard::configure::ConfigureOptions::default(),
+        )
+        .unwrap();
     assert!(!reopened.models().unwrap().commands_trusted());
     fs::remove_file(f.root.join("branchyard.toml")).unwrap();
 

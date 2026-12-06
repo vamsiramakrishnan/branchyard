@@ -451,6 +451,81 @@ fn trust_row(resolved: &workspace_cmd::Resolved) -> Check {
     }
 }
 
+/// Project-file sensitive keys (`[models.backends]`, `[[models.routes]]`,
+/// user-secret references, and policy loosenings): trusted for the current
+/// digest, or ignored with a visible note.
+pub(super) fn config_project_trust(ctx: &Context) -> Vec<Check> {
+    const NAME: &str = "config.project_trust";
+    let Some(effective) = ctx.effective() else {
+        return vec![skipped(
+            NAME,
+            "the configuration does not load",
+            "config.merged",
+        )];
+    };
+    if !ctx.configuration.located.project_exists {
+        return vec![Check::ok(
+            NAME,
+            "no project branchyard.toml: no project keys require trust",
+        )];
+    }
+    let file = ctx.configuration.located.project.display();
+    let Some(digest) = effective.project_trust_digest.as_deref() else {
+        return vec![Check::ok(
+            NAME,
+            format!("project keys in {file} need no trust: no sensitive sections are set"),
+        )];
+    };
+    let current = short(digest);
+    if effective.project_trusted {
+        return vec![Check::ok(
+            NAME,
+            format!(
+                "project keys in {file} are trusted; its digest {current} matches the one you trusted"
+            ),
+        )];
+    }
+    if effective.ignored_project_keys.is_empty() {
+        return vec![Check::ok(
+            NAME,
+            format!(
+                "project keys in {file} need no trust: nothing loosens policy or redirects a backend"
+            ),
+        )];
+    }
+    let project_dir = ctx
+        .configuration
+        .located
+        .project
+        .parent()
+        .unwrap_or(&ctx.base);
+    let root_key = workspace_cmd::canonical(project_dir).display().to_string();
+    let before = workspace_cmd::trusted_digest(workspace_cmd::TrustSection::Config, &root_key)
+        .ok()
+        .flatten();
+    let ignored = effective
+        .ignored_project_keys
+        .iter()
+        .map(|item| item.key.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let message = match before {
+        Some(prev) => format!(
+            "project keys in {file} changed since you trusted them (trusted digest {}, now {current}); \
+             ignoring {ignored} until trusted again",
+            short(&prev),
+        ),
+        None => format!(
+            "project keys in {file} are not trusted (digest {current}); ignoring {ignored}",
+        ),
+    };
+    vec![Check::warn(
+        NAME,
+        message,
+        "review branchyard.toml with `by config validate`, then run `by config trust`",
+    )]
+}
+
 // Harnesses.
 
 /// What `by harnesses` detects, as a summary and one row for each installed
@@ -1276,8 +1351,11 @@ pub(super) fn host_namespaces(ctx: &Context) -> Vec<Check> {
 
 /// Landlock, which holds a local harness to its permission preset's file
 /// scope (docs/modes.md#the-file-guard).
-pub(super) fn host_landlock(_: &Context) -> Vec<Check> {
+pub(super) fn host_landlock(ctx: &Context) -> Vec<Check> {
     const NAME: &str = "host.landlock";
+    let must_enforce = ctx.config().is_some_and(|config| {
+        config.defaults.guard == Some(branchyard_setup::config::GuardMode::Required)
+    });
     vec![match branchyard::guard::support() {
         Ok(abi) => Check::ok(
             NAME,
@@ -1285,6 +1363,12 @@ pub(super) fn host_landlock(_: &Context) -> Vec<Check> {
                 "Landlock ABI {abi}: under --permissions read-only or edit-worktree a local \
                  harness can write only in its preset's scope"
             ),
+        ),
+        Err(why) if must_enforce => Check::fail(
+            NAME,
+            format!("[defaults] guard = \"required\", but no file guard is available: {why}"),
+            "run on a Linux 5.13+ kernel with Landlock enabled (unset BRANCHYARD_GUARD if set), \
+             use a sandbox provider, or set guard = \"best-effort\" (docs/modes.md#the-file-guard)",
         ),
         Err(why) => Check::warn(
             NAME,
@@ -1572,10 +1656,9 @@ pub(super) fn models_keys(ctx: &Context) -> Vec<Check> {
         )];
     }
     let root = ctx.root().unwrap_or(&ctx.base);
-    let commands_trusted = branchyard::configure::configuration(root)
-        .ok()
-        .flatten()
-        .is_none_or(|eff| crate::workspace_cmd::models_commands_trusted(root, &eff));
+    let commands_trusted = ctx
+        .effective()
+        .is_none_or(|eff| crate::workspace_cmd::models_commands_trusted(root, eff));
     let rows: Vec<KeyRow> = config
         .models
         .backends

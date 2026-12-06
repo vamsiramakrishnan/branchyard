@@ -629,17 +629,7 @@ fn install(path: &Path, content: &str) -> Result<(), Error> {
         .parent()
         .ok_or_else(|| Error::State(format!("install {}: it has no directory", path.display())))?;
     fs::create_dir_all(dir).map_err(failed)?;
-    let temp = dir.join(format!(
-        ".{}.{}.tmp",
-        path.file_name().unwrap_or_default().to_string_lossy(),
-        new_token()?
-    ));
-    fs::write(&temp, content)
-        .and_then(|()| fs::rename(&temp, path))
-        .map_err(|e| {
-            branchyard_support::cleanup_file(&temp);
-            failed(e)
-        })
+    branchyard_support::fs::write_atomically(path, content.as_bytes(), None).map_err(failed)
 }
 
 /// Write `bytes` to `path`, readable only by this user.

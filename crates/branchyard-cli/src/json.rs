@@ -295,6 +295,11 @@ pub fn recorded(recorded: &RecordedEvent) -> Value {
             "egress": egress,
             "text": egress.describe(),
         }),
+        Activity::Guard(guard) => json!({
+            "activity": "guard",
+            "guard": guard,
+            "text": guard.describe(),
+        }),
         Activity::Adopted(adoption) => json!({
             "activity": "adopted",
             "adopted": adoption,
@@ -441,6 +446,7 @@ mod tests {
             provider: "local".into(),
             isolated: false,
             guard: None,
+            usage_gaps: 0,
         };
         let value = branch(&info);
         assert_eq!(value["status"], json!({ "state": "failed", "reason": "r" }));

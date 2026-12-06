@@ -1431,6 +1431,16 @@ pub enum ConfigAction {
     },
     /// The JSON Schema of the file (schema/branchyard.config.json)
     Schema,
+    /// Trust this repository's sensitive branchyard.toml sections as they are now
+    ///
+    /// Records the SHA-256 digest of [models.backends], [[models.routes]],
+    /// [models.telemetry], [skills] backend, [secrets], [logins], [defaults]
+    /// permissions, [network], [workspace.env] and sandbox pass_env in
+    /// trusted-workspaces.json; any edit to those sections lapses trust until
+    /// trusted again.
+    Trust,
+    /// Revoke trust for this repository's sensitive branchyard.toml sections
+    Untrust,
 }
 
 /// Which step of the JSON protocol `by init` takes; none runs the wizard.

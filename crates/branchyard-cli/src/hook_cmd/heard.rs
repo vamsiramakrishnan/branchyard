@@ -110,11 +110,7 @@ fn write(store: &Path, record: &Record) -> std::io::Result<()> {
     std::fs::create_dir_all(store)?;
     let path = file(store, &record.dialect);
     let text = serde_json::to_string(record).map_err(std::io::Error::other)?;
-    let temporary = path.with_extension(format!("json.{}", std::process::id()));
-    std::fs::write(&temporary, text)?;
-    std::fs::rename(&temporary, &path).inspect_err(|_| {
-        branchyard_support::cleanup_file(&temporary);
-    })
+    branchyard_support::fs::write_atomically(&path, text.as_bytes(), None)
 }
 
 /// The harness's own name for the event, from the fields harnesses use for

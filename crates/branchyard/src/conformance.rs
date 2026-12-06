@@ -2377,7 +2377,7 @@ pub(crate) fn sandboxes(s: Opened) {
 /// Model gateway usage: rows kept as written, read from a time on, oldest
 /// first, by any handle; a row written twice is kept once.
 pub(crate) fn usage(s: Opened) {
-    use crate::models::{Api, Tokens, UsageRecord};
+    use crate::models::{Api, Tokens, UsageRecord, UsageState};
     let row = |id: &str, at_ms: u64, cost: Option<f64>| UsageRecord {
         id: id.into(),
         at_ms,
@@ -2394,6 +2394,8 @@ pub(crate) fn usage(s: Opened) {
             cache_write: 30,
             cache_write_1h: 10,
         },
+        usage_state: UsageState::Reported,
+        requested_max_tokens: Some(4096),
         cost_usd: cost,
         latency_ms: 812,
         status: 200,
@@ -2401,11 +2403,14 @@ pub(crate) fn usage(s: Opened) {
         dag: Some("app/root".into()),
         requested_model: Some("claude-opus-4-6".into()),
     };
-    let (a, b, c) = (
+    let (a, mut b, c) = (
         row("a", 2_000, Some(0.000_307_5)),
         row("b", 1_000, None),
         row("c", 3_000, Some(1.5)),
     );
+    b.tokens = Tokens::default();
+    b.usage_state = UsageState::Absent;
+    b.requested_max_tokens = Some(512);
     for r in [&a, &b, &c] {
         s.usage.put_usage(r).unwrap();
     }
@@ -2420,6 +2425,8 @@ pub(crate) fn usage(s: Opened) {
     let mut other = row("d", 4_000, Some(0.25));
     other.api = Api::Openai;
     other.streamed = false;
+    other.usage_state = UsageState::Partial;
+    other.requested_max_tokens = None;
     again.put_usage(&other).unwrap();
     assert_eq!(s.usage.usage_since(3_000).unwrap(), [c, other]);
 }
@@ -3519,6 +3526,8 @@ pub(crate) fn limits(s: Opened) {
             cache_write: 0,
             cache_write_1h: 0,
         },
+        usage_state: crate::models::UsageState::Reported,
+        requested_max_tokens: None,
         cost_usd: None,
         latency_ms: 1,
         status: 200,
@@ -3532,6 +3541,13 @@ pub(crate) fn limits(s: Opened) {
         ..usage.clone()
     };
     refuses(s.usage.put_usage(&tokens), "input");
+    let max_tok = UsageRecord {
+        at_ms: 1,
+        tokens: Tokens::default(),
+        requested_max_tokens: Some(too_large),
+        ..usage
+    };
+    refuses(s.usage.put_usage(&max_tok), "requested_max_tokens");
     assert!(s.usage.usage_since(0).unwrap().is_empty());
 }
 
@@ -3540,7 +3556,7 @@ pub(crate) fn limits(s: Opened) {
 /// `0`, as a default variant or as a refusal.
 pub(crate) fn corrupt(s: Opened) {
     use crate::graph::{After, Dependency, GraphCommit};
-    use crate::models::{Api, Tokens, UsageRecord};
+    use crate::models::{Api, Tokens, UsageRecord, UsageState};
     let store = &s.backend;
     let (p, raw) = (s.prefix, &s.raw);
     let scope = match &s.scope {
@@ -3624,7 +3640,7 @@ pub(crate) fn corrupt(s: Opened) {
     ));
     refuses(s.outcomes.outcomes(None), "kind");
 
-    // A model API and a token count no gateway wrote.
+    // A model API, usage_state and token count no gateway wrote.
     let usage = UsageRecord {
         id: "u".into(),
         at_ms: 5,
@@ -3641,6 +3657,8 @@ pub(crate) fn corrupt(s: Opened) {
             cache_write: 0,
             cache_write_1h: 0,
         },
+        usage_state: UsageState::Reported,
+        requested_max_tokens: None,
         cost_usd: None,
         latency_ms: 1,
         status: 200,
@@ -3649,9 +3667,25 @@ pub(crate) fn corrupt(s: Opened) {
         requested_model: None,
     };
     s.usage.put_usage(&usage).unwrap();
+    assert_eq!(
+        s.usage.usage_since(0).unwrap(),
+        std::slice::from_ref(&usage)
+    );
+    // Rows written before `usage_state` existed (NULL) read as `reported`.
+    raw(&format!(
+        "UPDATE {p}model_usage SET usage_state = NULL WHERE {scope}"
+    ));
     assert_eq!(s.usage.usage_since(0).unwrap(), [usage]);
     raw(&format!(
-        "UPDATE {p}model_usage SET api = 'bogus' WHERE {scope}"
+        "UPDATE {p}model_usage SET usage_state = 'bogus' WHERE {scope}"
+    ));
+    refuses(s.usage.usage_since(0), "usage_state");
+    raw(&format!(
+        "UPDATE {p}model_usage SET usage_state = 'reported', requested_max_tokens = -1 WHERE {scope}"
+    ));
+    refuses(s.usage.usage_since(0), "requested_max_tokens");
+    raw(&format!(
+        "UPDATE {p}model_usage SET requested_max_tokens = NULL, api = 'bogus' WHERE {scope}"
     ));
     refuses(s.usage.usage_since(0), "api");
     raw(&format!(

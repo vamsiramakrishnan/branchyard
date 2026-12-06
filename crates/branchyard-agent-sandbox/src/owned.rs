@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use branchyard_sandbox::{ProviderError, SandboxSpec};
@@ -233,17 +233,9 @@ impl Locked {
     }
 
     pub fn write(&self, receipt: &Receipt) -> Result<(), ProviderError> {
+        no_symlink(&self.path)?;
         let bytes = serde_json::to_vec(receipt).map_err(|e| invalid(&e.to_string()))?;
-        let temporary = self.path.with_extension("pending");
-        no_symlink(&temporary)?;
-        let mut file = private_options()
-            .create(true)
-            .truncate(true)
-            .open(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        fs::rename(&temporary, &self.path)?;
-        self.sync_dir()?;
+        branchyard_support::fs::write_atomically(&self.path, &bytes, Some(0o600))?;
         Ok(())
     }
 

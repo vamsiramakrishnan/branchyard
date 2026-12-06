@@ -20,7 +20,7 @@ use branchyard_support::{CondvarExt as _, LockExt as _};
 use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -33,7 +33,7 @@ use super::upstream::{self, Failure, Target};
 use super::usage::{Asked, Collector, Meter, Observed};
 use super::{
     audit, gemini, Api, Audit, Backend, Compat, ControlPlane, ControlPlaneCall, Gateway,
-    Interception, ModelActivity, ModelCall, Tokens, UsageRecord,
+    Interception, ModelActivity, ModelCall, Tokens, UsageRecord, UsageState,
 };
 use crate::connectors::keys;
 use crate::{Activity, RecordedEvent, Yard};
@@ -83,6 +83,8 @@ pub(crate) struct TurnState {
     pub held: f64,
     /// What this turn's calls cost so far.
     pub metered: Mutex<f64>,
+    /// Number of usage rows in this turn that could not be written to the store.
+    pub usage_gaps: AtomicU64,
     /// What signs the turn's tokens, and the token an AIPlex backend with
     /// a signed token is presented ([`super::BackendAuth::TurnToken`]).
     pub signer: Arc<dyn keys::TokenSigner>,
@@ -287,11 +289,23 @@ impl TurnGateway {
         *self.state.metered.lock_recovering("metered")
     }
 
+    /// Number of usage rows in this turn that failed to write to the store.
+    pub fn usage_gaps(&self) -> u64 {
+        self.state.usage_gaps.load(Ordering::SeqCst)
+    }
+
     /// Stop taking calls, wait a little for those in flight, and return
     /// what the turn's calls cost.
     pub fn finish(mut self) -> f64 {
         self.shut();
         self.metered()
+    }
+
+    /// Stop taking calls, wait a little for those in flight, and return
+    /// `(metered_cost_usd, usage_gaps)`.
+    pub fn finish_with_gaps(mut self) -> (f64, u64) {
+        self.shut();
+        (self.metered(), self.usage_gaps())
     }
 
     fn shut(&mut self) {
@@ -2232,6 +2246,7 @@ fn handle(stream: TcpStream, state: &TurnState) {
         status: 0,
         translated: None,
         tokens: None,
+        usage_state: UsageState::Reported,
         cost_usd: None,
         latency_ms: 0,
         streamed: false,
@@ -3222,11 +3237,22 @@ fn handle(stream: TcpStream, state: &TurnState) {
         }
     }
     let read = reading.finish();
-    let (tokens, answered_model) = (read.tokens, read.model);
+    let (tokens, answered_model, meter_state) = (read.tokens, read.model, read.usage_state);
     if call.model.is_empty() {
         call.model = answered_model.unwrap_or_default();
     }
+    let expects_usage = response_ok(call.status) && !listing && !model_less_rpc;
+    let usage_state = if expects_usage {
+        match tokens {
+            None => UsageState::Absent,
+            Some(_) if client_gone || broken.is_some() => UsageState::Partial,
+            Some(_) => meter_state,
+        }
+    } else {
+        tokens.map_or(UsageState::Reported, |_| meter_state)
+    };
     call.tokens = tokens;
+    call.usage_state = usage_state;
     call.interception = Some(Box::new(Interception::new(asked, read.observed)));
     let note = match &read.kept {
         Some(kept) => keep_contents(state, &mut call, &request.body, kept, sse, read.truncated),
@@ -3249,7 +3275,11 @@ fn handle(stream: TcpStream, state: &TurnState) {
         (false, true) => ("refused", with_note(Some(verdict.reason(chosen)), reason)),
         (false, false) => ("failed", reason),
     };
-    let tokens = tokens.unwrap_or_default();
+    // Never write estimated tokens into the stored token columns: absent usage
+    // stays 0 with `usage_state = absent`, and token budgets charge worst case
+    // (`requested_max_tokens` or `unknown_usage_tokens`) separately.
+    let stored_tokens = tokens.unwrap_or_default();
+    let requested_max_tokens = extract_request_max_tokens(json.as_ref());
     let requested_model =
         (!call.model.is_empty() && call.model != priced).then(|| call.model.clone());
     let row = UsageRecord {
@@ -3263,7 +3293,9 @@ fn handle(stream: TcpStream, state: &TurnState) {
         requested_model,
         api: backend_api,
         backend: backend.clone(),
-        tokens,
+        tokens: stored_tokens,
+        usage_state,
+        requested_max_tokens,
         cost_usd: call.cost_usd,
         latency_ms: started.elapsed().as_millis() as u64,
         status,
@@ -3272,10 +3304,21 @@ fn handle(stream: TcpStream, state: &TurnState) {
     if let Some(cost) = call.cost_usd {
         *state.metered.lock_recovering("metered") += cost;
     }
-    best_effort(
-        "record the model usage",
-        state.yard.store().usage().put_usage(&row),
-    );
+    if let Err(err) = state.yard.store().usage().put_usage(&row) {
+        let gaps = state.usage_gaps.fetch_add(1, Ordering::SeqCst) + 1;
+        best_effort("record the model usage", Err::<(), _>(&err));
+        let warning = RecordedEvent {
+            at_ms: now_ms(),
+            activity: Activity::Warning(format!(
+                "model usage row {} could not be stored ({err}); turn usage_gaps is now {gaps}",
+                row.id
+            )),
+        };
+        best_effort(
+            "record the usage gap warning",
+            state.yard.store().append(&state.branch, &warning, None),
+        );
+    }
     done(&mut call, decision, status, reason);
     write_window_telemetry(
         state,
@@ -3665,9 +3708,31 @@ struct Reading<'a> {
     recorder: Option<gemini::Recorder<'a>>,
 }
 
+/// Extract the request's declared output token ceiling when present and > 0:
+/// Anthropic `max_tokens`, OpenAI chat `max_completion_tokens` / `max_tokens`,
+/// OpenAI responses `max_output_tokens`, or Gemini `generationConfig.maxOutputTokens`.
+fn extract_request_max_tokens(json: Option<&Value>) -> Option<u64> {
+    let value = json?;
+    let direct = value
+        .get("max_tokens")
+        .or_else(|| value.get("max_completion_tokens"))
+        .or_else(|| value.get("max_output_tokens"))
+        .and_then(Value::as_u64);
+    let gemini = value
+        .get("generationConfig")
+        .or_else(|| value.get("generation_config"))
+        .and_then(|cfg| {
+            cfg.get("maxOutputTokens")
+                .or_else(|| cfg.get("max_output_tokens"))
+        })
+        .and_then(Value::as_u64);
+    direct.or(gemini).filter(|&n| n > 0)
+}
+
 struct Finished {
     tokens: Option<Tokens>,
     model: Option<String>,
+    usage_state: UsageState,
     observed: Observed,
     kept: Option<Vec<u8>>,
     truncated: bool,
@@ -3708,10 +3773,11 @@ impl<'a> Reading<'a> {
         if let Some(recorder) = self.recorder {
             recorder.finish();
         }
-        let (tokens, model) = self.meter.finish();
+        let (tokens, model, usage_state) = self.meter.finish_with_state();
         Finished {
             tokens,
             model,
+            usage_state,
             observed: self.collector.finish(),
             kept: self.kept,
             truncated: self.truncated,
@@ -3927,15 +3993,22 @@ fn within_budgets(state: &TurnState, call_model: &str) -> Result<(), String> {
         .usage()
         .usage_since(earliest)
         .map_err(|e| format!("could not read the yard's model usage: {e}"))?;
+    let unknown_charge = state.gateway.unknown_usage_tokens;
     if has_legacy {
         let mut day = super::UsageTotals::default();
         let mut month = super::UsageTotals::default();
+        let mut day_budget_tokens = 0u64;
+        let mut month_budget_tokens = 0u64;
         for row in &rows {
             if row.at_ms >= month_start {
                 month.add(row);
+                month_budget_tokens =
+                    month_budget_tokens.saturating_add(row.budget_tokens(unknown_charge));
             }
             if row.at_ms >= day_start {
                 day.add(row);
+                day_budget_tokens =
+                    day_budget_tokens.saturating_add(row.budget_tokens(unknown_charge));
             }
         }
         for (limit, used, what) in [
@@ -3951,8 +4024,8 @@ fn within_budgets(state: &TurnState, call_model: &str) -> Result<(), String> {
             }
         }
         for (limit, used, what) in [
-            (budget.daily_tokens, day.tokens(), "daily_tokens"),
-            (budget.monthly_tokens, month.tokens(), "monthly_tokens"),
+            (budget.daily_tokens, day_budget_tokens, "daily_tokens"),
+            (budget.monthly_tokens, month_budget_tokens, "monthly_tokens"),
         ] {
             if let Some(limit) = limit {
                 if used >= limit {
@@ -3977,9 +4050,11 @@ fn within_budgets(state: &TurnState, call_model: &str) -> Result<(), String> {
             continue;
         }
         let mut totals = super::UsageTotals::default();
+        let mut budget_tokens = 0u64;
         for row in &rows {
             if row.at_ms >= start && row_matches_window(state, w, row) {
                 totals.add(row);
+                budget_tokens = budget_tokens.saturating_add(row.budget_tokens(unknown_charge));
             }
         }
         let label = w.label(idx);
@@ -3992,7 +4067,7 @@ fn within_budgets(state: &TurnState, call_model: &str) -> Result<(), String> {
             }
         }
         if let Some(limit) = w.limit_tokens {
-            let used = totals.tokens();
+            let used = budget_tokens;
             if used >= limit {
                 return Err(format!(
                     "the yard's {label} budget window is spent ({used} of {limit} tokens)"
@@ -4018,6 +4093,7 @@ fn filter_backends_within_budgets<'a>(
     if budget.windows.is_empty() || order.is_empty() {
         return Ok(order);
     }
+    let unknown_charge = state.gateway.unknown_usage_tokens;
     let now = now_ms();
     let mut earliest = now;
     let mut window_starts = Vec::with_capacity(budget.windows.len());
@@ -4043,7 +4119,8 @@ fn filter_backends_within_budgets<'a>(
     } else {
         Vec::new()
     };
-    let mut cached_totals: Vec<Option<super::UsageTotals>> = vec![None; budget.windows.len()];
+    let mut cached_totals: Vec<Option<(super::UsageTotals, u64)>> =
+        vec![None; budget.windows.len()];
 
     let mut kept = Vec::with_capacity(order.len());
     let mut first_err: Option<String> = None;
@@ -4092,14 +4169,16 @@ fn filter_backends_within_budgets<'a>(
                 break;
             }
             if !w.backends.is_empty() || priced_model != call_model {
-                let totals = cached_totals[idx].get_or_insert_with(|| {
+                let (totals, budget_tokens) = cached_totals[idx].get_or_insert_with(|| {
                     let mut t = super::UsageTotals::default();
+                    let mut bt = 0u64;
                     for row in &rows {
                         if row.at_ms >= start && row_matches_window(state, w, row) {
                             t.add(row);
+                            bt = bt.saturating_add(row.budget_tokens(unknown_charge));
                         }
                     }
-                    t
+                    (t, bt)
                 });
                 if let Some(limit) = w.limit_usd {
                     if totals.cost_usd >= limit {
@@ -4111,7 +4190,7 @@ fn filter_backends_within_budgets<'a>(
                     }
                 }
                 if let Some(limit) = w.limit_tokens {
-                    let used = totals.tokens();
+                    let used = *budget_tokens;
                     if used >= limit {
                         rejected = Some(format!(
                             "the yard's {label} budget window is spent ({used} of {limit} tokens)"
@@ -4140,6 +4219,7 @@ fn filter_backends_within_budgets<'a>(
 /// passed its alert threshold, once per window start in this process.
 fn alert(state: &TurnState) {
     let budget = &state.gateway.budget;
+    let unknown_charge = state.gateway.unknown_usage_tokens;
     let default_at = budget.alert_at.unwrap_or(0.8);
     let has_legacy = budget.daily_usd.is_some()
         || budget.monthly_usd.is_some()
@@ -4169,12 +4249,18 @@ fn alert(state: &TurnState) {
     if has_legacy {
         let mut day = super::UsageTotals::default();
         let mut month = super::UsageTotals::default();
+        let mut day_budget_tokens = 0u64;
+        let mut month_budget_tokens = 0u64;
         for row in &rows {
             if row.at_ms >= month_start {
                 month.add(row);
+                month_budget_tokens =
+                    month_budget_tokens.saturating_add(row.budget_tokens(unknown_charge));
             }
             if row.at_ms >= day_start {
                 day.add(row);
+                day_budget_tokens =
+                    day_budget_tokens.saturating_add(row.budget_tokens(unknown_charge));
             }
         }
         let checks = [
@@ -4189,14 +4275,14 @@ fn alert(state: &TurnState) {
             (
                 "day",
                 "tokens",
-                day.tokens() as f64,
+                day_budget_tokens as f64,
                 budget.daily_tokens.map(|t| t as f64),
                 day_start,
             ),
             (
                 "month",
                 "tokens",
-                month.tokens() as f64,
+                month_budget_tokens as f64,
                 budget.monthly_tokens.map(|t| t as f64),
                 month_start,
             ),
@@ -4222,9 +4308,11 @@ fn alert(state: &TurnState) {
     }
     for (idx, (w, start)) in budget.windows.iter().zip(window_starts).enumerate() {
         let mut totals = super::UsageTotals::default();
+        let mut budget_tokens = 0u64;
         for row in &rows {
             if row.at_ms >= start && row_matches_window(state, w, row) {
                 totals.add(row);
+                budget_tokens = budget_tokens.saturating_add(row.budget_tokens(unknown_charge));
             }
         }
         let scope = match w.partition.as_deref().unwrap_or("shared") {
@@ -4246,7 +4334,7 @@ fn alert(state: &TurnState) {
             ("usd", totals.cost_usd, w.limit_usd),
             (
                 "tokens",
-                totals.tokens() as f64,
+                budget_tokens as f64,
                 w.limit_tokens.map(|t| t as f64),
             ),
         ] {

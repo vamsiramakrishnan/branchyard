@@ -41,8 +41,10 @@ fn landlock(guard: Option<&Guard>) -> (PolicyPreset, Vec<PathBuf>) {
             preset,
             abi,
             writable,
+            enforcement,
         }) => {
             assert!(*abi >= 1);
+            assert_eq!(*enforcement, branchyard::GuardEnforcement::Enforced);
             (*preset, writable.clone())
         }
         other => panic!("expected a Landlock guard, got {other:?}"),
@@ -102,6 +104,7 @@ fn edit_worktree_writes_the_worktree_and_is_refused_beside_it() {
     let shown = serde_json::to_value(f.yard.branch("edits").unwrap().info()).unwrap();
     assert_eq!(shown["guard"]["kind"], "landlock");
     assert_eq!(shown["guard"]["preset"], "edit-worktree");
+    assert_eq!(shown["guard"]["enforcement"], "enforced");
 }
 
 #[test]
@@ -188,11 +191,17 @@ fn full_and_no_preset_run_unguarded_and_say_why() {
             said.contains(&format!("wrote ../{name}-outside.txt")),
             "{said}"
         );
-        assert_eq!(
-            branch.info().guard,
-            Some(Guard::Unguarded {
-                reason: reason.into()
-            })
+        let expected = Guard::Unguarded {
+            reason: reason.into(),
+            enforcement: branchyard::GuardEnforcement::Advisory,
+        };
+        assert_eq!(branch.info().guard, Some(expected.clone()));
+        assert!(
+            branch.events().unwrap().iter().any(|e| matches!(
+                &e.activity,
+                branchyard::Activity::Guard(g) if **g == expected
+            )),
+            "turn log should record Activity::Guard"
         );
         let outside = branch
             .info()

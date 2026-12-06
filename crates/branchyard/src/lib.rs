@@ -198,6 +198,7 @@ mod timers;
 pub mod toolstore;
 mod tooltree;
 pub mod trace_export;
+mod untrusted;
 pub mod up;
 mod wake;
 mod workspace;
@@ -218,7 +219,7 @@ pub use branchyard_config as config;
 pub use branchyard_microsandbox::{ENABLED as MICROSANDBOX_BUILT, REBUILD as MICROSANDBOX_REBUILD};
 pub use git::current_branch;
 pub use git::hold_writes as hold_git_writes;
-pub use guard::Guard;
+pub use guard::{Guard, GuardEnforcement, GuardRefusalCause};
 pub use lock::DirLock;
 pub use native_options::{
     AgentSandboxNetwork, AgentSandboxOptions, AgentSandboxRuntime, ContainerNetwork,
@@ -244,8 +245,9 @@ pub use branchyard_provision::network::{
     narrow as network_narrow, Enforce as NetworkEnforce, HostRule as NetworkRule, Network,
 };
 pub use branchyard_provision::{
-    built_in, logins, Delivery, Effort, McpServerSpec, Provisioning, RemoteMcpSpec,
-    RemoteMcpTransport, SecretFrom, SecretSource, SessionPatch, Telemetry, Via,
+    built_in, logins, narrow_guard as guard_narrow, Delivery, Effort, GuardEnforce, McpServerSpec,
+    Provisioning, RemoteMcpSpec, RemoteMcpTransport, SecretFrom, SecretSource, SessionPatch,
+    Telemetry, Via,
 };
 use branchyard_workspace::Repository;
 pub use bundle::BundleEntry;
@@ -2871,6 +2873,14 @@ pub struct BranchInfo {
     /// its harness, and for a record from before it was kept.
     #[serde(default)]
     pub guard: Option<Guard>,
+    /// Number of model gateway usage rows that failed to persist to the store
+    /// on turns of this branch; non-zero means token/cost totals may be incomplete.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub usage_gaps: u64,
+}
+
+pub(crate) fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
 }
 
 /// The `provider` of a record that predates the field.
@@ -3519,6 +3529,9 @@ pub enum Activity {
     /// destination the egress proxy allowed or denied. See
     /// [`EgressActivity`] and `docs/egress.md`.
     Egress(Box<EgressActivity>),
+    /// The turn's file guard state and enforcement (`enforced`, `advisory`,
+    /// or `refused`). See [`Guard`] and `docs/modes.md#the-file-guard`.
+    Guard(Box<Guard>),
     /// What the turn did with its skills: a search of its tool tree (the
     /// term count and the ids found, never the words), a skill, reference,
     /// connector or helper shown, a staged skill's script run. A local
@@ -4106,6 +4119,16 @@ pub enum Error {
         /// would bind them.
         private_home_binds: bool,
     },
+    /// File guard enforcement is `required`, but the Landlock file guard
+    /// cannot hold on this host (or for this unisolated HOME). Its kind is
+    /// `unsupported`; its detail names `guard_unavailable`, `cause`, `reason`,
+    /// and (when HOME holds the repository) `home`.
+    GuardUnavailable {
+        /// Structured cause for actionable hints.
+        cause: GuardRefusalCause,
+        /// Human-readable reason why the file guard cannot hold.
+        reason: String,
+    },
     /// A configuration file, or a section of one, that describes nothing
     /// usable: its message names the file and line, or the section
     /// (`[models]`) or key (`defaults.check`).
@@ -4270,6 +4293,10 @@ impl fmt::Display for Error {
                 if *private_home_binds { " in your own home" } else { "" },
                 if *private_home_binds { "run it with --isolated, " } else { "" }
             ),
+            Error::GuardUnavailable { reason, .. } => write!(
+                f,
+                "unsupported: the file guard is required, but {reason} (docs/modes.md#the-file-guard)"
+            ),
             Error::Config(what) => f.write_str(what),
             Error::NoCandidate(name) => write!(f, "branch {name} has no candidate"),
             Error::TargetMoved {
@@ -4406,7 +4433,8 @@ impl Error {
             Error::HarnessUnavailable { .. } => "harness_unavailable",
             Error::Unsupported(_)
             | Error::UnroutedApprovals { .. }
-            | Error::UnboundPolicy { .. } => "unsupported",
+            | Error::UnboundPolicy { .. }
+            | Error::GuardUnavailable { .. } => "unsupported",
             Error::Config(_) => "config",
             Error::NoCandidate(_) => "no_candidate",
             Error::TargetMoved { .. } => "target_moved",
@@ -4499,6 +4527,17 @@ impl Error {
                 "reason": reason,
                 "private_home_binds": private_home_binds,
             })),
+            Error::GuardUnavailable { cause, reason } => {
+                let mut obj = serde_json::json!({
+                    "unsupported": "guard_unavailable",
+                    "cause": cause.as_str(),
+                    "reason": reason,
+                });
+                if let GuardRefusalCause::HomeHoldsRepo { home } = cause {
+                    obj["home"] = serde_json::json!(home.display().to_string());
+                }
+                Some(obj)
+            }
             _ => None,
         }
     }

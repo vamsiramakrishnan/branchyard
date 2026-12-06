@@ -36,7 +36,6 @@
 use branchyard_support::best_effort;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -385,10 +384,8 @@ fn write(path: &Path, info: &EnvironmentInfo) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temporary = path.with_extension(format!("tmp.{}.{}", std::process::id(), nonce()));
     let text = serde_json::to_string_pretty(info).unwrap_or_default() + "\n";
-    fs::File::create(&temporary)?.write_all(text.as_bytes())?;
-    fs::rename(&temporary, path)
+    branchyard_support::fs::write_atomically(path, text.as_bytes(), None)
 }
 
 fn nonce() -> String {
@@ -686,7 +683,7 @@ fn tracked<'a>(worktree: &Path, paths: impl Iterator<Item = &'a String>) -> BTre
     if args.is_empty() {
         return BTreeSet::new();
     }
-    let out = branchyard_support::child::command("git")
+    let out = branchyard_support::child::git_command()
         .args(["ls-files", "-z", "--cached", "--"])
         .args(&args)
         .current_dir(worktree)

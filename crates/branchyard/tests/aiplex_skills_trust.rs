@@ -318,7 +318,11 @@ backends = ["plex"]
         secret_file.display()
     );
     fs::write(f.root.join("branchyard.toml"), toml_text).unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(&eff.config, ConfigureOptions { commands_trusted })
         .unwrap();
@@ -652,7 +656,11 @@ min_trust_tier = "emerging"
         helper.display()
     );
     fs::write(f.root.join("branchyard.toml"), &key_cmd_toml).unwrap();
-    let eff = f.yard.configuration().unwrap().unwrap();
+    let eff = f
+        .yard
+        .configuration_with_trust(&branchyard_config::TrustedProject)
+        .unwrap()
+        .unwrap();
     f.yard
         .configure_with(
             &eff.config,

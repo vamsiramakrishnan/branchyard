@@ -160,9 +160,8 @@ pub fn store_pin(path: &Path, pin: &QualifiedPin) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let partial = path.with_extension("toml.partial");
-    fs::write(&partial, text).map_err(|e| format!("{}: {e}", partial.display()))?;
-    fs::rename(&partial, path).map_err(|e| format!("{}: {e}", path.display()))
+    branchyard_support::fs::write_atomically(path, text.as_bytes(), None)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The qualified pin of `harness` (a catalog ID) on this machine: the

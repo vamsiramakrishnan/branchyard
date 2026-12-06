@@ -275,17 +275,20 @@ pub(crate) fn configure(yard: Yard) -> Result<Yard, branchyard::Error> {
     if crate::models_cmd::inside_branch() {
         return Ok(yard);
     }
-    let effective = yard.configuration()?;
+    let effective = yard.configuration_with_trust(&crate::workspace_cmd::ProjectConfigTrust)?;
     let commands_trusted = effective
         .as_ref()
         .is_none_or(|eff| crate::workspace_cmd::models_commands_trusted(yard.root(), eff));
-    let config = effective
-        .map(|effective| effective.config)
-        .unwrap_or_default();
-    yard.configure_with(
-        &config,
-        branchyard::configure::ConfigureOptions { commands_trusted },
-    )?;
+    match effective {
+        Some(effective) => yard.configure_effective(
+            &effective,
+            branchyard::configure::ConfigureOptions { commands_trusted },
+        )?,
+        None => yard.configure_with(
+            &branchyard_setup::config::ProjectConfig::default(),
+            branchyard::configure::ConfigureOptions { commands_trusted },
+        )?,
+    }
     Ok(yard)
 }
 
@@ -325,12 +328,11 @@ pub(crate) fn guard_line(task: &TaskArgs, isolated: bool) -> Option<String> {
             .as_deref()
             .is_some_and(|repo| branchyard::guard::home_holds(home, &[repo]).is_some())
     });
-    Some(
-        match branchyard::guard::banner(preset, isolated, holding.as_deref())? {
-            Ok(line) => format!("by: guard: {line}"),
-            Err(note) => format!("by: note: {note}"),
-        },
-    )
+    match branchyard::guard::banner(preset, isolated, holding.as_deref())? {
+        Ok(line) => Some(format!("by: guard: {line}")),
+        Err(_) if task.guard == Some(branchyard::GuardEnforce::Required) => None,
+        Err(note) => Some(format!("by: note: {note}")),
+    }
 }
 
 /// Whether the local-mode note is due in this repository, and the marker
@@ -600,6 +602,9 @@ fn absolute(path: &str) -> std::path::PathBuf {
 /// The provisioning flags, with `--instructions` read from its file.
 pub(crate) fn provision(task: &TaskArgs) -> Result<Option<branchyard::Provisioning>, Failure> {
     let mut spec = task.provision.clone();
+    if let Some(guard) = task.guard {
+        spec.get_or_insert_with(Default::default).guard = Some(guard);
+    }
     if let Some(path) = &task.instructions {
         let text = std::fs::read_to_string(path).map_err(|e| {
             Report::usage(format!(

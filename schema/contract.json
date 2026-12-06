@@ -1243,6 +1243,17 @@
               ],
               "description": "Which hosts the harness may reach (`--network`): `open` (unset),\n`none`, or an allowlist, enforced through Branchyard's egress\nproxy; see `docs/egress.md`. A connector grant adds the gateway's\nhost. A delegated child's is narrowed to its parent's."
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardEnforce"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether a local turn under `read-only` or `edit-worktree` must\nrefuse (`required`) when the Landlock file guard cannot hold, or\nrun with an advisory note (`best_effort`, the default); see\n`docs/modes.md#the-file-guard`. A delegated child inherits `required`\nand may not weaken it."
+            },
             "models": {
               "anyOf": [
                 {
@@ -1563,6 +1574,21 @@
               "additionalProperties": false
             }
           ]
+        },
+        "GuardEnforce": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "best_effort",
+              "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`."
+            },
+            {
+              "type": "string",
+              "const": "required",
+              "description": "Refuse to start the turn when the file guard cannot hold."
+            }
+          ],
+          "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host."
         },
         "ModelAccess": {
           "type": "object",
@@ -3197,6 +3223,17 @@
               ],
               "description": "Which hosts the harness may reach (`--network`): `open` (unset),\n`none`, or an allowlist, enforced through Branchyard's egress\nproxy; see `docs/egress.md`. A connector grant adds the gateway's\nhost. A delegated child's is narrowed to its parent's."
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardEnforce"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether a local turn under `read-only` or `edit-worktree` must\nrefuse (`required`) when the Landlock file guard cannot hold, or\nrun with an advisory note (`best_effort`, the default); see\n`docs/modes.md#the-file-guard`. A delegated child inherits `required`\nand may not weaken it."
+            },
             "models": {
               "anyOf": [
                 {
@@ -3517,6 +3554,21 @@
               "additionalProperties": false
             }
           ]
+        },
+        "GuardEnforce": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "best_effort",
+              "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`."
+            },
+            {
+              "type": "string",
+              "const": "required",
+              "description": "Refuse to start the turn when the file guard cannot hold."
+            }
+          ],
+          "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host."
         },
         "ModelAccess": {
           "type": "object",
@@ -7429,6 +7481,17 @@
               ],
               "description": "Which hosts the harness may reach (`--network`): `open` (unset),\n`none`, or an allowlist, enforced through Branchyard's egress\nproxy; see `docs/egress.md`. A connector grant adds the gateway's\nhost. A delegated child's is narrowed to its parent's."
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardEnforce"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether a local turn under `read-only` or `edit-worktree` must\nrefuse (`required`) when the Landlock file guard cannot hold, or\nrun with an advisory note (`best_effort`, the default); see\n`docs/modes.md#the-file-guard`. A delegated child inherits `required`\nand may not weaken it."
+            },
             "models": {
               "anyOf": [
                 {
@@ -7749,6 +7812,21 @@
               "additionalProperties": false
             }
           ]
+        },
+        "GuardEnforce": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "best_effort",
+              "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`."
+            },
+            {
+              "type": "string",
+              "const": "required",
+              "description": "Refuse to start the turn when the file guard cannot hold."
+            }
+          ],
+          "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host."
         },
         "ModelAccess": {
           "type": "object",
@@ -8407,6 +8485,17 @@
               ],
               "description": "Which hosts the harness may reach (`--network`): `open` (unset),\n`none`, or an allowlist, enforced through Branchyard's egress\nproxy; see `docs/egress.md`. A connector grant adds the gateway's\nhost. A delegated child's is narrowed to its parent's."
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardEnforce"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether a local turn under `read-only` or `edit-worktree` must\nrefuse (`required`) when the Landlock file guard cannot hold, or\nrun with an advisory note (`best_effort`, the default); see\n`docs/modes.md#the-file-guard`. A delegated child inherits `required`\nand may not weaken it."
+            },
             "models": {
               "anyOf": [
                 {
@@ -8727,6 +8816,21 @@
               "additionalProperties": false
             }
           ]
+        },
+        "GuardEnforce": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "best_effort",
+              "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`."
+            },
+            {
+              "type": "string",
+              "const": "required",
+              "description": "Refuse to start the turn when the file guard cannot hold."
+            }
+          ],
+          "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host."
         },
         "ModelAccess": {
           "type": "object",
@@ -15236,6 +15340,17 @@
               ],
               "description": "Which hosts the harness may reach (`--network`): `open` (unset),\n`none`, or an allowlist, enforced through Branchyard's egress\nproxy; see `docs/egress.md`. A connector grant adds the gateway's\nhost. A delegated child's is narrowed to its parent's."
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardEnforce"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether a local turn under `read-only` or `edit-worktree` must\nrefuse (`required`) when the Landlock file guard cannot hold, or\nrun with an advisory note (`best_effort`, the default); see\n`docs/modes.md#the-file-guard`. A delegated child inherits `required`\nand may not weaken it."
+            },
             "models": {
               "anyOf": [
                 {
@@ -15556,6 +15671,21 @@
               "additionalProperties": false
             }
           ]
+        },
+        "GuardEnforce": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "best_effort",
+              "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`."
+            },
+            {
+              "type": "string",
+              "const": "required",
+              "description": "Refuse to start the turn when the file guard cannot hold."
+            }
+          ],
+          "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host."
         },
         "ModelAccess": {
           "type": "object",
@@ -16818,6 +16948,17 @@
               ],
               "description": "Which hosts the harness may reach (`--network`): `open` (unset),\n`none`, or an allowlist, enforced through Branchyard's egress\nproxy; see `docs/egress.md`. A connector grant adds the gateway's\nhost. A delegated child's is narrowed to its parent's."
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardEnforce"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether a local turn under `read-only` or `edit-worktree` must\nrefuse (`required`) when the Landlock file guard cannot hold, or\nrun with an advisory note (`best_effort`, the default); see\n`docs/modes.md#the-file-guard`. A delegated child inherits `required`\nand may not weaken it."
+            },
             "models": {
               "anyOf": [
                 {
@@ -17138,6 +17279,21 @@
               "additionalProperties": false
             }
           ]
+        },
+        "GuardEnforce": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "best_effort",
+              "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`."
+            },
+            {
+              "type": "string",
+              "const": "required",
+              "description": "Refuse to start the turn when the file guard cannot hold."
+            }
+          ],
+          "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host."
         },
         "ModelAccess": {
           "type": "object",
@@ -18213,6 +18369,17 @@
               ],
               "description": "Which hosts the harness may reach (`--network`): `open` (unset),\n`none`, or an allowlist, enforced through Branchyard's egress\nproxy; see `docs/egress.md`. A connector grant adds the gateway's\nhost. A delegated child's is narrowed to its parent's."
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardEnforce"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether a local turn under `read-only` or `edit-worktree` must\nrefuse (`required`) when the Landlock file guard cannot hold, or\nrun with an advisory note (`best_effort`, the default); see\n`docs/modes.md#the-file-guard`. A delegated child inherits `required`\nand may not weaken it."
+            },
             "models": {
               "anyOf": [
                 {
@@ -18533,6 +18700,21 @@
               "additionalProperties": false
             }
           ]
+        },
+        "GuardEnforce": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "best_effort",
+              "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`."
+            },
+            {
+              "type": "string",
+              "const": "required",
+              "description": "Refuse to start the turn when the file guard cannot hold."
+            }
+          ],
+          "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host."
         },
         "ModelAccess": {
           "type": "object",
@@ -21967,6 +22149,12 @@
               "format": "double",
               "description": "The branch's own cost estimate, while a turn runs too (from the\nharness's usage as it comes); `None` when its harness has reported\nnone."
             },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows on this branch that failed to\npersist to the store (omitted when zero)."
+            },
             "subtree_cost_usd": {
               "type": "number",
               "format": "double",
@@ -22395,6 +22583,11 @@
                   },
                   "description": "Where it could write, and everything beneath."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`enforced`).",
+                  "default": "enforced"
+                },
                 "kind": {
                   "type": "string",
                   "const": "landlock"
@@ -22415,6 +22608,11 @@
                   "type": "string",
                   "description": "Why: no preset with a file scope, a sandbox, or a host without\nLandlock (and what it said)."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`advisory` when run unguarded, or\n`refused` when `required` blocked the turn).",
+                  "default": "advisory"
+                },
                 "kind": {
                   "type": "string",
                   "const": "none"
@@ -22427,7 +22625,7 @@
               "description": "Nothing below the harness held its writes, for this reason."
             }
           ],
-          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line and the `guard` field of `by\nls --json`, `by show --json` and `by inspect --json`. Serialized as an\nobject tagged by `kind`: `{\"kind\": \"landlock\", \"preset\", \"abi\",\n\"writable\"}` or `{\"kind\": \"none\", \"reason\"}`."
+          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line, `by log`'s `guard` event, and\nthe `guard` field of `by ls --json`, `by show --json` and `by inspect\n--json`. Serialized as an object tagged by `kind`: `{\"kind\": \"landlock\",\n\"preset\", \"abi\", \"writable\", \"enforcement\"}` or `{\"kind\": \"none\",\n\"reason\", \"enforcement\"}`."
         },
         "PolicyPreset": {
           "oneOf": [
@@ -22448,6 +22646,26 @@
             }
           ],
           "description": "A named permission policy that stands for explicit rules: usable\nwherever explicit rules are (`by run --permissions`, a rig seat's\n`permission_policy`, a server request's `policy.preset`,\n`[defaults] permissions`). See `docs/egress.md#permission-presets`.\n\nA preset's rules name tools only: it says which tools may run, not\nwhat they touch. A rule of its own may name both\n(`docs/egress.md#rules-that-name-arguments-and-paths`)."
+        },
+        "GuardEnforcement": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "enforced",
+              "description": "Landlock held the harness and its children to the preset's write scope."
+            },
+            {
+              "type": "string",
+              "const": "advisory",
+              "description": "No OS file guard held writes; the turn ran with an advisory note\n(or ran in a sandbox, or under a preset with no file scope)."
+            },
+            {
+              "type": "string",
+              "const": "refused",
+              "description": "File guard enforcement was `required`, the guard could not hold, and\nthe turn was refused before starting the harness."
+            }
+          ],
+          "description": "How a turn's file guard was applied (`enforced`, `advisory`, or `refused`)."
         },
         "CandidateInfo": {
           "type": "object",
@@ -23425,6 +23643,12 @@
               ],
               "description": "What held its harness to its permission preset's file scope on its\nlast turn: Landlock and where it could write, or nothing and why\n(`docs/modes.md#the-file-guard`). `None` until a turn has started\nits harness, and for a record from before it was kept.",
               "default": null
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows that failed to persist to the store\non turns of this branch; non-zero means token/cost totals may be incomplete."
             }
           },
           "required": [
@@ -23895,6 +24119,11 @@
                   },
                   "description": "Where it could write, and everything beneath."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`enforced`).",
+                  "default": "enforced"
+                },
                 "kind": {
                   "type": "string",
                   "const": "landlock"
@@ -23915,6 +24144,11 @@
                   "type": "string",
                   "description": "Why: no preset with a file scope, a sandbox, or a host without\nLandlock (and what it said)."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`advisory` when run unguarded, or\n`refused` when `required` blocked the turn).",
+                  "default": "advisory"
+                },
                 "kind": {
                   "type": "string",
                   "const": "none"
@@ -23927,7 +24161,7 @@
               "description": "Nothing below the harness held its writes, for this reason."
             }
           ],
-          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line and the `guard` field of `by\nls --json`, `by show --json` and `by inspect --json`. Serialized as an\nobject tagged by `kind`: `{\"kind\": \"landlock\", \"preset\", \"abi\",\n\"writable\"}` or `{\"kind\": \"none\", \"reason\"}`."
+          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line, `by log`'s `guard` event, and\nthe `guard` field of `by ls --json`, `by show --json` and `by inspect\n--json`. Serialized as an object tagged by `kind`: `{\"kind\": \"landlock\",\n\"preset\", \"abi\", \"writable\", \"enforcement\"}` or `{\"kind\": \"none\",\n\"reason\", \"enforcement\"}`."
         },
         "PolicyPreset": {
           "oneOf": [
@@ -23948,6 +24182,26 @@
             }
           ],
           "description": "A named permission policy that stands for explicit rules: usable\nwherever explicit rules are (`by run --permissions`, a rig seat's\n`permission_policy`, a server request's `policy.preset`,\n`[defaults] permissions`). See `docs/egress.md#permission-presets`.\n\nA preset's rules name tools only: it says which tools may run, not\nwhat they touch. A rule of its own may name both\n(`docs/egress.md#rules-that-name-arguments-and-paths`)."
+        },
+        "GuardEnforcement": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "enforced",
+              "description": "Landlock held the harness and its children to the preset's write scope."
+            },
+            {
+              "type": "string",
+              "const": "advisory",
+              "description": "No OS file guard held writes; the turn ran with an advisory note\n(or ran in a sandbox, or under a preset with no file scope)."
+            },
+            {
+              "type": "string",
+              "const": "refused",
+              "description": "File guard enforcement was `required`, the guard could not hold, and\nthe turn was refused before starting the harness."
+            }
+          ],
+          "description": "How a turn's file guard was applied (`enforced`, `advisory`, or `refused`)."
         },
         "Merged": {
           "type": "object",
@@ -24174,6 +24428,12 @@
               ],
               "format": "double",
               "description": "The branch's own cost estimate, while a turn runs too (from the\nharness's usage as it comes); `None` when its harness has reported\nnone."
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows on this branch that failed to\npersist to the store (omitted when zero)."
             },
             "subtree_cost_usd": {
               "type": "number",
@@ -25519,6 +25779,12 @@
               ],
               "description": "What held its harness to its permission preset's file scope on its\nlast turn: Landlock and where it could write, or nothing and why\n(`docs/modes.md#the-file-guard`). `None` until a turn has started\nits harness, and for a record from before it was kept.",
               "default": null
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows that failed to persist to the store\non turns of this branch; non-zero means token/cost totals may be incomplete."
             }
           },
           "required": [
@@ -25989,6 +26255,11 @@
                   },
                   "description": "Where it could write, and everything beneath."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`enforced`).",
+                  "default": "enforced"
+                },
                 "kind": {
                   "type": "string",
                   "const": "landlock"
@@ -26009,6 +26280,11 @@
                   "type": "string",
                   "description": "Why: no preset with a file scope, a sandbox, or a host without\nLandlock (and what it said)."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`advisory` when run unguarded, or\n`refused` when `required` blocked the turn).",
+                  "default": "advisory"
+                },
                 "kind": {
                   "type": "string",
                   "const": "none"
@@ -26021,7 +26297,7 @@
               "description": "Nothing below the harness held its writes, for this reason."
             }
           ],
-          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line and the `guard` field of `by\nls --json`, `by show --json` and `by inspect --json`. Serialized as an\nobject tagged by `kind`: `{\"kind\": \"landlock\", \"preset\", \"abi\",\n\"writable\"}` or `{\"kind\": \"none\", \"reason\"}`."
+          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line, `by log`'s `guard` event, and\nthe `guard` field of `by ls --json`, `by show --json` and `by inspect\n--json`. Serialized as an object tagged by `kind`: `{\"kind\": \"landlock\",\n\"preset\", \"abi\", \"writable\", \"enforcement\"}` or `{\"kind\": \"none\",\n\"reason\", \"enforcement\"}`."
         },
         "PolicyPreset": {
           "oneOf": [
@@ -26042,6 +26318,26 @@
             }
           ],
           "description": "A named permission policy that stands for explicit rules: usable\nwherever explicit rules are (`by run --permissions`, a rig seat's\n`permission_policy`, a server request's `policy.preset`,\n`[defaults] permissions`). See `docs/egress.md#permission-presets`.\n\nA preset's rules name tools only: it says which tools may run, not\nwhat they touch. A rule of its own may name both\n(`docs/egress.md#rules-that-name-arguments-and-paths`)."
+        },
+        "GuardEnforcement": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "enforced",
+              "description": "Landlock held the harness and its children to the preset's write scope."
+            },
+            {
+              "type": "string",
+              "const": "advisory",
+              "description": "No OS file guard held writes; the turn ran with an advisory note\n(or ran in a sandbox, or under a preset with no file scope)."
+            },
+            {
+              "type": "string",
+              "const": "refused",
+              "description": "File guard enforcement was `required`, the guard could not hold, and\nthe turn was refused before starting the harness."
+            }
+          ],
+          "description": "How a turn's file guard was applied (`enforced`, `advisory`, or `refused`)."
         },
         "Merged": {
           "type": "object",
@@ -26268,6 +26564,12 @@
               ],
               "format": "double",
               "description": "The branch's own cost estimate, while a turn runs too (from the\nharness's usage as it comes); `None` when its harness has reported\nnone."
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows on this branch that failed to\npersist to the store (omitted when zero)."
             },
             "subtree_cost_usd": {
               "type": "number",
@@ -27644,6 +27946,12 @@
               ],
               "description": "What held its harness to its permission preset's file scope on its\nlast turn: Landlock and where it could write, or nothing and why\n(`docs/modes.md#the-file-guard`). `None` until a turn has started\nits harness, and for a record from before it was kept.",
               "default": null
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows that failed to persist to the store\non turns of this branch; non-zero means token/cost totals may be incomplete."
             }
           },
           "required": [
@@ -28114,6 +28422,11 @@
                   },
                   "description": "Where it could write, and everything beneath."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`enforced`).",
+                  "default": "enforced"
+                },
                 "kind": {
                   "type": "string",
                   "const": "landlock"
@@ -28134,6 +28447,11 @@
                   "type": "string",
                   "description": "Why: no preset with a file scope, a sandbox, or a host without\nLandlock (and what it said)."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`advisory` when run unguarded, or\n`refused` when `required` blocked the turn).",
+                  "default": "advisory"
+                },
                 "kind": {
                   "type": "string",
                   "const": "none"
@@ -28146,7 +28464,7 @@
               "description": "Nothing below the harness held its writes, for this reason."
             }
           ],
-          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line and the `guard` field of `by\nls --json`, `by show --json` and `by inspect --json`. Serialized as an\nobject tagged by `kind`: `{\"kind\": \"landlock\", \"preset\", \"abi\",\n\"writable\"}` or `{\"kind\": \"none\", \"reason\"}`."
+          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line, `by log`'s `guard` event, and\nthe `guard` field of `by ls --json`, `by show --json` and `by inspect\n--json`. Serialized as an object tagged by `kind`: `{\"kind\": \"landlock\",\n\"preset\", \"abi\", \"writable\", \"enforcement\"}` or `{\"kind\": \"none\",\n\"reason\", \"enforcement\"}`."
         },
         "PolicyPreset": {
           "oneOf": [
@@ -28167,6 +28485,26 @@
             }
           ],
           "description": "A named permission policy that stands for explicit rules: usable\nwherever explicit rules are (`by run --permissions`, a rig seat's\n`permission_policy`, a server request's `policy.preset`,\n`[defaults] permissions`). See `docs/egress.md#permission-presets`.\n\nA preset's rules name tools only: it says which tools may run, not\nwhat they touch. A rule of its own may name both\n(`docs/egress.md#rules-that-name-arguments-and-paths`)."
+        },
+        "GuardEnforcement": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "enforced",
+              "description": "Landlock held the harness and its children to the preset's write scope."
+            },
+            {
+              "type": "string",
+              "const": "advisory",
+              "description": "No OS file guard held writes; the turn ran with an advisory note\n(or ran in a sandbox, or under a preset with no file scope)."
+            },
+            {
+              "type": "string",
+              "const": "refused",
+              "description": "File guard enforcement was `required`, the guard could not hold, and\nthe turn was refused before starting the harness."
+            }
+          ],
+          "description": "How a turn's file guard was applied (`enforced`, `advisory`, or `refused`)."
         },
         "Merged": {
           "type": "object",
@@ -28393,6 +28731,12 @@
               ],
               "format": "double",
               "description": "The branch's own cost estimate, while a turn runs too (from the\nharness's usage as it comes); `None` when its harness has reported\nnone."
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows on this branch that failed to\npersist to the store (omitted when zero)."
             },
             "subtree_cost_usd": {
               "type": "number",
@@ -31306,6 +31650,17 @@
               ],
               "description": "Which hosts the harness may reach (`--network`): `open` (unset),\n`none`, or an allowlist, enforced through Branchyard's egress\nproxy; see `docs/egress.md`. A connector grant adds the gateway's\nhost. A delegated child's is narrowed to its parent's."
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardEnforce"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether a local turn under `read-only` or `edit-worktree` must\nrefuse (`required`) when the Landlock file guard cannot hold, or\nrun with an advisory note (`best_effort`, the default); see\n`docs/modes.md#the-file-guard`. A delegated child inherits `required`\nand may not weaken it."
+            },
             "models": {
               "anyOf": [
                 {
@@ -31626,6 +31981,21 @@
               "additionalProperties": false
             }
           ]
+        },
+        "GuardEnforce": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "best_effort",
+              "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`."
+            },
+            {
+              "type": "string",
+              "const": "required",
+              "description": "Refuse to start the turn when the file guard cannot hold."
+            }
+          ],
+          "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host."
         },
         "ModelAccess": {
           "type": "object",
@@ -35530,6 +35900,12 @@
               ],
               "description": "What held its harness to its permission preset's file scope on its\nlast turn: Landlock and where it could write, or nothing and why\n(`docs/modes.md#the-file-guard`). `None` until a turn has started\nits harness, and for a record from before it was kept.",
               "default": null
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows that failed to persist to the store\non turns of this branch; non-zero means token/cost totals may be incomplete."
             }
           },
           "required": [
@@ -36000,6 +36376,11 @@
                   },
                   "description": "Where it could write, and everything beneath."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`enforced`).",
+                  "default": "enforced"
+                },
                 "kind": {
                   "type": "string",
                   "const": "landlock"
@@ -36020,6 +36401,11 @@
                   "type": "string",
                   "description": "Why: no preset with a file scope, a sandbox, or a host without\nLandlock (and what it said)."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`advisory` when run unguarded, or\n`refused` when `required` blocked the turn).",
+                  "default": "advisory"
+                },
                 "kind": {
                   "type": "string",
                   "const": "none"
@@ -36032,7 +36418,7 @@
               "description": "Nothing below the harness held its writes, for this reason."
             }
           ],
-          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line and the `guard` field of `by\nls --json`, `by show --json` and `by inspect --json`. Serialized as an\nobject tagged by `kind`: `{\"kind\": \"landlock\", \"preset\", \"abi\",\n\"writable\"}` or `{\"kind\": \"none\", \"reason\"}`."
+          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line, `by log`'s `guard` event, and\nthe `guard` field of `by ls --json`, `by show --json` and `by inspect\n--json`. Serialized as an object tagged by `kind`: `{\"kind\": \"landlock\",\n\"preset\", \"abi\", \"writable\", \"enforcement\"}` or `{\"kind\": \"none\",\n\"reason\", \"enforcement\"}`."
         },
         "PolicyPreset": {
           "oneOf": [
@@ -36053,6 +36439,26 @@
             }
           ],
           "description": "A named permission policy that stands for explicit rules: usable\nwherever explicit rules are (`by run --permissions`, a rig seat's\n`permission_policy`, a server request's `policy.preset`,\n`[defaults] permissions`). See `docs/egress.md#permission-presets`.\n\nA preset's rules name tools only: it says which tools may run, not\nwhat they touch. A rule of its own may name both\n(`docs/egress.md#rules-that-name-arguments-and-paths`)."
+        },
+        "GuardEnforcement": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "enforced",
+              "description": "Landlock held the harness and its children to the preset's write scope."
+            },
+            {
+              "type": "string",
+              "const": "advisory",
+              "description": "No OS file guard held writes; the turn ran with an advisory note\n(or ran in a sandbox, or under a preset with no file scope)."
+            },
+            {
+              "type": "string",
+              "const": "refused",
+              "description": "File guard enforcement was `required`, the guard could not hold, and\nthe turn was refused before starting the harness."
+            }
+          ],
+          "description": "How a turn's file guard was applied (`enforced`, `advisory`, or `refused`)."
         },
         "Merged": {
           "type": "object",
@@ -36279,6 +36685,12 @@
               ],
               "format": "double",
               "description": "The branch's own cost estimate, while a turn runs too (from the\nharness's usage as it comes); `None` when its harness has reported\nnone."
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows on this branch that failed to\npersist to the store (omitted when zero)."
             },
             "subtree_cost_usd": {
               "type": "number",
@@ -39587,6 +39999,19 @@
             {
               "type": "object",
               "properties": {
+                "guard": {
+                  "$ref": "#/$defs/Guard"
+                }
+              },
+              "required": [
+                "guard"
+              ],
+              "additionalProperties": false,
+              "description": "The turn's file guard state and enforcement (`enforced`, `advisory`,\nor `refused`). See [`Guard`] and `docs/modes.md#the-file-guard`."
+            },
+            {
+              "type": "object",
+              "properties": {
                 "skill": {
                   "$ref": "#/$defs/SkillActivity"
                 }
@@ -43882,6 +44307,112 @@
           ],
           "description": "How a turn's egress policy was applied."
         },
+        "Guard": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "preset": {
+                  "$ref": "#/$defs/PolicyPreset",
+                  "description": "The preset whose scope it is."
+                },
+                "abi": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "description": "The kernel's Landlock ABI version."
+                },
+                "writable": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Where it could write, and everything beneath."
+                },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`enforced`).",
+                  "default": "enforced"
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "landlock"
+                }
+              },
+              "required": [
+                "kind",
+                "preset",
+                "abi",
+                "writable"
+              ],
+              "description": "Landlock held the harness, and every process it started, to writing\nbeneath `writable` only."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "description": "Why: no preset with a file scope, a sandbox, or a host without\nLandlock (and what it said)."
+                },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`advisory` when run unguarded, or\n`refused` when `required` blocked the turn).",
+                  "default": "advisory"
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "none"
+                }
+              },
+              "required": [
+                "kind",
+                "reason"
+              ],
+              "description": "Nothing below the harness held its writes, for this reason."
+            }
+          ],
+          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line, `by log`'s `guard` event, and\nthe `guard` field of `by ls --json`, `by show --json` and `by inspect\n--json`. Serialized as an object tagged by `kind`: `{\"kind\": \"landlock\",\n\"preset\", \"abi\", \"writable\", \"enforcement\"}` or `{\"kind\": \"none\",\n\"reason\", \"enforcement\"}`."
+        },
+        "PolicyPreset": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "read-only",
+              "description": "Read and search; edits, commands and the web denied. The policy a\nplanning turn runs under ([`crate::read_only_policy`])."
+            },
+            {
+              "type": "string",
+              "const": "edit-worktree",
+              "description": "Read, search and edit files; commands and the web denied."
+            },
+            {
+              "type": "string",
+              "const": "full",
+              "description": "Everything allowed, as `--yes`."
+            }
+          ],
+          "description": "A named permission policy that stands for explicit rules: usable\nwherever explicit rules are (`by run --permissions`, a rig seat's\n`permission_policy`, a server request's `policy.preset`,\n`[defaults] permissions`). See `docs/egress.md#permission-presets`.\n\nA preset's rules name tools only: it says which tools may run, not\nwhat they touch. A rule of its own may name both\n(`docs/egress.md#rules-that-name-arguments-and-paths`)."
+        },
+        "GuardEnforcement": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "enforced",
+              "description": "Landlock held the harness and its children to the preset's write scope."
+            },
+            {
+              "type": "string",
+              "const": "advisory",
+              "description": "No OS file guard held writes; the turn ran with an advisory note\n(or ran in a sandbox, or under a preset with no file scope)."
+            },
+            {
+              "type": "string",
+              "const": "refused",
+              "description": "File guard enforcement was `required`, the guard could not hold, and\nthe turn was refused before starting the harness."
+            }
+          ],
+          "description": "How a turn's file guard was applied (`enforced`, `advisory`, or `refused`)."
+        },
         "SkillActivity": {
           "oneOf": [
             {
@@ -44854,6 +45385,26 @@
           ],
           "description": "A call's tokens."
         },
+        "UsageState": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "reported",
+              "description": "The upstream response reported complete token usage (or no generation\ntokens were expected, such as a model listing or error response)."
+            },
+            {
+              "type": "string",
+              "const": "partial",
+              "description": "The upstream response reported partial token usage (for example a cut-off\nstream or a single-sided usage object)."
+            },
+            {
+              "type": "string",
+              "const": "absent",
+              "description": "The upstream response carried no token usage."
+            }
+          ],
+          "description": "Whether an upstream model response reported token usage."
+        },
         "Interception": {
           "type": "object",
           "properties": {
@@ -45002,6 +45553,10 @@
                   "type": "null"
                 }
               ]
+            },
+            "usage_state": {
+              "$ref": "#/$defs/UsageState",
+              "description": "Whether the upstream response reported complete (`reported`), partial\n(`partial`), or absent (`absent`) token usage."
             },
             "cost_usd": {
               "type": [
@@ -46126,6 +46681,19 @@
             {
               "type": "object",
               "properties": {
+                "guard": {
+                  "$ref": "#/$defs/Guard"
+                }
+              },
+              "required": [
+                "guard"
+              ],
+              "additionalProperties": false,
+              "description": "The turn's file guard state and enforcement (`enforced`, `advisory`,\nor `refused`). See [`Guard`] and `docs/modes.md#the-file-guard`."
+            },
+            {
+              "type": "object",
+              "properties": {
                 "skill": {
                   "$ref": "#/$defs/SkillActivity"
                 }
@@ -50421,6 +50989,112 @@
           ],
           "description": "How a turn's egress policy was applied."
         },
+        "Guard": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "preset": {
+                  "$ref": "#/$defs/PolicyPreset",
+                  "description": "The preset whose scope it is."
+                },
+                "abi": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "description": "The kernel's Landlock ABI version."
+                },
+                "writable": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Where it could write, and everything beneath."
+                },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`enforced`).",
+                  "default": "enforced"
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "landlock"
+                }
+              },
+              "required": [
+                "kind",
+                "preset",
+                "abi",
+                "writable"
+              ],
+              "description": "Landlock held the harness, and every process it started, to writing\nbeneath `writable` only."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "description": "Why: no preset with a file scope, a sandbox, or a host without\nLandlock (and what it said)."
+                },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`advisory` when run unguarded, or\n`refused` when `required` blocked the turn).",
+                  "default": "advisory"
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "none"
+                }
+              },
+              "required": [
+                "kind",
+                "reason"
+              ],
+              "description": "Nothing below the harness held its writes, for this reason."
+            }
+          ],
+          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line, `by log`'s `guard` event, and\nthe `guard` field of `by ls --json`, `by show --json` and `by inspect\n--json`. Serialized as an object tagged by `kind`: `{\"kind\": \"landlock\",\n\"preset\", \"abi\", \"writable\", \"enforcement\"}` or `{\"kind\": \"none\",\n\"reason\", \"enforcement\"}`."
+        },
+        "PolicyPreset": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "read-only",
+              "description": "Read and search; edits, commands and the web denied. The policy a\nplanning turn runs under ([`crate::read_only_policy`])."
+            },
+            {
+              "type": "string",
+              "const": "edit-worktree",
+              "description": "Read, search and edit files; commands and the web denied."
+            },
+            {
+              "type": "string",
+              "const": "full",
+              "description": "Everything allowed, as `--yes`."
+            }
+          ],
+          "description": "A named permission policy that stands for explicit rules: usable\nwherever explicit rules are (`by run --permissions`, a rig seat's\n`permission_policy`, a server request's `policy.preset`,\n`[defaults] permissions`). See `docs/egress.md#permission-presets`.\n\nA preset's rules name tools only: it says which tools may run, not\nwhat they touch. A rule of its own may name both\n(`docs/egress.md#rules-that-name-arguments-and-paths`)."
+        },
+        "GuardEnforcement": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "enforced",
+              "description": "Landlock held the harness and its children to the preset's write scope."
+            },
+            {
+              "type": "string",
+              "const": "advisory",
+              "description": "No OS file guard held writes; the turn ran with an advisory note\n(or ran in a sandbox, or under a preset with no file scope)."
+            },
+            {
+              "type": "string",
+              "const": "refused",
+              "description": "File guard enforcement was `required`, the guard could not hold, and\nthe turn was refused before starting the harness."
+            }
+          ],
+          "description": "How a turn's file guard was applied (`enforced`, `advisory`, or `refused`)."
+        },
         "SkillActivity": {
           "oneOf": [
             {
@@ -51393,6 +52067,26 @@
           ],
           "description": "A call's tokens."
         },
+        "UsageState": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "reported",
+              "description": "The upstream response reported complete token usage (or no generation\ntokens were expected, such as a model listing or error response)."
+            },
+            {
+              "type": "string",
+              "const": "partial",
+              "description": "The upstream response reported partial token usage (for example a cut-off\nstream or a single-sided usage object)."
+            },
+            {
+              "type": "string",
+              "const": "absent",
+              "description": "The upstream response carried no token usage."
+            }
+          ],
+          "description": "Whether an upstream model response reported token usage."
+        },
         "Interception": {
           "type": "object",
           "properties": {
@@ -51541,6 +52235,10 @@
                   "type": "null"
                 }
               ]
+            },
+            "usage_state": {
+              "$ref": "#/$defs/UsageState",
+              "description": "Whether the upstream response reported complete (`reported`), partial\n(`partial`), or absent (`absent`) token usage."
             },
             "cost_usd": {
               "type": [
@@ -52175,6 +52873,12 @@
               ],
               "description": "What held its harness to its permission preset's file scope on its\nlast turn: Landlock and where it could write, or nothing and why\n(`docs/modes.md#the-file-guard`). `None` until a turn has started\nits harness, and for a record from before it was kept.",
               "default": null
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows that failed to persist to the store\non turns of this branch; non-zero means token/cost totals may be incomplete."
             }
           },
           "required": [
@@ -52645,6 +53349,11 @@
                   },
                   "description": "Where it could write, and everything beneath."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`enforced`).",
+                  "default": "enforced"
+                },
                 "kind": {
                   "type": "string",
                   "const": "landlock"
@@ -52665,6 +53374,11 @@
                   "type": "string",
                   "description": "Why: no preset with a file scope, a sandbox, or a host without\nLandlock (and what it said)."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`advisory` when run unguarded, or\n`refused` when `required` blocked the turn).",
+                  "default": "advisory"
+                },
                 "kind": {
                   "type": "string",
                   "const": "none"
@@ -52677,7 +53391,7 @@
               "description": "Nothing below the harness held its writes, for this reason."
             }
           ],
-          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line and the `guard` field of `by\nls --json`, `by show --json` and `by inspect --json`. Serialized as an\nobject tagged by `kind`: `{\"kind\": \"landlock\", \"preset\", \"abi\",\n\"writable\"}` or `{\"kind\": \"none\", \"reason\"}`."
+          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line, `by log`'s `guard` event, and\nthe `guard` field of `by ls --json`, `by show --json` and `by inspect\n--json`. Serialized as an object tagged by `kind`: `{\"kind\": \"landlock\",\n\"preset\", \"abi\", \"writable\", \"enforcement\"}` or `{\"kind\": \"none\",\n\"reason\", \"enforcement\"}`."
         },
         "PolicyPreset": {
           "oneOf": [
@@ -52698,6 +53412,26 @@
             }
           ],
           "description": "A named permission policy that stands for explicit rules: usable\nwherever explicit rules are (`by run --permissions`, a rig seat's\n`permission_policy`, a server request's `policy.preset`,\n`[defaults] permissions`). See `docs/egress.md#permission-presets`.\n\nA preset's rules name tools only: it says which tools may run, not\nwhat they touch. A rule of its own may name both\n(`docs/egress.md#rules-that-name-arguments-and-paths`)."
+        },
+        "GuardEnforcement": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "enforced",
+              "description": "Landlock held the harness and its children to the preset's write scope."
+            },
+            {
+              "type": "string",
+              "const": "advisory",
+              "description": "No OS file guard held writes; the turn ran with an advisory note\n(or ran in a sandbox, or under a preset with no file scope)."
+            },
+            {
+              "type": "string",
+              "const": "refused",
+              "description": "File guard enforcement was `required`, the guard could not hold, and\nthe turn was refused before starting the harness."
+            }
+          ],
+          "description": "How a turn's file guard was applied (`enforced`, `advisory`, or `refused`)."
         }
       }
     },
@@ -53130,6 +53864,12 @@
               ],
               "description": "What held its harness to its permission preset's file scope on its\nlast turn: Landlock and where it could write, or nothing and why\n(`docs/modes.md#the-file-guard`). `None` until a turn has started\nits harness, and for a record from before it was kept.",
               "default": null
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows that failed to persist to the store\non turns of this branch; non-zero means token/cost totals may be incomplete."
             }
           },
           "required": [
@@ -53600,6 +54340,11 @@
                   },
                   "description": "Where it could write, and everything beneath."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`enforced`).",
+                  "default": "enforced"
+                },
                 "kind": {
                   "type": "string",
                   "const": "landlock"
@@ -53620,6 +54365,11 @@
                   "type": "string",
                   "description": "Why: no preset with a file scope, a sandbox, or a host without\nLandlock (and what it said)."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`advisory` when run unguarded, or\n`refused` when `required` blocked the turn).",
+                  "default": "advisory"
+                },
                 "kind": {
                   "type": "string",
                   "const": "none"
@@ -53632,7 +54382,7 @@
               "description": "Nothing below the harness held its writes, for this reason."
             }
           ],
-          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line and the `guard` field of `by\nls --json`, `by show --json` and `by inspect --json`. Serialized as an\nobject tagged by `kind`: `{\"kind\": \"landlock\", \"preset\", \"abi\",\n\"writable\"}` or `{\"kind\": \"none\", \"reason\"}`."
+          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line, `by log`'s `guard` event, and\nthe `guard` field of `by ls --json`, `by show --json` and `by inspect\n--json`. Serialized as an object tagged by `kind`: `{\"kind\": \"landlock\",\n\"preset\", \"abi\", \"writable\", \"enforcement\"}` or `{\"kind\": \"none\",\n\"reason\", \"enforcement\"}`."
         },
         "PolicyPreset": {
           "oneOf": [
@@ -53653,6 +54403,26 @@
             }
           ],
           "description": "A named permission policy that stands for explicit rules: usable\nwherever explicit rules are (`by run --permissions`, a rig seat's\n`permission_policy`, a server request's `policy.preset`,\n`[defaults] permissions`). See `docs/egress.md#permission-presets`.\n\nA preset's rules name tools only: it says which tools may run, not\nwhat they touch. A rule of its own may name both\n(`docs/egress.md#rules-that-name-arguments-and-paths`)."
+        },
+        "GuardEnforcement": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "enforced",
+              "description": "Landlock held the harness and its children to the preset's write scope."
+            },
+            {
+              "type": "string",
+              "const": "advisory",
+              "description": "No OS file guard held writes; the turn ran with an advisory note\n(or ran in a sandbox, or under a preset with no file scope)."
+            },
+            {
+              "type": "string",
+              "const": "refused",
+              "description": "File guard enforcement was `required`, the guard could not hold, and\nthe turn was refused before starting the harness."
+            }
+          ],
+          "description": "How a turn's file guard was applied (`enforced`, `advisory`, or `refused`)."
         },
         "Merged": {
           "type": "object",
@@ -53879,6 +54649,12 @@
               ],
               "format": "double",
               "description": "The branch's own cost estimate, while a turn runs too (from the\nharness's usage as it comes); `None` when its harness has reported\nnone."
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows on this branch that failed to\npersist to the store (omitted when zero)."
             },
             "subtree_cost_usd": {
               "type": "number",
@@ -56583,6 +57359,12 @@
           ],
           "description": "What held its harness to its permission preset's file scope on its\nlast turn: Landlock and where it could write, or nothing and why\n(`docs/modes.md#the-file-guard`). `None` until a turn has started\nits harness, and for a record from before it was kept.",
           "default": null
+        },
+        "usage_gaps": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Number of model gateway usage rows that failed to persist to the store\non turns of this branch; non-zero means token/cost totals may be incomplete."
         }
       },
       "required": [
@@ -57055,6 +57837,11 @@
                   },
                   "description": "Where it could write, and everything beneath."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`enforced`).",
+                  "default": "enforced"
+                },
                 "kind": {
                   "type": "string",
                   "const": "landlock"
@@ -57075,6 +57862,11 @@
                   "type": "string",
                   "description": "Why: no preset with a file scope, a sandbox, or a host without\nLandlock (and what it said)."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`advisory` when run unguarded, or\n`refused` when `required` blocked the turn).",
+                  "default": "advisory"
+                },
                 "kind": {
                   "type": "string",
                   "const": "none"
@@ -57087,7 +57879,7 @@
               "description": "Nothing below the harness held its writes, for this reason."
             }
           ],
-          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line and the `guard` field of `by\nls --json`, `by show --json` and `by inspect --json`. Serialized as an\nobject tagged by `kind`: `{\"kind\": \"landlock\", \"preset\", \"abi\",\n\"writable\"}` or `{\"kind\": \"none\", \"reason\"}`."
+          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line, `by log`'s `guard` event, and\nthe `guard` field of `by ls --json`, `by show --json` and `by inspect\n--json`. Serialized as an object tagged by `kind`: `{\"kind\": \"landlock\",\n\"preset\", \"abi\", \"writable\", \"enforcement\"}` or `{\"kind\": \"none\",\n\"reason\", \"enforcement\"}`."
         },
         "PolicyPreset": {
           "oneOf": [
@@ -57108,6 +57900,26 @@
             }
           ],
           "description": "A named permission policy that stands for explicit rules: usable\nwherever explicit rules are (`by run --permissions`, a rig seat's\n`permission_policy`, a server request's `policy.preset`,\n`[defaults] permissions`). See `docs/egress.md#permission-presets`.\n\nA preset's rules name tools only: it says which tools may run, not\nwhat they touch. A rule of its own may name both\n(`docs/egress.md#rules-that-name-arguments-and-paths`)."
+        },
+        "GuardEnforcement": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "enforced",
+              "description": "Landlock held the harness and its children to the preset's write scope."
+            },
+            {
+              "type": "string",
+              "const": "advisory",
+              "description": "No OS file guard held writes; the turn ran with an advisory note\n(or ran in a sandbox, or under a preset with no file scope)."
+            },
+            {
+              "type": "string",
+              "const": "refused",
+              "description": "File guard enforcement was `required`, the guard could not hold, and\nthe turn was refused before starting the harness."
+            }
+          ],
+          "description": "How a turn's file guard was applied (`enforced`, `advisory`, or `refused`)."
         }
       }
     },
@@ -57194,6 +58006,12 @@
           ],
           "format": "double",
           "description": "The branch's own cost estimate, while a turn runs too (from the\nharness's usage as it comes); `None` when its harness has reported\nnone."
+        },
+        "usage_gaps": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Number of model gateway usage rows on this branch that failed to\npersist to the store (omitted when zero)."
         },
         "subtree_cost_usd": {
           "type": "number",
@@ -57625,6 +58443,11 @@
                   },
                   "description": "Where it could write, and everything beneath."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`enforced`).",
+                  "default": "enforced"
+                },
                 "kind": {
                   "type": "string",
                   "const": "landlock"
@@ -57645,6 +58468,11 @@
                   "type": "string",
                   "description": "Why: no preset with a file scope, a sandbox, or a host without\nLandlock (and what it said)."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`advisory` when run unguarded, or\n`refused` when `required` blocked the turn).",
+                  "default": "advisory"
+                },
                 "kind": {
                   "type": "string",
                   "const": "none"
@@ -57657,7 +58485,7 @@
               "description": "Nothing below the harness held its writes, for this reason."
             }
           ],
-          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line and the `guard` field of `by\nls --json`, `by show --json` and `by inspect --json`. Serialized as an\nobject tagged by `kind`: `{\"kind\": \"landlock\", \"preset\", \"abi\",\n\"writable\"}` or `{\"kind\": \"none\", \"reason\"}`."
+          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line, `by log`'s `guard` event, and\nthe `guard` field of `by ls --json`, `by show --json` and `by inspect\n--json`. Serialized as an object tagged by `kind`: `{\"kind\": \"landlock\",\n\"preset\", \"abi\", \"writable\", \"enforcement\"}` or `{\"kind\": \"none\",\n\"reason\", \"enforcement\"}`."
         },
         "PolicyPreset": {
           "oneOf": [
@@ -57678,6 +58506,26 @@
             }
           ],
           "description": "A named permission policy that stands for explicit rules: usable\nwherever explicit rules are (`by run --permissions`, a rig seat's\n`permission_policy`, a server request's `policy.preset`,\n`[defaults] permissions`). See `docs/egress.md#permission-presets`.\n\nA preset's rules name tools only: it says which tools may run, not\nwhat they touch. A rule of its own may name both\n(`docs/egress.md#rules-that-name-arguments-and-paths`)."
+        },
+        "GuardEnforcement": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "enforced",
+              "description": "Landlock held the harness and its children to the preset's write scope."
+            },
+            {
+              "type": "string",
+              "const": "advisory",
+              "description": "No OS file guard held writes; the turn ran with an advisory note\n(or ran in a sandbox, or under a preset with no file scope)."
+            },
+            {
+              "type": "string",
+              "const": "refused",
+              "description": "File guard enforcement was `required`, the guard could not hold, and\nthe turn was refused before starting the harness."
+            }
+          ],
+          "description": "How a turn's file guard was applied (`enforced`, `advisory`, or `refused`)."
         },
         "CandidateInfo": {
           "type": "object",
@@ -58313,6 +59161,12 @@
               ],
               "description": "What held its harness to its permission preset's file scope on its\nlast turn: Landlock and where it could write, or nothing and why\n(`docs/modes.md#the-file-guard`). `None` until a turn has started\nits harness, and for a record from before it was kept.",
               "default": null
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows that failed to persist to the store\non turns of this branch; non-zero means token/cost totals may be incomplete."
             }
           },
           "required": [
@@ -58783,6 +59637,11 @@
                   },
                   "description": "Where it could write, and everything beneath."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`enforced`).",
+                  "default": "enforced"
+                },
                 "kind": {
                   "type": "string",
                   "const": "landlock"
@@ -58803,6 +59662,11 @@
                   "type": "string",
                   "description": "Why: no preset with a file scope, a sandbox, or a host without\nLandlock (and what it said)."
                 },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`advisory` when run unguarded, or\n`refused` when `required` blocked the turn).",
+                  "default": "advisory"
+                },
                 "kind": {
                   "type": "string",
                   "const": "none"
@@ -58815,7 +59679,7 @@
               "description": "Nothing below the harness held its writes, for this reason."
             }
           ],
-          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line and the `guard` field of `by\nls --json`, `by show --json` and `by inspect --json`. Serialized as an\nobject tagged by `kind`: `{\"kind\": \"landlock\", \"preset\", \"abi\",\n\"writable\"}` or `{\"kind\": \"none\", \"reason\"}`."
+          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line, `by log`'s `guard` event, and\nthe `guard` field of `by ls --json`, `by show --json` and `by inspect\n--json`. Serialized as an object tagged by `kind`: `{\"kind\": \"landlock\",\n\"preset\", \"abi\", \"writable\", \"enforcement\"}` or `{\"kind\": \"none\",\n\"reason\", \"enforcement\"}`."
         },
         "PolicyPreset": {
           "oneOf": [
@@ -58836,6 +59700,26 @@
             }
           ],
           "description": "A named permission policy that stands for explicit rules: usable\nwherever explicit rules are (`by run --permissions`, a rig seat's\n`permission_policy`, a server request's `policy.preset`,\n`[defaults] permissions`). See `docs/egress.md#permission-presets`.\n\nA preset's rules name tools only: it says which tools may run, not\nwhat they touch. A rule of its own may name both\n(`docs/egress.md#rules-that-name-arguments-and-paths`)."
+        },
+        "GuardEnforcement": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "enforced",
+              "description": "Landlock held the harness and its children to the preset's write scope."
+            },
+            {
+              "type": "string",
+              "const": "advisory",
+              "description": "No OS file guard held writes; the turn ran with an advisory note\n(or ran in a sandbox, or under a preset with no file scope)."
+            },
+            {
+              "type": "string",
+              "const": "refused",
+              "description": "File guard enforcement was `required`, the guard could not hold, and\nthe turn was refused before starting the harness."
+            }
+          ],
+          "description": "How a turn's file guard was applied (`enforced`, `advisory`, or `refused`)."
         }
       }
     },
@@ -59514,6 +60398,19 @@
               ],
               "additionalProperties": false,
               "description": "The turn's egress policy and how it was applied, and each\ndestination the egress proxy allowed or denied. See\n[`EgressActivity`] and `docs/egress.md`."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "guard": {
+                  "$ref": "#/$defs/Guard"
+                }
+              },
+              "required": [
+                "guard"
+              ],
+              "additionalProperties": false,
+              "description": "The turn's file guard state and enforcement (`enforced`, `advisory`,\nor `refused`). See [`Guard`] and `docs/modes.md#the-file-guard`."
             },
             {
               "type": "object",
@@ -63813,6 +64710,112 @@
           ],
           "description": "How a turn's egress policy was applied."
         },
+        "Guard": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "preset": {
+                  "$ref": "#/$defs/PolicyPreset",
+                  "description": "The preset whose scope it is."
+                },
+                "abi": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "description": "The kernel's Landlock ABI version."
+                },
+                "writable": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Where it could write, and everything beneath."
+                },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`enforced`).",
+                  "default": "enforced"
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "landlock"
+                }
+              },
+              "required": [
+                "kind",
+                "preset",
+                "abi",
+                "writable"
+              ],
+              "description": "Landlock held the harness, and every process it started, to writing\nbeneath `writable` only."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "description": "Why: no preset with a file scope, a sandbox, or a host without\nLandlock (and what it said)."
+                },
+                "enforcement": {
+                  "$ref": "#/$defs/GuardEnforcement",
+                  "description": "How enforcement applied (`advisory` when run unguarded, or\n`refused` when `required` blocked the turn).",
+                  "default": "advisory"
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "none"
+                }
+              },
+              "required": [
+                "kind",
+                "reason"
+              ],
+              "description": "Nothing below the harness held its writes, for this reason."
+            }
+          ],
+          "description": "What held a branch's harness to its permission preset's file scope on\nits last turn: `by show`'s `guard` line, `by log`'s `guard` event, and\nthe `guard` field of `by ls --json`, `by show --json` and `by inspect\n--json`. Serialized as an object tagged by `kind`: `{\"kind\": \"landlock\",\n\"preset\", \"abi\", \"writable\", \"enforcement\"}` or `{\"kind\": \"none\",\n\"reason\", \"enforcement\"}`."
+        },
+        "PolicyPreset": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "read-only",
+              "description": "Read and search; edits, commands and the web denied. The policy a\nplanning turn runs under ([`crate::read_only_policy`])."
+            },
+            {
+              "type": "string",
+              "const": "edit-worktree",
+              "description": "Read, search and edit files; commands and the web denied."
+            },
+            {
+              "type": "string",
+              "const": "full",
+              "description": "Everything allowed, as `--yes`."
+            }
+          ],
+          "description": "A named permission policy that stands for explicit rules: usable\nwherever explicit rules are (`by run --permissions`, a rig seat's\n`permission_policy`, a server request's `policy.preset`,\n`[defaults] permissions`). See `docs/egress.md#permission-presets`.\n\nA preset's rules name tools only: it says which tools may run, not\nwhat they touch. A rule of its own may name both\n(`docs/egress.md#rules-that-name-arguments-and-paths`)."
+        },
+        "GuardEnforcement": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "enforced",
+              "description": "Landlock held the harness and its children to the preset's write scope."
+            },
+            {
+              "type": "string",
+              "const": "advisory",
+              "description": "No OS file guard held writes; the turn ran with an advisory note\n(or ran in a sandbox, or under a preset with no file scope)."
+            },
+            {
+              "type": "string",
+              "const": "refused",
+              "description": "File guard enforcement was `required`, the guard could not hold, and\nthe turn was refused before starting the harness."
+            }
+          ],
+          "description": "How a turn's file guard was applied (`enforced`, `advisory`, or `refused`)."
+        },
         "SkillActivity": {
           "oneOf": [
             {
@@ -64785,6 +65788,26 @@
           ],
           "description": "A call's tokens."
         },
+        "UsageState": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "reported",
+              "description": "The upstream response reported complete token usage (or no generation\ntokens were expected, such as a model listing or error response)."
+            },
+            {
+              "type": "string",
+              "const": "partial",
+              "description": "The upstream response reported partial token usage (for example a cut-off\nstream or a single-sided usage object)."
+            },
+            {
+              "type": "string",
+              "const": "absent",
+              "description": "The upstream response carried no token usage."
+            }
+          ],
+          "description": "Whether an upstream model response reported token usage."
+        },
         "Interception": {
           "type": "object",
           "properties": {
@@ -64933,6 +65956,10 @@
                   "type": "null"
                 }
               ]
+            },
+            "usage_state": {
+              "$ref": "#/$defs/UsageState",
+              "description": "Whether the upstream response reported complete (`reported`), partial\n(`partial`), or absent (`absent`) token usage."
             },
             "cost_usd": {
               "type": [
@@ -68348,6 +69375,17 @@
               ],
               "description": "Which hosts the harness may reach (`--network`): `open` (unset),\n`none`, or an allowlist, enforced through Branchyard's egress\nproxy; see `docs/egress.md`. A connector grant adds the gateway's\nhost. A delegated child's is narrowed to its parent's."
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardEnforce"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether a local turn under `read-only` or `edit-worktree` must\nrefuse (`required`) when the Landlock file guard cannot hold, or\nrun with an advisory note (`best_effort`, the default); see\n`docs/modes.md#the-file-guard`. A delegated child inherits `required`\nand may not weaken it."
+            },
             "models": {
               "anyOf": [
                 {
@@ -68668,6 +69706,21 @@
               "additionalProperties": false
             }
           ]
+        },
+        "GuardEnforce": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "best_effort",
+              "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`."
+            },
+            {
+              "type": "string",
+              "const": "required",
+              "description": "Refuse to start the turn when the file guard cannot hold."
+            }
+          ],
+          "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host."
         },
         "ModelAccess": {
           "type": "object",
@@ -70613,6 +71666,17 @@
               ],
               "description": "Which hosts the harness may reach (`--network`): `open` (unset),\n`none`, or an allowlist, enforced through Branchyard's egress\nproxy; see `docs/egress.md`. A connector grant adds the gateway's\nhost. A delegated child's is narrowed to its parent's."
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardEnforce"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether a local turn under `read-only` or `edit-worktree` must\nrefuse (`required`) when the Landlock file guard cannot hold, or\nrun with an advisory note (`best_effort`, the default); see\n`docs/modes.md#the-file-guard`. A delegated child inherits `required`\nand may not weaken it."
+            },
             "models": {
               "anyOf": [
                 {
@@ -70933,6 +71997,21 @@
               "additionalProperties": false
             }
           ]
+        },
+        "GuardEnforce": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "best_effort",
+              "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`."
+            },
+            {
+              "type": "string",
+              "const": "required",
+              "description": "Refuse to start the turn when the file guard cannot hold."
+            }
+          ],
+          "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host."
         },
         "ModelAccess": {
           "type": "object",
@@ -72897,6 +73976,17 @@
               ],
               "description": "Which hosts the harness may reach (`--network`): `open` (unset),\n`none`, or an allowlist, enforced through Branchyard's egress\nproxy; see `docs/egress.md`. A connector grant adds the gateway's\nhost. A delegated child's is narrowed to its parent's."
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardEnforce"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether a local turn under `read-only` or `edit-worktree` must\nrefuse (`required`) when the Landlock file guard cannot hold, or\nrun with an advisory note (`best_effort`, the default); see\n`docs/modes.md#the-file-guard`. A delegated child inherits `required`\nand may not weaken it."
+            },
             "models": {
               "anyOf": [
                 {
@@ -73217,6 +74307,21 @@
               "additionalProperties": false
             }
           ]
+        },
+        "GuardEnforce": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "best_effort",
+              "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`."
+            },
+            {
+              "type": "string",
+              "const": "required",
+              "description": "Refuse to start the turn when the file guard cannot hold."
+            }
+          ],
+          "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host."
         },
         "ModelAccess": {
           "type": "object",
@@ -75177,6 +76282,17 @@
               ],
               "description": "Which hosts the harness may reach (`--network`): `open` (unset),\n`none`, or an allowlist, enforced through Branchyard's egress\nproxy; see `docs/egress.md`. A connector grant adds the gateway's\nhost. A delegated child's is narrowed to its parent's."
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardEnforce"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether a local turn under `read-only` or `edit-worktree` must\nrefuse (`required`) when the Landlock file guard cannot hold, or\nrun with an advisory note (`best_effort`, the default); see\n`docs/modes.md#the-file-guard`. A delegated child inherits `required`\nand may not weaken it."
+            },
             "models": {
               "anyOf": [
                 {
@@ -75497,6 +76613,21 @@
               "additionalProperties": false
             }
           ]
+        },
+        "GuardEnforce": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "best_effort",
+              "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`."
+            },
+            {
+              "type": "string",
+              "const": "required",
+              "description": "Refuse to start the turn when the file guard cannot hold."
+            }
+          ],
+          "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host."
         },
         "ModelAccess": {
           "type": "object",
@@ -77799,6 +78930,17 @@
               ],
               "description": "Which hosts the harness may reach (`--network`): `open` (unset),\n`none`, or an allowlist, enforced through Branchyard's egress\nproxy; see `docs/egress.md`. A connector grant adds the gateway's\nhost. A delegated child's is narrowed to its parent's."
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardEnforce"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether a local turn under `read-only` or `edit-worktree` must\nrefuse (`required`) when the Landlock file guard cannot hold, or\nrun with an advisory note (`best_effort`, the default); see\n`docs/modes.md#the-file-guard`. A delegated child inherits `required`\nand may not weaken it."
+            },
             "models": {
               "anyOf": [
                 {
@@ -78119,6 +79261,21 @@
               "additionalProperties": false
             }
           ]
+        },
+        "GuardEnforce": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "best_effort",
+              "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`."
+            },
+            {
+              "type": "string",
+              "const": "required",
+              "description": "Refuse to start the turn when the file guard cannot hold."
+            }
+          ],
+          "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host."
         },
         "ModelAccess": {
           "type": "object",
@@ -80204,6 +81361,17 @@
               ],
               "description": "Which hosts the harness may reach (`--network`): `open` (unset),\n`none`, or an allowlist, enforced through Branchyard's egress\nproxy; see `docs/egress.md`. A connector grant adds the gateway's\nhost. A delegated child's is narrowed to its parent's."
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardEnforce"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether a local turn under `read-only` or `edit-worktree` must\nrefuse (`required`) when the Landlock file guard cannot hold, or\nrun with an advisory note (`best_effort`, the default); see\n`docs/modes.md#the-file-guard`. A delegated child inherits `required`\nand may not weaken it."
+            },
             "models": {
               "anyOf": [
                 {
@@ -80524,6 +81692,21 @@
               "additionalProperties": false
             }
           ]
+        },
+        "GuardEnforce": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "best_effort",
+              "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`."
+            },
+            {
+              "type": "string",
+              "const": "required",
+              "description": "Refuse to start the turn when the file guard cannot hold."
+            }
+          ],
+          "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host."
         },
         "ModelAccess": {
           "type": "object",
@@ -82467,6 +83650,17 @@
               ],
               "description": "Which hosts the harness may reach (`--network`): `open` (unset),\n`none`, or an allowlist, enforced through Branchyard's egress\nproxy; see `docs/egress.md`. A connector grant adds the gateway's\nhost. A delegated child's is narrowed to its parent's."
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardEnforce"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether a local turn under `read-only` or `edit-worktree` must\nrefuse (`required`) when the Landlock file guard cannot hold, or\nrun with an advisory note (`best_effort`, the default); see\n`docs/modes.md#the-file-guard`. A delegated child inherits `required`\nand may not weaken it."
+            },
             "models": {
               "anyOf": [
                 {
@@ -82787,6 +83981,21 @@
               "additionalProperties": false
             }
           ]
+        },
+        "GuardEnforce": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "best_effort",
+              "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`."
+            },
+            {
+              "type": "string",
+              "const": "required",
+              "description": "Refuse to start the turn when the file guard cannot hold."
+            }
+          ],
+          "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host."
         },
         "ModelAccess": {
           "type": "object",
@@ -84743,6 +85952,17 @@
               ],
               "description": "Which hosts the harness may reach (`--network`): `open` (unset),\n`none`, or an allowlist, enforced through Branchyard's egress\nproxy; see `docs/egress.md`. A connector grant adds the gateway's\nhost. A delegated child's is narrowed to its parent's."
             },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GuardEnforce"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whether a local turn under `read-only` or `edit-worktree` must\nrefuse (`required`) when the Landlock file guard cannot hold, or\nrun with an advisory note (`best_effort`, the default); see\n`docs/modes.md#the-file-guard`. A delegated child inherits `required`\nand may not weaken it."
+            },
             "models": {
               "anyOf": [
                 {
@@ -85063,6 +86283,21 @@
               "additionalProperties": false
             }
           ]
+        },
+        "GuardEnforce": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "best_effort",
+              "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`."
+            },
+            {
+              "type": "string",
+              "const": "required",
+              "description": "Refuse to start the turn when the file guard cannot hold."
+            }
+          ],
+          "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host."
         },
         "ModelAccess": {
           "type": "object",
