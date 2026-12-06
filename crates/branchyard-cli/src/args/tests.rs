@@ -318,6 +318,55 @@ fn the_model_gateway_flag_parses() {
     assert_eq!(openai_url, "http://127.0.0.1:9");
     // The usage view's flag does not go with a subcommand.
     assert!(parse_str("models --period day list").is_err());
+
+    let Command::Models { action, .. } = parse_str(
+        "models connect ide --scope user --auth turn-token --audience https://aiplex.example.com --context prod --dry-run --yes",
+    )
+    .unwrap() else {
+        panic!("models connect");
+    };
+    assert_eq!(
+        action,
+        Some(ModelsAction::Connect {
+            access_point: "ide".into(),
+            scope: "user".into(),
+            auth: "turn-token".into(),
+            audience: Some("https://aiplex.example.com".into()),
+            context: Some("prod".into()),
+            no_telemetry: false,
+            no_skills: false,
+            dry_run: true,
+            yes: true,
+        })
+    );
+
+    assert_eq!(
+        parse_str("agents list --json").unwrap(),
+        Command::Agents {
+            json: true,
+            action: AgentsAction::List { backend: None },
+        }
+    );
+    assert_eq!(
+        parse_str("agents invoke sec-review --input '{\"pr\":42}'").unwrap(),
+        Command::Agents {
+            json: false,
+            action: AgentsAction::Invoke {
+                agent: "sec-review".into(),
+                input: "{\"pr\":42}".into(),
+                backend: None,
+            },
+        }
+    );
+    assert_eq!(
+        parse_str("agents sync-priors --backend ap").unwrap(),
+        Command::Agents {
+            json: false,
+            action: AgentsAction::SyncPriors {
+                backend: Some("ap".into()),
+            },
+        }
+    );
 }
 
 #[test]

@@ -238,6 +238,17 @@ pub enum Command {
         #[command(subcommand)]
         action: SkillsAction,
     },
+    /// Shared and connected agents on your AIPlex access point (AgentPlex)
+    ///
+    /// List, invoke and sync fleet trust priors from agents registered in AIPlex.
+    #[command(display_order = 117, subcommand_required = true, after_help = crate::agents_cmd::AGENTS_EXAMPLES)]
+    Agents {
+        /// Print JSON
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: AgentsAction,
+    },
     /// The shared tool store: publish it, pull it
     ///
     /// Skills and connector packages named by their content, which turns
@@ -1316,9 +1327,10 @@ pub enum Command {
         #[command(subcommand)]
         action: GatewayAction,
     },
-    /// The model gateway: routes, backends, budgets and cost
+    /// The model gateway: connect AIPlex, inspect routes, budgets and cost
     ///
-    /// What its calls cost; `list` asks the providers which models your keys can call.
+    /// `connect <access-point>` wires this repository (or your user config) to an
+    /// AIPlex access point; `list` asks providers which models your keys can call.
     #[command(
         display_order = 405,
         after_help = MODELS_EXAMPLES,

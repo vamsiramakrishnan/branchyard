@@ -36,7 +36,15 @@ pub const KNOWN_VARIABLES: &[&str] = &[
 ];
 
 /// Tools whose presence and version setup reports.
-pub const KNOWN_TOOLS: &[&str] = &["aiplex", "docker", "git", "pg_isready", "psql", "python3"];
+pub const KNOWN_TOOLS: &[&str] = &[
+    "aiplex",
+    "anvil",
+    "docker",
+    "git",
+    "pg_isready",
+    "psql",
+    "python3",
+];
 
 /// Files at a repository root that suggest a check command, in order.
 pub const CHECK_MARKERS: &[(&str, &str)] = &[

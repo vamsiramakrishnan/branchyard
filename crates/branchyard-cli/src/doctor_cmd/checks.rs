@@ -1559,7 +1559,10 @@ pub(super) fn models_keys(ctx: &Context) -> Vec<Check> {
         )];
     };
     if config.models.is_empty() {
-        return vec![Check::ok(NAME, "not configured: no [models]")];
+        return vec![Check::ok(
+            NAME,
+            "not configured: no [models] (connect AIPlex with `by models connect <access-point>`)",
+        )];
     }
     if config.models.backends.is_empty() {
         return vec![Check::warn(

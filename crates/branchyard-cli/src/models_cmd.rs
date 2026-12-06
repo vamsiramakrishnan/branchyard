@@ -27,6 +27,188 @@ pub(crate) fn inside_branch() -> bool {
 /// (relative to `root`, or `~/`), else the variable `name`.
 pub use branchyard::configure::key_source;
 
+/// Options for `by models connect <access-point>`.
+pub struct ConnectOptions<'a> {
+    pub access_point: &'a str,
+    pub scope: &'a str,
+    pub auth: &'a str,
+    pub audience: Option<&'a str>,
+    pub context: Option<&'a str>,
+    pub no_telemetry: bool,
+    pub no_skills: bool,
+    pub dry_run: bool,
+    pub yes: bool,
+}
+
+/// Build the argument vector for `aiplex connect --client branchyard --write`.
+pub(crate) fn aiplex_connect_argv(
+    opts: &ConnectOptions<'_>,
+    project_file: Option<&std::path::Path>,
+) -> Result<Vec<String>, crate::commands::Failure> {
+    if opts.auth == "turn-token" && opts.audience.is_none_or(|a| a.trim().is_empty()) {
+        return Err(crate::errors::Report::usage(
+            "--auth turn-token requires --audience URL (the AIPlex deployment URL)",
+        )
+        .next("pass --audience https://aiplex.example.com")
+        .into());
+    }
+    let mut argv = Vec::new();
+    if let Some(ctx) = opts.context.filter(|c| !c.trim().is_empty()) {
+        argv.push("--context".to_owned());
+        argv.push(ctx.to_owned());
+    }
+    argv.push("connect".to_owned());
+    argv.push(opts.access_point.to_owned());
+    argv.push("--client".to_owned());
+    argv.push("branchyard".to_owned());
+    argv.push("--write".to_owned());
+    if opts.scope == "user" {
+        argv.push("--scope".to_owned());
+        argv.push("user".to_owned());
+    } else if let Some(path) = project_file {
+        argv.push("--file".to_owned());
+        argv.push(path.to_string_lossy().into_owned());
+    }
+    match opts.auth {
+        "token-proxy" => argv.push("--token-helper".to_owned()),
+        "turn-token" => {
+            argv.push("--auth".to_owned());
+            argv.push("turn-token".to_owned());
+            if let Some(aud) = opts.audience {
+                argv.push("--audience".to_owned());
+                argv.push(aud.to_owned());
+            }
+        }
+        "key" => {
+            argv.push("--auth".to_owned());
+            argv.push("key".to_owned());
+        }
+        other => {
+            return Err(crate::errors::Report::usage(format!(
+                "unknown --auth mode {other:?} (expected token-proxy, key, or turn-token)"
+            ))
+            .next("pass --auth token-proxy, --auth key, or --auth turn-token")
+            .into());
+        }
+    }
+    if !opts.no_skills {
+        argv.push("--with-skills".to_owned());
+    }
+    if !opts.no_telemetry {
+        argv.push("--with-telemetry".to_owned());
+        argv.push("aiplex".to_owned());
+    }
+    if opts.dry_run {
+        argv.push("--dry-run".to_owned());
+    }
+    if opts.yes {
+        argv.push("--yes".to_owned());
+    }
+    Ok(argv)
+}
+
+/// `by models connect <access-point>`: wire this repository (or user config)
+/// to an AIPlex access point via `aiplex connect --client branchyard --write`.
+pub fn connect(
+    globals: &crate::args::Globals,
+    opts: &ConnectOptions<'_>,
+    as_json: bool,
+) -> Outcome {
+    if globals.remote.is_some() {
+        return Err(crate::errors::Report::usage(
+            "by models connect writes branchyard.toml or ~/.config/branchyard/config.toml on \
+             this machine; a server's models are configured in its server.json",
+        )
+        .next("run by models connect without --remote, or render server.json with `aiplex org render-branchyard`")
+        .into());
+    }
+    if inside_branch() {
+        return Err(crate::errors::Report::new(
+            "denied",
+            "by models connect modifies host configuration using your AIPlex CLI session and \
+             cannot run inside a branch",
+        )
+        .next("run by models connect in your own terminal, outside the harness")
+        .into());
+    }
+    let project_file = if opts.scope == "project" {
+        let cwd = std::env::current_dir()?;
+        let root = crate::setup_io::project_root(&cwd);
+        Some(root.join("branchyard.toml"))
+    } else {
+        None
+    };
+    let argv = aiplex_connect_argv(opts, project_file.as_deref())?;
+    let aiplex_bin = std::env::var_os("AIPLEX_BIN").unwrap_or_else(|| "aiplex".into());
+    let output = if as_json {
+        std::process::Command::new(&aiplex_bin).args(&argv).output()
+    } else {
+        std::process::Command::new(&aiplex_bin)
+            .args(&argv)
+            .status()
+            .map(|status| std::process::Output {
+                status,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+    };
+    let output = match output {
+        Ok(out) => out,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(crate::errors::Report::new(
+                "missing_tool",
+                format!(
+                    "could not find the AIPlex CLI ({:?}) on PATH",
+                    aiplex_bin.to_string_lossy()
+                ),
+            )
+            .next("install AIPlex (or build bin/aiplex and add it to PATH), then re-run `by models connect`")
+            .into());
+        }
+        Err(err) => {
+            return Err(crate::errors::Report::new(
+                "aiplex",
+                format!("failed to launch aiplex connect: {err}"),
+            )
+            .next("run `aiplex version` to verify your AIPlex CLI installation")
+            .into());
+        }
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let msg = if stderr.is_empty() {
+            format!(
+                "aiplex connect exited with status {}",
+                output.status.code().unwrap_or(1)
+            )
+        } else {
+            format!("aiplex connect failed: {stderr}")
+        };
+        return Err(crate::errors::Report::new("aiplex", msg)
+            .next("verify your AIPlex login with `aiplex status` (or start a local stack with `aiplex dev --detach`)")
+            .into());
+    }
+    if as_json {
+        let target_path = if let Some(path) = &project_file {
+            path.display().to_string()
+        } else {
+            branchyard_setup::config::user_file().display().to_string()
+        };
+        let value = json!({
+            "connected": !opts.dry_run,
+            "dry_run": opts.dry_run,
+            "access_point": opts.access_point,
+            "scope": opts.scope,
+            "auth": opts.auth,
+            "file": target_path,
+            "argv": argv,
+            "stdout": String::from_utf8_lossy(&output.stdout),
+        });
+        return print(&crate::json::text(&value));
+    }
+    Ok(())
+}
+
 /// `by models`: the routes, backends and budgets, and the yard's usage
 /// over `period`.
 pub fn main(env: &Env, target: &Target, period: &str, as_json: bool) -> Outcome {
@@ -489,4 +671,98 @@ pub fn summary(events: &[RecordedEvent]) -> Option<(Value, String)> {
         value["aiplex_request_id"] = json!(req_id);
     }
     Some((value, text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn aiplex_connect_argv_builds_default_and_turn_token_flags() {
+        let argv = aiplex_connect_argv(
+            &ConnectOptions {
+                access_point: "ide",
+                scope: "project",
+                auth: "token-proxy",
+                audience: None,
+                context: Some("prod"),
+                no_telemetry: false,
+                no_skills: false,
+                dry_run: true,
+                yes: true,
+            },
+            Some(Path::new("/repo/branchyard.toml")),
+        )
+        .unwrap();
+        assert_eq!(
+            argv,
+            vec![
+                "--context",
+                "prod",
+                "connect",
+                "ide",
+                "--client",
+                "branchyard",
+                "--write",
+                "--file",
+                "/repo/branchyard.toml",
+                "--token-helper",
+                "--with-skills",
+                "--with-telemetry",
+                "aiplex",
+                "--dry-run",
+                "--yes",
+            ]
+        );
+
+        let err = aiplex_connect_argv(
+            &ConnectOptions {
+                access_point: "ide",
+                scope: "user",
+                auth: "turn-token",
+                audience: None,
+                context: None,
+                no_telemetry: false,
+                no_skills: false,
+                dry_run: false,
+                yes: false,
+            },
+            None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("--audience"), "{err}");
+
+        let user_argv = aiplex_connect_argv(
+            &ConnectOptions {
+                access_point: "ide",
+                scope: "user",
+                auth: "turn-token",
+                audience: Some("https://aiplex.example.com"),
+                context: None,
+                no_telemetry: true,
+                no_skills: true,
+                dry_run: false,
+                yes: false,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            user_argv,
+            vec![
+                "connect",
+                "ide",
+                "--client",
+                "branchyard",
+                "--write",
+                "--scope",
+                "user",
+                "--auth",
+                "turn-token",
+                "--audience",
+                "https://aiplex.example.com",
+            ]
+        );
+    }
 }

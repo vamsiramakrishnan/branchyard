@@ -303,6 +303,17 @@
         }
       ]
     },
+    "skills": {
+      "description": "Server-wide default AIPlex skills trust policy (`[skills]` in\nbranchyard.toml); tenants may override under `tenants.<name>.skills`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SkillsConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "ceilings": {
       "description": "Each principal's ceiling, by its name: the connectors, models and\nhosts any branch acting for it may have at most, whatever a request\nasks for (docs/model-gateway.md#one-scope).",
       "type": "object",
@@ -1088,6 +1099,589 @@
             "null"
           ],
           "format": "int32"
+        },
+        "models": {
+          "description": "Per-tenant model gateway configuration (backends, routes, telemetry),\noverriding server-level `models` for repositories owned by this tenant.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "skills": {
+          "description": "Per-tenant AIPlex skills trust policy (`min_trust_tier`,\n`require_attested`, `backend`), overriding server-level `skills`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "ModelsConfig": {
+      "description": "`[models]`.",
+      "type": "object",
+      "properties": {
+        "allow": {
+          "description": "Models a new branch may call through the gateway when\n`--model-gateway` gives none, as globs (`\"claude-*\"`, `\"*\"`); set,\nit puts new branches on the gateway.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "listen": {
+          "description": "The address a turn's gateway listens on (default `127.0.0.1`);\n`0.0.0.0` for sandboxes to reach it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sandbox_host": {
+          "description": "The host a sandboxed harness reaches the gateway at. Without it, a\nsandboxed branch on the gateway fails its turn.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seed": {
+          "description": "Seeds the weighted choice of backends.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "audit": {
+          "description": "What is kept of each call besides its interception record (sizes, a\ndigest of the request, tools offered and called, why it stopped):\n`digests` (the default) keeps no text; `contents` also writes each\ncall's request and response to `.branchyard/models/audit/`.",
+          "$ref": "#/$defs/ModelAudit"
+        },
+        "tags": {
+          "description": "Extra `X-AIPlex-Tags` key-value pairs merged with Branchyard's\nverified `by_branch`, `by_turn`, `by_harness`, `by_dag`, and `sj_run`\nattribution tags.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "telemetry": {
+          "description": "OpenTelemetry export routed through the turn's model gateway to AIPlex\nor an explicit OTLP endpoint.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelTelemetryConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "backends": {
+          "description": "Backends by name: `[models.backends.anthropic] api = \"anthropic\"`,\n`key = \"ANTHROPIC_API_KEY\"`.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ModelBackendConfig"
+          }
+        },
+        "routes": {
+          "description": "Routes by requested model, first match wins: `[[models.routes]]`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelRouteConfig"
+          }
+        },
+        "budget": {
+          "description": "Daily, monthly, rolling, and calendar limits over repository model usage.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelBudgetConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prices": {
+          "description": "Prices for models the catalog does not price, dollars per million\ntokens, by model id or glob.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ModelPriceConfig"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ModelAudit": {
+      "description": "`[models] audit`.",
+      "oneOf": [
+        {
+          "description": "Sizes, a digest of the request, the tools offered and called, and\nwhy the response stopped, per call. No prompt or answer text.",
+          "type": "string",
+          "const": "digests"
+        },
+        {
+          "description": "Also each call's request and response, one JSON line per call in\n`.branchyard/models/audit/<branch>/<turn>.jsonl` (the directory\n0700, the file 0600), never in the event log.",
+          "type": "string",
+          "const": "contents"
+        }
+      ]
+    },
+    "ModelTelemetryConfig": {
+      "description": "`[models.telemetry]`: harness OpenTelemetry export routed through the model\ngateway.",
+      "type": "object",
+      "properties": {
+        "backend": {
+          "description": "Name of a configured `[models.backends.<name>]` whose AIPlex origin and\nauth receive OTLP `/otlp/v1/*` signals.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "endpoint": {
+          "description": "Explicit OTLP collector or AIPlex `/otlp` base URL.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "protocol": {
+          "description": "OTLP/HTTP wire protocol: `\"http/protobuf\"` (default) or `\"http/json\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ModelBackendConfig": {
+      "description": "`[models.backends.NAME]`.",
+      "type": "object",
+      "properties": {
+        "api": {
+          "description": "`anthropic`, `openai`, `genai`, `google-businessaicode` or `generic`.",
+          "type": "string"
+        },
+        "url": {
+          "description": "Its base URL, where its calls and its credential go. Default: the\nprovider's public API, for a plain `anthropic`, `openai`, `genai` or\n`google-businessaicode` backend; a generic backend and a `control_plane`\nbackend must name one unless managed `token_proxy.access_point` is set\n(for AIPlex, `https://<aiplex>/ap/<access point>`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "The secret holding its key, by name: an entry of `[secrets]`, else\na variable of that name. Never the key itself.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key_command": {
+          "description": "Dynamic token command (`[\"gcloud\", \"auth\", \"print-identity-token\", ...]`),\nrun and cached in memory by the parent engine, never exposed to child\nharnesses; trust-gated when defined in a project `branchyard.toml`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "header": {
+          "description": "A generic backend's key header (default `authorization`, as\n`Bearer <key>`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compat": {
+          "description": "What the gateway adapts for an endpoint that imitates OpenAI's API\nwith differences: `gemini` for Gemini's OpenAI-compatible endpoint\n(the fields it refuses stripped, the thought signatures it puts on\ntool calls kept and put back when a request replays them),\n`versioned` for an endpoint whose URL already names the API's\nversion, as Z.ai's do (a path's leading `/v1` is dropped, nothing\nelse changes), or `none`. Default: `gemini` for an `openai` backend\nwhose URL's host is `generativelanguage.googleapis.com`, `versioned`\nfor one whose host is `api.z.ai`, else `none`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "control_plane": {
+          "description": "`aiplex` when this backend is an AIPlex access point\n(`{AIPLEX}/ap/{id}`): it is sent its key as a bearer token and told\nwhich branch, turn and harness is calling, its own refusals are\nfinal, and a route that names it names only such backends. With\none configured, a plain backend is sent only what a route names for\nit, and the model list; the rest goes to an AIPlex backend or is\nrefused.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "auth": {
+          "description": "`turn-token` (a token the server signs for each turn, verified against\npublished JWKS) or `token-proxy` (Workload Identity Federation / OIDC\nvia a loopback `aiplex auth token-proxy`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "audience": {
+          "description": "The `aud` of a `turn-token`: the audience the AIPlex binding expects.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "allowed_routes": {
+          "description": "Optional custom `METHOD /path` route allowlist patterns overriding the\ndefault API wire routes on this backend.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "token_proxy": {
+          "description": "Optional managed `aiplex auth token-proxy` subprocess settings when\n`auth = \"token-proxy\"`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelTokenProxyConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "api"
+      ]
+    },
+    "ModelTokenProxyConfig": {
+      "description": "Managed `aiplex auth token-proxy` subprocess configuration under\n`[models.backends.<name>.token_proxy]`.",
+      "type": "object",
+      "properties": {
+        "access_point": {
+          "description": "Access-point slug passed to `aiplex auth token-proxy <access_point>`.\nInferred from `/ap/<access_point>` in `url` when omitted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "context": {
+          "description": "Named AIPlex CLI context (`aiplex --context <context> auth token-proxy ...`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "binary": {
+          "description": "Executable name or path (defaults to `\"aiplex\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ModelRouteConfig": {
+      "description": "`[[models.routes]]`.",
+      "type": "object",
+      "properties": {
+        "model": {
+          "description": "A glob over the requested model, such as `claude-*`.",
+          "type": "string"
+        },
+        "backends": {
+          "description": "Backends chosen among by weight.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "weights": {
+          "description": "One weight per backend (default: all 1).",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "fallbacks": {
+          "description": "Tried in order after the weighted backends, on a refused\nconnection, a 5xx or a 429.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "requests_per_minute": {
+          "description": "At most this many requests a minute through this route, per\nprocess.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "backend_model": {
+          "description": "The model to ask a backend of another API for: a request for a\nClaude model translated for an OpenAI backend asks it for this\nmodel. Without it a route never crosses APIs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "context_window": {
+          "description": "Optional context-window token limit overriding the catalog's default for\ncalls matched by this route.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "backends"
+      ]
+    },
+    "ModelBudgetConfig": {
+      "description": "`[models.budget]`.",
+      "type": "object",
+      "properties": {
+        "daily_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "monthly_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "daily_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "monthly_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "alert_at": {
+          "description": "The share of a limit at which an alert is recorded (default 0.8).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "windows": {
+          "description": "Custom rolling and calendar-aligned budget windows.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelBudgetWindowConfig"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ModelBudgetWindowConfig": {
+      "description": "One rolling or calendar-aligned budget window in `[[models.budget.windows]]`.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Window identifier shown in budget alerts and refusals (defaults to\n`window[N]` when omitted).",
+          "type": "string"
+        },
+        "kind": {
+          "description": "`\"rolling\"` or `\"calendar\"`.",
+          "type": "string"
+        },
+        "hours": {
+          "description": "Rolling window duration in hours (`1..=87_600`), required when\n`kind = \"rolling\"` (e.g. `5`, `24`, `168`).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "unit": {
+          "description": "Calendar unit (`\"hour\"`, `\"day\"`, `\"week\"` or `\"month\"`), required when\n`kind = \"calendar\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reset_hour": {
+          "description": "Hour of day (`0..=23`) at which a calendar `day`, `week` or `month`\nwindow resets.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "weekday": {
+          "description": "Weekday (`\"monday\"`..`\"sunday\"` or `\"mon\"`..`\"sun\"`) for `unit = \"week\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "day_of_month": {
+          "description": "Day of month (`1..=28`) for `unit = \"month\"`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "timezone": {
+          "description": "IANA time zone name (defaults to `\"UTC\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "partition": {
+          "description": "Spend partition: `\"shared\"` (default), `\"per_actor\"`, `\"per_branch\"` or\n`\"per_dag\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "models": {
+          "description": "Optional model globs narrowed to this window (e.g. `[\"claude-*\"]`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "backends": {
+          "description": "Optional backend names narrowed to this window.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "limit_usd": {
+          "description": "Maximum spend in USD within the window.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "limit_tokens": {
+          "description": "Maximum total tokens within the window.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "alert_at": {
+          "description": "Share of the window's limit at which an alert is recorded.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ]
+    },
+    "ModelPriceConfig": {
+      "description": "`[models.prices.MODEL]`, dollars per million tokens.",
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "number",
+          "format": "double"
+        },
+        "output": {
+          "type": "number",
+          "format": "double"
+        },
+        "cache_read": {
+          "type": "number",
+          "format": "double"
+        },
+        "cache_write": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "input",
+        "output"
+      ]
+    },
+    "SkillsConfig": {
+      "description": "`[skills]`: AIPlex shared skill backend selection and fail-closed trust\ngates enforced both at `by skills pull` and before staging cached\n`aiplex:<name>` skills onto any turn.",
+      "type": "object",
+      "properties": {
+        "backend": {
+          "description": "Name of a `[models.backends.<name>]` entry with `control_plane = \"aiplex\"`.\nWhen unset and exactly one AIPlex backend is configured, `by skills`\ncommands resolve to that backend.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "min_trust_tier": {
+          "description": "Minimum AIPlex trust tier required to pull or stage a shared skill:\n`\"unverified\"`, `\"emerging\"`, `\"trusted\"`, or `\"verified\"`. Rejects\n`\"quarantined\"` and unknown values fail-closed.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^(unverified|emerging|trusted|verified)$"
+        },
+        "min_verified_uses": {
+          "description": "Minimum deduplicated managed uses (`trust.deduplicated_uses`) required\nto pull or stage a shared skill.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "min_distinct_principals": {
+          "description": "Minimum distinct principals (`trust.distinct_non_owner_principals` or\n`trust.distinct_principals`) required to pull or stage a shared skill.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "require_attested": {
+          "description": "Whether `trust.attested` must be `true` to pull or stage a shared skill.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "additionalProperties": false
@@ -2171,518 +2765,6 @@
         }
       },
       "additionalProperties": false
-    },
-    "ModelsConfig": {
-      "description": "`[models]`.",
-      "type": "object",
-      "properties": {
-        "allow": {
-          "description": "Models a new branch may call through the gateway when\n`--model-gateway` gives none, as globs (`\"claude-*\"`, `\"*\"`); set,\nit puts new branches on the gateway.",
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": {
-            "type": "string"
-          }
-        },
-        "listen": {
-          "description": "The address a turn's gateway listens on (default `127.0.0.1`);\n`0.0.0.0` for sandboxes to reach it.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "sandbox_host": {
-          "description": "The host a sandboxed harness reaches the gateway at. Without it, a\nsandboxed branch on the gateway fails its turn.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "seed": {
-          "description": "Seeds the weighted choice of backends.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "audit": {
-          "description": "What is kept of each call besides its interception record (sizes, a\ndigest of the request, tools offered and called, why it stopped):\n`digests` (the default) keeps no text; `contents` also writes each\ncall's request and response to `.branchyard/models/audit/`.",
-          "$ref": "#/$defs/ModelAudit"
-        },
-        "tags": {
-          "description": "Extra `X-AIPlex-Tags` key-value pairs merged with Branchyard's\nverified `by_branch`, `by_turn`, `by_harness`, `by_dag`, and `sj_run`\nattribution tags.",
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
-          }
-        },
-        "telemetry": {
-          "description": "OpenTelemetry export routed through the turn's model gateway to AIPlex\nor an explicit OTLP endpoint.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ModelTelemetryConfig"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "backends": {
-          "description": "Backends by name: `[models.backends.anthropic] api = \"anthropic\"`,\n`key = \"ANTHROPIC_API_KEY\"`.",
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/ModelBackendConfig"
-          }
-        },
-        "routes": {
-          "description": "Routes by requested model, first match wins: `[[models.routes]]`.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ModelRouteConfig"
-          }
-        },
-        "budget": {
-          "description": "Daily, monthly, rolling, and calendar limits over repository model usage.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ModelBudgetConfig"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "prices": {
-          "description": "Prices for models the catalog does not price, dollars per million\ntokens, by model id or glob.",
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/ModelPriceConfig"
-          }
-        }
-      },
-      "additionalProperties": false
-    },
-    "ModelAudit": {
-      "description": "`[models] audit`.",
-      "oneOf": [
-        {
-          "description": "Sizes, a digest of the request, the tools offered and called, and\nwhy the response stopped, per call. No prompt or answer text.",
-          "type": "string",
-          "const": "digests"
-        },
-        {
-          "description": "Also each call's request and response, one JSON line per call in\n`.branchyard/models/audit/<branch>/<turn>.jsonl` (the directory\n0700, the file 0600), never in the event log.",
-          "type": "string",
-          "const": "contents"
-        }
-      ]
-    },
-    "ModelTelemetryConfig": {
-      "description": "`[models.telemetry]`: harness OpenTelemetry export routed through the model\ngateway.",
-      "type": "object",
-      "properties": {
-        "backend": {
-          "description": "Name of a configured `[models.backends.<name>]` whose AIPlex origin and\nauth receive OTLP `/otlp/v1/*` signals.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "endpoint": {
-          "description": "Explicit OTLP collector or AIPlex `/otlp` base URL.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "protocol": {
-          "description": "OTLP/HTTP wire protocol: `\"http/protobuf\"` (default) or `\"http/json\"`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "ModelBackendConfig": {
-      "description": "`[models.backends.NAME]`.",
-      "type": "object",
-      "properties": {
-        "api": {
-          "description": "`anthropic`, `openai`, `genai`, `google-businessaicode` or `generic`.",
-          "type": "string"
-        },
-        "url": {
-          "description": "Its base URL, where its calls and its credential go. Default: the\nprovider's public API, for a plain `anthropic`, `openai`, `genai` or\n`google-businessaicode` backend; a generic backend and a `control_plane`\nbackend must name one unless managed `token_proxy.access_point` is set\n(for AIPlex, `https://<aiplex>/ap/<access point>`).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "key": {
-          "description": "The secret holding its key, by name: an entry of `[secrets]`, else\na variable of that name. Never the key itself.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "key_command": {
-          "description": "Dynamic token command (`[\"gcloud\", \"auth\", \"print-identity-token\", ...]`),\nrun and cached in memory by the parent engine, never exposed to child\nharnesses; trust-gated when defined in a project `branchyard.toml`.",
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": {
-            "type": "string"
-          }
-        },
-        "header": {
-          "description": "A generic backend's key header (default `authorization`, as\n`Bearer <key>`).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "compat": {
-          "description": "What the gateway adapts for an endpoint that imitates OpenAI's API\nwith differences: `gemini` for Gemini's OpenAI-compatible endpoint\n(the fields it refuses stripped, the thought signatures it puts on\ntool calls kept and put back when a request replays them),\n`versioned` for an endpoint whose URL already names the API's\nversion, as Z.ai's do (a path's leading `/v1` is dropped, nothing\nelse changes), or `none`. Default: `gemini` for an `openai` backend\nwhose URL's host is `generativelanguage.googleapis.com`, `versioned`\nfor one whose host is `api.z.ai`, else `none`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "control_plane": {
-          "description": "`aiplex` when this backend is an AIPlex access point\n(`{AIPLEX}/ap/{id}`): it is sent its key as a bearer token and told\nwhich branch, turn and harness is calling, its own refusals are\nfinal, and a route that names it names only such backends. With\none configured, a plain backend is sent only what a route names for\nit, and the model list; the rest goes to an AIPlex backend or is\nrefused.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "auth": {
-          "description": "`turn-token` (a token the server signs for each turn, verified against\npublished JWKS) or `token-proxy` (Workload Identity Federation / OIDC\nvia a loopback `aiplex auth token-proxy`).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "audience": {
-          "description": "The `aud` of a `turn-token`: the audience the AIPlex binding expects.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "allowed_routes": {
-          "description": "Optional custom `METHOD /path` route allowlist patterns overriding the\ndefault API wire routes on this backend.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "token_proxy": {
-          "description": "Optional managed `aiplex auth token-proxy` subprocess settings when\n`auth = \"token-proxy\"`.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ModelTokenProxyConfig"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "api"
-      ]
-    },
-    "ModelTokenProxyConfig": {
-      "description": "Managed `aiplex auth token-proxy` subprocess configuration under\n`[models.backends.<name>.token_proxy]`.",
-      "type": "object",
-      "properties": {
-        "access_point": {
-          "description": "Access-point slug passed to `aiplex auth token-proxy <access_point>`.\nInferred from `/ap/<access_point>` in `url` when omitted.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "context": {
-          "description": "Named AIPlex CLI context (`aiplex --context <context> auth token-proxy ...`).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "binary": {
-          "description": "Executable name or path (defaults to `\"aiplex\"`).",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "ModelRouteConfig": {
-      "description": "`[[models.routes]]`.",
-      "type": "object",
-      "properties": {
-        "model": {
-          "description": "A glob over the requested model, such as `claude-*`.",
-          "type": "string"
-        },
-        "backends": {
-          "description": "Backends chosen among by weight.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "weights": {
-          "description": "One weight per backend (default: all 1).",
-          "type": "array",
-          "items": {
-            "type": "integer",
-            "format": "uint32",
-            "minimum": 0
-          }
-        },
-        "fallbacks": {
-          "description": "Tried in order after the weighted backends, on a refused\nconnection, a 5xx or a 429.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "requests_per_minute": {
-          "description": "At most this many requests a minute through this route, per\nprocess.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
-        },
-        "backend_model": {
-          "description": "The model to ask a backend of another API for: a request for a\nClaude model translated for an OpenAI backend asks it for this\nmodel. Without it a route never crosses APIs.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "context_window": {
-          "description": "Optional context-window token limit overriding the catalog's default for\ncalls matched by this route.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "model",
-        "backends"
-      ]
-    },
-    "ModelBudgetConfig": {
-      "description": "`[models.budget]`.",
-      "type": "object",
-      "properties": {
-        "daily_usd": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "format": "double"
-        },
-        "monthly_usd": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "format": "double"
-        },
-        "daily_tokens": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "monthly_tokens": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "alert_at": {
-          "description": "The share of a limit at which an alert is recorded (default 0.8).",
-          "type": [
-            "number",
-            "null"
-          ],
-          "format": "double"
-        },
-        "windows": {
-          "description": "Custom rolling and calendar-aligned budget windows.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ModelBudgetWindowConfig"
-          }
-        }
-      },
-      "additionalProperties": false
-    },
-    "ModelBudgetWindowConfig": {
-      "description": "One rolling or calendar-aligned budget window in `[[models.budget.windows]]`.",
-      "type": "object",
-      "properties": {
-        "name": {
-          "description": "Window identifier shown in budget alerts and refusals (defaults to\n`window[N]` when omitted).",
-          "type": "string"
-        },
-        "kind": {
-          "description": "`\"rolling\"` or `\"calendar\"`.",
-          "type": "string"
-        },
-        "hours": {
-          "description": "Rolling window duration in hours (`1..=87_600`), required when\n`kind = \"rolling\"` (e.g. `5`, `24`, `168`).",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
-        },
-        "unit": {
-          "description": "Calendar unit (`\"hour\"`, `\"day\"`, `\"week\"` or `\"month\"`), required when\n`kind = \"calendar\"`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "reset_hour": {
-          "description": "Hour of day (`0..=23`) at which a calendar `day`, `week` or `month`\nwindow resets.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint8",
-          "minimum": 0,
-          "maximum": 255
-        },
-        "weekday": {
-          "description": "Weekday (`\"monday\"`..`\"sunday\"` or `\"mon\"`..`\"sun\"`) for `unit = \"week\"`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "day_of_month": {
-          "description": "Day of month (`1..=28`) for `unit = \"month\"`.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint8",
-          "minimum": 0,
-          "maximum": 255
-        },
-        "timezone": {
-          "description": "IANA time zone name (defaults to `\"UTC\"`).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "partition": {
-          "description": "Spend partition: `\"shared\"` (default), `\"per_actor\"`, `\"per_branch\"` or\n`\"per_dag\"`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "models": {
-          "description": "Optional model globs narrowed to this window (e.g. `[\"claude-*\"]`).",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "backends": {
-          "description": "Optional backend names narrowed to this window.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "limit_usd": {
-          "description": "Maximum spend in USD within the window.",
-          "type": [
-            "number",
-            "null"
-          ],
-          "format": "double"
-        },
-        "limit_tokens": {
-          "description": "Maximum total tokens within the window.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "alert_at": {
-          "description": "Share of the window's limit at which an alert is recorded.",
-          "type": [
-            "number",
-            "null"
-          ],
-          "format": "double"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "kind"
-      ]
-    },
-    "ModelPriceConfig": {
-      "description": "`[models.prices.MODEL]`, dollars per million tokens.",
-      "type": "object",
-      "properties": {
-        "input": {
-          "type": "number",
-          "format": "double"
-        },
-        "output": {
-          "type": "number",
-          "format": "double"
-        },
-        "cache_read": {
-          "type": "number",
-          "format": "double"
-        },
-        "cache_write": {
-          "type": "number",
-          "format": "double"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "input",
-        "output"
-      ]
     },
     "FileCeiling": {
       "description": "One principal's ceiling. Unset parts leave that scope as requested.",

@@ -1897,6 +1897,54 @@ by undo [OPTIONS] <BRANCH>
 | `-y, --yes` | Undo every reversible effect without a confirmation prompt |
 | `--json` | Print JSON |
 
+## `by agents`
+
+Shared and connected agents on your AIPlex access point (AgentPlex)
+
+List, invoke and sync fleet trust priors from agents registered in AIPlex.
+
+```text
+by agents [OPTIONS] <COMMAND>
+```
+
+### `by agents list`
+
+List shared and connected agents visible on the AIPlex access point
+
+```text
+by agents list [OPTIONS]
+```
+
+| Option | What it does |
+|---|---|
+| `--backend <NAME>` | Override which AIPlex `[models.backends.<name>]` entry to query |
+
+### `by agents invoke`
+
+Invoke an AIPlex agent (gated by `[skills]` trust policy)
+
+```text
+by agents invoke [OPTIONS] <AGENT>
+```
+
+| Option | What it does |
+|---|---|
+| `<AGENT>` | Agent identifier on the AIPlex access point |
+| `--input <JSON>` | JSON request payload to send to the agent (default `{}`) |
+| `--backend <NAME>` | Override which AIPlex `[models.backends.<name>]` entry to query |
+
+### `by agents sync-priors`
+
+Hydrate fleet routing priors from AIPlex agent trust scores
+
+```text
+by agents sync-priors [OPTIONS]
+```
+
+| Option | What it does |
+|---|---|
+| `--backend <NAME>` | Override which AIPlex `[models.backends.<name>]` entry to query |
+
 ## `by skills`
 
 The skills new branches run with: list them, trust the repository's
@@ -2786,9 +2834,9 @@ by connect [OPTIONS] <CONNECTOR>
 
 ## `by models`
 
-The model gateway: routes, backends, budgets and cost
+The model gateway: connect AIPlex, inspect routes, budgets and cost
 
-What its calls cost; `list` asks the providers which models your keys can call.
+`connect <access-point>` wires this repository (or your user config) to an AIPlex access point; `list` asks providers which models your keys can call.
 
 ```text
 by models [OPTIONS]
@@ -2816,6 +2864,28 @@ by models list [OPTIONS]
 | `--gemini-url <URL>` | Gemini's API base URL (default `https://generativelanguage.googleapis.com`) |
 | `--openai-url <URL>` | OpenAI's API base URL (default `https://api.openai.com`) |
 | `--anthropic-url <URL>` | Anthropic's API base URL (default `https://api.anthropic.com`) |
+
+### `by models connect`
+
+Connect this repository (or your user config) to an AIPlex access point
+
+Runs `aiplex connect <access-point> --client branchyard --write` with token-proxy authentication, AIPlex OTLP telemetry and `[skills]` enabled by default, then validates the resulting configuration.
+
+```text
+by models connect [OPTIONS] <ACCESS_POINT>
+```
+
+| Option | What it does |
+|---|---|
+| `<ACCESS_POINT>` | The AIPlex access point ID (for example `local` or `ide`) |
+| `--scope <SCOPE>` | Where to write: `project` (./branchyard.toml) or `user` (~/.config/branchyard/config.toml) (one of `project`, `user`) (default `project`) |
+| `--auth <MODE>` | Backend auth mode: `token-proxy` (default), `key`, or `turn-token` (one of `token-proxy`, `key`, `turn-token`) (default `token-proxy`) |
+| `--audience <URL>` | Expected JWT audience (required with `--auth turn-token`) |
+| `--context <NAME>` | AIPlex CLI context name to pass to `aiplex --context` |
+| `--no-telemetry` | Skip writing `[models.telemetry]` for AIPlex OTLP export |
+| `--no-skills` | Skip writing `[skills]` pointing at the AIPlex backend |
+| `--dry-run` | Show the diff without modifying any file |
+| `-y, --yes` | Confirm writing without prompting |
 
 ## `by services`
 

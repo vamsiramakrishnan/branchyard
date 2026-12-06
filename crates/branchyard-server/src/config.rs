@@ -537,6 +537,15 @@ pub struct TenantPolicy {
     /// asking for more is admitted at this. Default 10, the highest.
     #[serde(default)]
     pub max_priority: Option<i32>,
+    /// Optional per-tenant model gateway configuration (for example, pointing
+    /// this tenant's repositories at a tenant-specific AIPlex access point with
+    /// `auth = "turn-token"`). Falls back to server-level `models` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<branchyard_setup::config::ModelsConfig>,
+    /// Optional per-tenant AIPlex skills trust policy (`min_trust_tier`,
+    /// `require_attested`, `backend`). Falls back to server-level `skills`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<branchyard_setup::config::SkillsConfig>,
 }
 
 impl TenantPolicy {
@@ -956,6 +965,9 @@ pub struct Config {
     /// The model gateway (docs/model-gateway.md), as `[models]` in
     /// branchyard.toml says it. `None`: off.
     pub models: Option<branchyard_setup::config::ModelsConfig>,
+    /// Server-wide default AIPlex skills trust policy (docs/skill-registry.md).
+    /// A tenant may override this in `tenants.<name>.skills`.
+    pub skills: Option<branchyard_setup::config::SkillsConfig>,
     /// Each principal's ceiling: the most a branch acting for it may reach
     /// (docs/model-gateway.md#one-scope).
     pub ceilings: BTreeMap<String, branchyard::Ceiling>,
@@ -1385,6 +1397,7 @@ impl Config {
             tools: None,
             memory: MemoryConfig::default(),
             models: None,
+            skills: None,
             ceilings: BTreeMap::new(),
             approvals: branchyard::effects::ApprovalSettings::default(),
             aging: Some(crate::store::DEFAULT_AGING),
@@ -2171,6 +2184,9 @@ pub(crate) struct FileConfig {
     /// budgets and prices, as `[models]` in branchyard.toml. A backend's
     /// `key` names an entry of `secrets`, else a variable of this server.
     models: Option<branchyard_setup::config::ModelsConfig>,
+    /// Server-wide default AIPlex skills trust policy (`[skills]` in
+    /// branchyard.toml); tenants may override under `tenants.<name>.skills`.
+    skills: Option<branchyard_setup::config::SkillsConfig>,
     /// Each principal's ceiling, by its name: the connectors, models and
     /// hosts any branch acting for it may have at most, whatever a request
     /// asks for (docs/model-gateway.md#one-scope).
@@ -2577,6 +2593,14 @@ pub(crate) struct FileTenantPolicy {
     /// The highest priority its operations may carry (-10 to 10); higher
     /// requests are admitted at this. Default 10.
     max_priority: Option<i32>,
+    /// Per-tenant model gateway configuration (backends, routes, telemetry),
+    /// overriding server-level `models` for repositories owned by this tenant.
+    #[serde(default)]
+    models: Option<branchyard_setup::config::ModelsConfig>,
+    /// Per-tenant AIPlex skills trust policy (`min_trust_tier`,
+    /// `require_attested`, `backend`), overriding server-level `skills`.
+    #[serde(default)]
+    skills: Option<branchyard_setup::config::SkillsConfig>,
 }
 
 #[derive(Deserialize)]
@@ -2664,6 +2688,7 @@ pub struct Partial {
     /// `memory`, checked.
     pub memory: MemoryConfig,
     pub models: Option<branchyard_setup::config::ModelsConfig>,
+    pub skills: Option<branchyard_setup::config::SkillsConfig>,
     pub ceilings: BTreeMap<String, branchyard::Ceiling>,
     pub approvals: branchyard::effects::ApprovalSettings,
     /// `aging_seconds`: `Some(None)` turns aging off.
@@ -2780,24 +2805,48 @@ pub fn load_file(path: &Path) -> Result<Partial, String> {
             },
         });
     }
-    let tenants = file
-        .tenants
-        .into_iter()
-        .map(|(name, p)| {
-            (
-                name,
-                TenantPolicy {
-                    repos: p.repos.map(|r| r.into_iter().collect()),
-                    max_running: p.max_running,
-                    max_branches: p.max_branches,
-                    max_cost_usd: p.max_cost_usd,
-                    max_artifact_bytes: p.max_artifact_bytes,
-                    weight: p.weight,
-                    max_priority: p.max_priority,
-                },
-            )
-        })
-        .collect();
+    let mut tenants = BTreeMap::new();
+    for (name, p) in file.tenants {
+        if let Some(ref m) = p.models {
+            m.check()
+                .map_err(|e| format!("config {}: tenants.{name}.models: {e}", path.display()))?;
+            warnings.extend(
+                m.notes()
+                    .into_iter()
+                    .map(|n| format!("tenants.{name}: {n}")),
+            );
+        }
+        if let Some(ref s) = p.skills {
+            s.check()
+                .map_err(|e| format!("config {}: tenants.{name}.skills: {e}", path.display()))?;
+            if let Some(ref backend_name) = s.backend {
+                let effective = p.models.as_ref().or(file.models.as_ref());
+                let valid = effective
+                    .and_then(|m| m.backends.get(backend_name.trim()))
+                    .is_some_and(|b| b.control_plane.as_deref() == Some("aiplex"));
+                if !valid {
+                    return Err(format!(
+                        "config {}: tenants.{name}.skills.backend names {backend_name:?}, which must be a control_plane = \"aiplex\" backend in tenants.{name}.models or server models",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        tenants.insert(
+            name,
+            TenantPolicy {
+                repos: p.repos.map(|r| r.into_iter().collect()),
+                max_running: p.max_running,
+                max_branches: p.max_branches,
+                max_cost_usd: p.max_cost_usd,
+                max_artifact_bytes: p.max_artifact_bytes,
+                weight: p.weight,
+                max_priority: p.max_priority,
+                models: p.models,
+                skills: p.skills,
+            },
+        );
+    }
     let password = file.database.as_deref().is_some_and(|url| {
         url.split_once("://")
             .and_then(|(_, rest)| rest.split_once('@'))
@@ -3032,6 +3081,15 @@ pub fn load_file(path: &Path) -> Result<Partial, String> {
                 // Not wrong, but to look at: printed with the other warnings.
                 warnings.extend(models.notes());
                 Some(models)
+            }
+            None => None,
+        },
+        skills: match file.skills {
+            Some(skills) => {
+                skills
+                    .check()
+                    .map_err(|e| format!("config {}: skills: {e}", path.display()))?;
+                Some(skills)
             }
             None => None,
         },

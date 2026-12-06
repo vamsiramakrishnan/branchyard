@@ -668,6 +668,68 @@ pub enum ModelsAction {
         )]
         anthropic_url: String,
     },
+    /// Connect this repository (or your user config) to an AIPlex access point
+    ///
+    /// Runs `aiplex connect <access-point> --client branchyard --write` with
+    /// token-proxy authentication, AIPlex OTLP telemetry and `[skills]` enabled
+    /// by default, then validates the resulting configuration.
+    Connect {
+        /// The AIPlex access point ID (for example `local` or `ide`)
+        access_point: String,
+        /// Where to write: `project` (./branchyard.toml) or `user` (~/.config/branchyard/config.toml)
+        #[arg(long, value_name = "SCOPE", default_value = "project", value_parser = ["project", "user"])]
+        scope: String,
+        /// Backend auth mode: `token-proxy` (default), `key`, or `turn-token`
+        #[arg(long, value_name = "MODE", default_value = "token-proxy", value_parser = ["token-proxy", "key", "turn-token"])]
+        auth: String,
+        /// Expected JWT audience (required with `--auth turn-token`)
+        #[arg(long, value_name = "URL")]
+        audience: Option<String>,
+        /// AIPlex CLI context name to pass to `aiplex --context`
+        #[arg(long, value_name = "NAME")]
+        context: Option<String>,
+        /// Skip writing `[models.telemetry]` for AIPlex OTLP export
+        #[arg(long)]
+        no_telemetry: bool,
+        /// Skip writing `[skills]` pointing at the AIPlex backend
+        #[arg(long)]
+        no_skills: bool,
+        /// Show the diff without modifying any file
+        #[arg(long)]
+        dry_run: bool,
+        /// Confirm writing without prompting
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
+}
+
+/// `by agents ...`: interact with shared and connected agents on the
+/// repository's AIPlex access point (`AgentPlex`).
+#[derive(Subcommand, Clone, Debug, PartialEq, Eq)]
+pub enum AgentsAction {
+    /// List shared and connected agents visible on the AIPlex access point
+    List {
+        /// Override which AIPlex `[models.backends.<name>]` entry to query
+        #[arg(long, value_name = "NAME")]
+        backend: Option<String>,
+    },
+    /// Invoke an AIPlex agent (gated by `[skills]` trust policy)
+    Invoke {
+        /// Agent identifier on the AIPlex access point
+        agent: String,
+        /// JSON request payload to send to the agent
+        #[arg(long, value_name = "JSON", default_value = "{}")]
+        input: String,
+        /// Override which AIPlex `[models.backends.<name>]` entry to query
+        #[arg(long, value_name = "NAME")]
+        backend: Option<String>,
+    },
+    /// Hydrate fleet routing priors from AIPlex agent trust scores
+    SyncPriors {
+        /// Override which AIPlex `[models.backends.<name>]` entry to query
+        #[arg(long, value_name = "NAME")]
+        backend: Option<String>,
+    },
 }
 
 /// `by catalog ...`; see docs/registry.md.

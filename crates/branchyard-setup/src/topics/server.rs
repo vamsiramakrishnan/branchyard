@@ -312,6 +312,77 @@ pub fn questions(facts: &Facts, answers: &Answers) -> Vec<Question> {
         )
         .when(Condition::truthy("webhook.url")),
     );
+    let default_public = format!(
+        "{}://{}",
+        if flag(answers, "tls") {
+            "https"
+        } else {
+            "http"
+        },
+        listen.replace("0.0.0.0", "127.0.0.1")
+    );
+    qs.push(
+        Question::new(
+            "aiplex.url",
+            Kind::Text,
+            "AIPlex",
+            "Should this server route model calls and skills through an AIPlex control plane?",
+            "Configures signed turn-token backends (`auth = \"turn-token\"`), OTLP telemetry, \
+             and `[skills]` trust gating (per tenant in multi-tenant mode). For full multi-tenant \
+             org manifests, you can also run `aiplex org render-branchyard`.",
+        )
+        .optional()
+        .choices(vec![
+            Choice::skip("no AIPlex control plane"),
+            Choice::new(
+                "https://aiplex.example.com",
+                "An AIPlex deployment URL",
+                "replace with your AIPlex origin",
+            ),
+        ])
+        .rule(Rule::Url {
+            schemes: vec!["https".into(), "http".into()],
+        }),
+    );
+    qs.push(
+        Question::new(
+            "aiplex.access_point",
+            Kind::Text,
+            "Access point",
+            "Which AIPlex access point ID should turns target?",
+            "In multi-tenant mode, `{tenant}` expands to each tenant's name (for example `ide` \
+             or `{tenant}-ide`).",
+        )
+        .default("ide")
+        .choices(vec![
+            Choice::new("ide", "ide", "shared access point name per tenant"),
+            Choice::new(
+                "{tenant}-ide",
+                "{tenant}-ide",
+                "tenant-prefixed access point slug",
+            ),
+        ])
+        .when(Condition::truthy("aiplex.url")),
+    );
+    qs.push(
+        Question::new(
+            "public_url",
+            Kind::Text,
+            "Public URL",
+            "What is this Branchyard server's public URL (JWT `iss` and JWKS origin)?",
+            "AIPlex fetches `{public_url}/.well-known/jwks.json` to verify turn tokens.",
+        )
+        .default(default_public.as_str())
+        .choices(vec![Choice::new(
+            default_public.as_str(),
+            default_public.as_str(),
+            "derived from the listen address",
+        )])
+        .rule(Rule::Url {
+            schemes: vec!["https".into(), "http".into()],
+        })
+        .when(Condition::truthy("aiplex.url")),
+    );
     qs
 }
 
@@ -394,6 +465,19 @@ pub fn plan(
     }
     credentials.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     config.insert("credentials".into(), Value::Array(credentials));
+    let aiplex_url = text(answers, "aiplex.url").map(|u| u.trim_end_matches('/').to_owned());
+    let aiplex_ap_tpl = text(answers, "aiplex.access_point").unwrap_or_else(|| "ide".into());
+    if let Some(ref base_url) = aiplex_url {
+        if let Some(public_url) = text(answers, "public_url") {
+            config.insert("public_url".into(), json!(public_url.trim_end_matches('/')));
+        }
+        if !multi {
+            let ap = aiplex_ap_tpl.replace("{tenant}", "default");
+            let (models_val, skills_val) = aiplex_turn_token_bundle(base_url, &ap);
+            config.insert("models".into(), models_val);
+            config.insert("skills".into(), skills_val);
+        }
+    }
     if multi {
         let policies = config.entry("tenants").or_insert_with(|| json!({}));
         if let Value::Object(policies) = policies {
@@ -408,6 +492,12 @@ pub fn plan(
                     if let Some(value) = answers.get(id).filter(|v| !v.is_null()) {
                         policy.insert(key.into(), value.clone());
                     }
+                }
+                if let Some(ref base_url) = aiplex_url {
+                    let ap = aiplex_ap_tpl.replace("{tenant}", tenant);
+                    let (models_val, skills_val) = aiplex_turn_token_bundle(base_url, &ap);
+                    policy.insert("models".into(), models_val);
+                    policy.insert("skills".into(), skills_val);
                 }
                 policies.insert(tenant.clone(), Value::Object(policy));
             }
@@ -550,7 +640,78 @@ pub fn plan(
             "Reach it as a client; by init project can store these in [remote].",
         );
     }
+    if aiplex_url.is_some() {
+        let issuer = text(answers, "public_url")
+            .unwrap_or_else(|| url.clone())
+            .trim_end_matches('/')
+            .to_owned();
+        plan.notes.push(
+            "AIPlex federation is configured with `auth = \"turn-token\"`. Bind each tenant's \
+             Branchyard issuer in AIPlex (`AIPLEX_AGENT_FEDERATION=multi-tenant` for multi-tenant \
+             servers), or manage the whole org declaratively with `aiplex org render-branchyard`."
+                .into(),
+        );
+        for tenant in &tenants {
+            let agent_id = format!("branchyard-{tenant}");
+            let ap = aiplex_ap_tpl.replace("{tenant}", tenant);
+            plan.command(
+                format!(
+                    "aiplex agents identity bind {agent_id} --preset branchyard \
+                     --issuer {issuer} --tenant {tenant} --access-point {ap}"
+                ),
+                format!("Bind tenant {tenant:?}'s Branchyard JWKS issuer in AIPlex."),
+            );
+        }
+    }
     plan
+}
+
+fn aiplex_turn_token_bundle(base_url: &str, access_point: &str) -> (Value, Value) {
+    let slug = access_point.replace('.', "_");
+    let anthropic = format!("aiplex-{slug}-anthropic");
+    let openai = format!("aiplex-{slug}-openai");
+    let genai = format!("aiplex-{slug}-genai");
+    let ap_url = format!("{base_url}/ap/{access_point}");
+    let models = json!({
+        "allow": ["*"],
+        "backends": {
+            &anthropic: {
+                "api": "anthropic",
+                "url": &ap_url,
+                "auth": "turn-token",
+                "audience": base_url,
+                "control_plane": "aiplex"
+            },
+            &openai: {
+                "api": "openai",
+                "url": &ap_url,
+                "auth": "turn-token",
+                "audience": base_url,
+                "control_plane": "aiplex"
+            },
+            &genai: {
+                "api": "genai",
+                "url": &ap_url,
+                "auth": "turn-token",
+                "audience": base_url,
+                "control_plane": "aiplex"
+            }
+        },
+        "routes": [
+            { "model": "claude-*", "backends": [&anthropic] },
+            { "model": "gpt-*", "backends": [&openai] },
+            { "model": "o1*", "backends": [&openai] },
+            { "model": "o3*", "backends": [&openai] },
+            { "model": "o4*", "backends": [&openai] },
+            { "model": "gemini-*", "backends": [&genai] }
+        ],
+        "telemetry": { "backend": &anthropic }
+    });
+    let skills = json!({
+        "backend": &anthropic,
+        "min_trust_tier": "emerging"
+    });
+    (models, skills)
 }
 
 #[cfg(test)]
@@ -624,5 +785,48 @@ mod tests {
         assert!(config
             .body()
             .contains(&sha256_hex(b"kept-token-0123456789")));
+    }
+
+    #[test]
+    fn multi_tenant_with_aiplex_writes_per_tenant_turn_token_models_and_skills() {
+        let probe = FakeProbe::typical();
+        let facts = Facts::gather(&probe);
+        let raw: BTreeMap<String, Value> = serde_json::from_value(json!({
+            "tenancy": "multi",
+            "tenants": "acme, globex",
+            "aiplex.url": "https://aiplex.example.com/",
+            "aiplex.access_point": "{tenant}-ide",
+            "public_url": "https://by.example.com/"
+        }))
+        .unwrap();
+        let state = resolve(&|a| questions(&facts, a), &raw, true);
+        assert!(state.done(), "{:?}", state.errors);
+        let plan = plan(&facts, &state.answers, &probe, &mut CountingEntropy(0));
+        let config = plan
+            .files
+            .iter()
+            .find(|f| f.kind == ArtifactKind::ServerConfig)
+            .unwrap();
+        let value: Value = serde_json::from_str(config.body()).unwrap();
+        assert_eq!(value["public_url"], json!("https://by.example.com"));
+        assert_eq!(
+            value["tenants"]["acme"]["models"]["backends"]["aiplex-acme-ide-anthropic"]["auth"],
+            json!("turn-token")
+        );
+        assert_eq!(
+            value["tenants"]["acme"]["models"]["backends"]["aiplex-acme-ide-anthropic"]["url"],
+            json!("https://aiplex.example.com/ap/acme-ide")
+        );
+        assert_eq!(
+            value["tenants"]["globex"]["skills"]["backend"],
+            json!("aiplex-globex-ide-anthropic")
+        );
+        assert!(
+            plan.commands.iter().any(|c| c
+                .command
+                .contains("aiplex agents identity bind branchyard-acme")),
+            "{:?}",
+            plan.commands
+        );
     }
 }

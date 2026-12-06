@@ -19,15 +19,28 @@ fn key_source(config: &Config, name: &str) -> KeySource {
     }
 }
 
-/// Whether a model backend of this server is called with a token the
-/// server signs (`auth = "turn-token"`): then its public keys are served at
-/// `GET /.well-known/jwks.json`, with or without `connectors`.
+fn models_uses_turn_token(models: &branchyard_setup::config::ModelsConfig) -> Option<&str> {
+    models
+        .backends
+        .iter()
+        .find(|(_, b)| b.auth.as_deref() == Some("turn-token"))
+        .map(|(name, _)| name.as_str())
+}
+
+/// Whether any model backend of this server (server-wide or per-tenant) is
+/// called with a token the server signs (`auth = "turn-token"`): then its
+/// public keys are served at `GET /.well-known/jwks.json`, with or without
+/// `connectors`.
 pub fn signs_for_aiplex(config: &Config) -> bool {
-    config.models.as_ref().is_some_and(|m| {
-        m.backends
-            .values()
-            .any(|b| b.auth.as_deref() == Some("turn-token"))
-    })
+    config
+        .models
+        .as_ref()
+        .is_some_and(|m| models_uses_turn_token(m).is_some())
+        || config.tenants.values().any(|t| {
+            t.models
+                .as_ref()
+                .is_some_and(|m| models_uses_turn_token(m).is_some())
+        })
 }
 
 /// The issuer of the model gateway's tokens: with `connectors`, the
@@ -56,23 +69,22 @@ pub fn issuer(config: &Config) -> String {
     }
 }
 
-/// Why this server cannot sign tokens AIPlex verifies, when a backend asks
-/// for them: its issuer must be a URL AIPlex can fetch its keys from
-/// ([`branchyard::models::federable_issuer`]), and a `listen` port of 0 is
-/// chosen only when the server starts, so it cannot be the issuer's. The
-/// refusal names the setting that gives the issuer: the one whose value is
-/// wrong, or, when the issuer is the address the server listens on, the one
-/// to set and the value where only the spelling was wrong.
+/// Why this server cannot sign tokens AIPlex verifies, when any server-wide
+/// or per-tenant backend asks for them: its issuer must be a URL AIPlex can
+/// fetch its keys from ([`branchyard::models::federable_issuer`]), and a
+/// `listen` port of 0 is chosen only when the server starts, so it cannot be
+/// the issuer's.
 pub fn check_signed(config: &Config) -> Result<(), String> {
-    let Some(models) = config.models.as_ref() else {
-        return Ok(());
-    };
-    let Some(name) = models
-        .backends
-        .iter()
-        .find(|(_, b)| b.auth.as_deref() == Some("turn-token"))
-        .map(|(name, _)| name)
-    else {
+    let field_prefix = if let Some(name) = config.models.as_ref().and_then(models_uses_turn_token) {
+        format!("models.backends.{name}.auth")
+    } else if let Some((tenant, name)) = config.tenants.iter().find_map(|(t, p)| {
+        p.models
+            .as_ref()
+            .and_then(models_uses_turn_token)
+            .map(|n| (t, n))
+    }) {
+        format!("tenants.{tenant}.models.backends.{name}.auth")
+    } else {
         return Ok(());
     };
     // The setting that names the issuer here: the connector gateway's,
@@ -83,7 +95,7 @@ pub fn check_signed(config: &Config) -> Result<(), String> {
     };
     if !explicit && config.listen.port() == 0 {
         return Err(format!(
-            "models.backends.{name}.auth: a token AIPlex verifies names this server's URL as \
+            "{field_prefix}: a token AIPlex verifies names this server's URL as \
              its issuer, and listen names port 0, which is chosen only when the server starts; \
              set {setting} (the server's URL as AIPlex reaches it) or listen on a fixed port"
         ));
@@ -109,7 +121,7 @@ pub fn check_signed(config: &Config) -> Result<(), String> {
                 )
             }
         };
-        format!("models.backends.{name}.auth: {why}; {remedy}")
+        format!("{field_prefix}: {why}; {remedy}")
     })
 }
 
@@ -205,10 +217,55 @@ fn default_identity_for(config: &Config, repo: &str) -> (String, String) {
     (subject, tenant)
 }
 
-/// The gateway for the served repository `repo`; `None` when `models`
-/// names no backend.
+/// The sole configured tenant that explicitly owns `repo`, if exactly one
+/// tenant policy allows it. Used to select per-tenant `models` and `skills`
+/// overrides without guessing across shared repositories.
+fn sole_owning_tenant<'a>(
+    config: &'a Config,
+    repo: &str,
+) -> Option<(&'a str, &'a crate::config::TenantPolicy)> {
+    let mut matches = config
+        .tenants
+        .iter()
+        .filter(|(_, policy)| policy.allows_repo(repo));
+    let first = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some((first.0.as_str(), first.1))
+}
+
+/// The effective `[models]` configuration for `repo`: the sole owning tenant's
+/// `models` override when configured, else the server-wide `models`.
+pub fn effective_models_for<'a>(
+    config: &'a Config,
+    repo: &str,
+) -> Option<&'a branchyard_setup::config::ModelsConfig> {
+    sole_owning_tenant(config, repo)
+        .and_then(|(_, policy)| policy.models.as_ref())
+        .or(config.models.as_ref())
+        .filter(|m| !m.backends.is_empty())
+}
+
+/// The effective AIPlex skills trust policy for `repo`: the sole owning
+/// tenant's `skills` override when configured, else the server-wide `skills`.
+pub fn skills_policy_for(
+    config: &Config,
+    repo: &str,
+) -> Result<Option<branchyard::aiplex_sync::SkillsTrustPolicy>, String> {
+    let Some(skills) = sole_owning_tenant(config, repo)
+        .and_then(|(_, policy)| policy.skills.as_ref())
+        .or(config.skills.as_ref())
+    else {
+        return Ok(None);
+    };
+    branchyard::aiplex_sync::SkillsTrustPolicy::from_config(skills).map(Some)
+}
+
+/// The gateway for the served repository `repo`; `None` when neither the
+/// repository's owning tenant nor the server's `models` names a backend.
 pub fn gateway_for(config: &Config, repo: &str) -> Result<Option<Gateway>, String> {
-    let Some(models) = config.models.as_ref().filter(|m| !m.backends.is_empty()) else {
+    let Some(models) = effective_models_for(config, repo) else {
         return Ok(None);
     };
     let engine = branchyard::configure::models_config(models).map_err(|e| e.to_string())?;
@@ -236,4 +293,102 @@ pub fn gateway_for(config: &Config, repo: &str) -> Result<Option<Gateway>, Strin
         .with_commands_trusted(true);
     gateway.branch_scope = Some(repo.to_owned());
     Ok(Some(gateway))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::load_file;
+
+    #[test]
+    fn per_tenant_aiplex_models_and_skills_resolve_per_repo_and_enable_jwks() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_a = dir.path().join("repo-a");
+        let repo_b = dir.path().join("repo-b");
+        std::fs::create_dir_all(&repo_a).unwrap();
+        std::fs::create_dir_all(&repo_b).unwrap();
+        let cfg_path = dir.path().join("server.json");
+        let body = serde_json::json!({
+            "listen": "127.0.0.1:8421",
+            "public_url": "https://by.example.com",
+            "repos": {
+                "repo-a": repo_a.display().to_string(),
+                "repo-b": repo_b.display().to_string()
+            },
+            "credentials": [
+                { "token_sha256": "a".repeat(64), "tenant": "acme", "name": "acme-admin" },
+                { "token_sha256": "b".repeat(64), "tenant": "globex", "name": "globex-admin" }
+            ],
+            "tenants": {
+                "acme": {
+                    "repos": ["repo-a"],
+                    "models": {
+                        "allow": ["*"],
+                        "backends": {
+                            "aiplex-acme-ide-anthropic": {
+                                "api": "anthropic",
+                                "url": "https://aiplex.example.com/ap/acme-ide",
+                                "auth": "turn-token",
+                                "audience": "https://aiplex.example.com",
+                                "control_plane": "aiplex"
+                            }
+                        },
+                        "routes": [
+                            { "model": "claude-*", "backends": ["aiplex-acme-ide-anthropic"] }
+                        ]
+                    },
+                    "skills": {
+                        "backend": "aiplex-acme-ide-anthropic",
+                        "min_trust_tier": "trusted"
+                    }
+                },
+                "globex": {
+                    "repos": ["repo-b"],
+                    "models": {
+                        "allow": ["*"],
+                        "backends": {
+                            "aiplex-globex-ide-openai": {
+                                "api": "openai",
+                                "url": "https://aiplex.example.com/ap/globex-ide",
+                                "auth": "turn-token",
+                                "audience": "https://aiplex.example.com",
+                                "control_plane": "aiplex"
+                            }
+                        },
+                        "routes": [
+                            { "model": "gpt-*", "backends": ["aiplex-globex-ide-openai"] }
+                        ]
+                    },
+                    "skills": {
+                        "backend": "aiplex-globex-ide-openai",
+                        "min_trust_tier": "verified"
+                    }
+                }
+            }
+        });
+        std::fs::write(&cfg_path, serde_json::to_string_pretty(&body).unwrap()).unwrap();
+        let partial = load_file(&cfg_path).unwrap();
+        let mut config = Config::new(dir.path().join("data"));
+        config.triggers.public_url = partial.public_url;
+        config.tenants = partial.tenants;
+        config.models = partial.models;
+        config.skills = partial.skills;
+        config.credentials = partial.credentials;
+        assert!(signs_for_aiplex(&config));
+        check_signed(&config).unwrap();
+
+        let acme_models = effective_models_for(&config, "repo-a").unwrap();
+        assert!(acme_models
+            .backends
+            .contains_key("aiplex-acme-ide-anthropic"));
+        let globex_models = effective_models_for(&config, "repo-b").unwrap();
+        assert!(globex_models
+            .backends
+            .contains_key("aiplex-globex-ide-openai"));
+
+        let acme_skills = skills_policy_for(&config, "repo-a").unwrap().unwrap();
+        assert_eq!(acme_skills.min_trust_tier.unwrap().as_str(), "trusted");
+        let globex_skills = skills_policy_for(&config, "repo-b").unwrap().unwrap();
+        assert_eq!(globex_skills.min_trust_tier.unwrap().as_str(), "verified");
+    }
 }

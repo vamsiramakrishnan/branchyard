@@ -874,6 +874,7 @@ fn build(flags: Flags) -> Result<(Config, Vec<String>), String> {
     config.tools = partial.tools;
     config.memory = partial.memory;
     config.models = partial.models;
+    config.skills = partial.skills;
     config.ceilings = partial.ceilings;
     config.approvals = partial.approvals;
     config.triggers.public_url = flags.public_url.or(partial.public_url);

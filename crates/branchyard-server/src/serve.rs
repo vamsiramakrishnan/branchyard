@@ -970,6 +970,11 @@ pub(crate) fn configure_yard(config: &Config, name: &str, yard: &Yard) -> Result
     {
         yard.use_models(gateway);
     }
+    if let Some(skills_policy) = crate::models::skills_policy_for(config, name)
+        .map_err(|e| format!("repository {name}: {e}"))?
+    {
+        yard.use_skills_policy(skills_policy);
+    }
     yard.use_ceilings(config.actor_policy(&config.ceilings));
     // The administrator's locked approvals and the people's
     // (docs/effects.md#approvals).

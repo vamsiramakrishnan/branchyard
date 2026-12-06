@@ -604,6 +604,8 @@ See docs/doctor.md.";
 
 pub(crate) const MODELS_EXAMPLES: &str = "\
 Examples:
+  by models connect ide            # wire this repo to an AIPlex access point (models, skills, OTLP)
+  by models connect ide --scope user  # set AIPlex as the default across all your repos
   by models                        # routes, backends, budgets, and this month's usage
   by models --period day --json
   by models list                   # the models your keys can call, from the providers' own APIs
@@ -613,8 +615,10 @@ Examples:
   by run --model-gateway='claude-sonnet-*' 'fix it' # and only to these models
 
 [models] in branchyard.toml names the backends (their API, URL and the secret
-holding each key), the routes by model, and daily and monthly budgets. A
-branch on the gateway gets its own gateway each turn, on the turn's token; the
+holding each key), the routes by model, and daily and monthly budgets. When an
+AIPlex backend (control_plane = \"aiplex\") is configured and [models] allow is
+omitted, branches route through the gateway by default; set allow = [] to opt out.
+A branch on the gateway gets its own gateway each turn, on the turn's token; the
 key never reaches the harness. See docs/model-gateway.md.";
 
 pub(crate) const MODELS_LIST_EXAMPLES: &str = "\

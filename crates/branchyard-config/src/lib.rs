@@ -1596,11 +1596,31 @@ impl ModelsConfig {
         self == &ModelsConfig::default()
     }
 
-    /// The default model access, parsed.
+    /// Whether any configured backend names AIPlex as its control plane
+    /// (`control_plane = "aiplex"`).
+    pub fn has_aiplex_backend(&self) -> bool {
+        self.backends
+            .values()
+            .any(|b| b.control_plane.as_deref() == Some("aiplex"))
+    }
+
+    /// The default model access, parsed. When `[models] allow` is omitted and
+    /// an AIPlex backend (`control_plane = "aiplex"`) is configured, branches
+    /// default to routing through the model gateway (`allow = ["*"]`) so
+    /// org-wide AIPlex policy, budgets and ledger attribution apply without
+    /// repeating `--model-gateway`. Set `allow = []` explicitly to opt out.
     pub fn access(&self) -> Result<Option<branchyard_provision::models::ModelAccess>, ConfigError> {
         let Some(allow) = &self.allow else {
+            if self.has_aiplex_backend() {
+                return Ok(Some(branchyard_provision::models::ModelAccess {
+                    allow: vec!["*".to_owned()],
+                }));
+            }
             return Ok(None);
         };
+        if allow.is_empty() && self.has_aiplex_backend() {
+            return Ok(None);
+        }
         let access = branchyard_provision::models::ModelAccess {
             allow: allow.clone(),
         };
@@ -6868,6 +6888,58 @@ limit_tokens = 5000000
             Some(&Source::Project {
                 path: "/p/branchyard.toml".into()
             })
+        );
+    }
+
+    #[test]
+    fn aiplex_backend_defaults_gateway_access_unless_allow_is_empty() {
+        let aiplex_default = parse(
+            r#"
+[models.backends.ap]
+api = "anthropic"
+url = "https://aiplex.example.com/ap/ide"
+key = "AIPLEX_TOKEN"
+control_plane = "aiplex"
+"#,
+        )
+        .unwrap();
+        let access = aiplex_default.models.access().unwrap();
+        assert_eq!(
+            access.map(|a| a.allow),
+            Some(vec!["*".to_owned()]),
+            "AIPlex backend without allow should default to gateway allow=[\"*\"]"
+        );
+
+        let aiplex_opt_out = parse(
+            r#"
+[models]
+allow = []
+
+[models.backends.ap]
+api = "anthropic"
+url = "https://aiplex.example.com/ap/ide"
+key = "AIPLEX_TOKEN"
+control_plane = "aiplex"
+"#,
+        )
+        .unwrap();
+        assert!(
+            aiplex_opt_out.models.access().unwrap().is_none(),
+            "explicit allow = [] must opt out of default AIPlex gateway routing"
+        );
+
+        let plain_backend = parse(
+            r#"
+[models.backends.direct]
+api = "anthropic"
+url = "https://api.anthropic.com"
+key = "ANTHROPIC_API_KEY"
+"#,
+        )
+        .unwrap();
+        assert!(
+            plain_backend.models.access().unwrap().is_none(),
+            "plain non-AIPlex backend without allow stays opt-in"
         );
     }
 }

@@ -17,7 +17,6 @@ use branchyard::models::{Config, Transport};
 use branchyard_controls::catalog::{self, HarnessEntry};
 use serde_json::{json, Value};
 
-use crate::args::ModelsAction;
 use crate::commands::{print, Env, Failure, Outcome, Target};
 use crate::errors::Report;
 use crate::render::{self, Cell, Column, Style, Tone};
@@ -69,15 +68,24 @@ fn focus(id: &str) -> Result<Focus, Failure> {
     })
 }
 
+/// Arguments for `by models list`.
+pub struct ListArgs<'a> {
+    pub refresh: bool,
+    pub harness: Option<&'a str>,
+    pub gemini_url: &'a str,
+    pub openai_url: &'a str,
+    pub anthropic_url: &'a str,
+}
+
 /// `by models list [--refresh] [--harness ID] [--json]`.
-pub fn main(env: &Env, target: &Target, action: &ModelsAction, as_json: bool) -> Outcome {
-    let ModelsAction::List {
+pub fn main(env: &Env, target: &Target, args: &ListArgs<'_>, as_json: bool) -> Outcome {
+    let ListArgs {
         refresh,
         harness,
         gemini_url,
         openai_url,
         anthropic_url,
-    } = action;
+    } = args;
     if let Target::Remote(_) = target {
         return Err(Report::usage(
             "by models list asks the providers with the keys of this machine; a server's keys \
@@ -108,11 +116,11 @@ pub fn main(env: &Env, target: &Target, action: &ModelsAction, as_json: bool) ->
         }
         None => (Config::default(), Default::default()),
     };
-    let focus = harness.as_deref().map(focus).transpose()?;
+    let focus = harness.map(focus).transpose()?;
     let bases = Bases {
-        gemini: gemini_url.clone(),
-        openai: openai_url.clone(),
-        anthropic: anthropic_url.clone(),
+        gemini: (*gemini_url).to_owned(),
+        openai: (*openai_url).to_owned(),
+        anthropic: (*anthropic_url).to_owned(),
         zai: discover::ZAI_URL.to_owned(),
     };
     let mut sources = discover::sources(&engine, &bases, commands_trusted, |name| {

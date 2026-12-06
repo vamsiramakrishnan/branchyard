@@ -11,7 +11,8 @@ Status, 16 October 2026: built and tested hermetically against mock Anthropic an
 | Where | How |
 |---|---|
 | `by run`, `fan`, `send`, `fork`, `reincarnate` | `--model-gateway` (every model a route serves) or `--model-gateway='claude-sonnet-*,gpt-5'` (only these, as globs) |
-| `branchyard.toml` | `[models] allow = ["claude-*"]` puts new branches on the gateway when the flag gives none |
+| `branchyard.toml` or user config | `[models] allow = ["claude-*"]` puts new branches on the gateway when the flag gives none; when any backend sets `control_plane = "aiplex"` and `allow` is omitted, new branches default to `allow = ["*"]` (set `allow = []` to opt out) |
+| `by models connect <ap>` | Connects `branchyard.toml` (or `--scope user` for `~/.config/branchyard/config.toml`) to an AIPlex access point with `token-proxy`, `[skills]`, and OTLP telemetry |
 | A rig seat | `models = ["claude-haiku-*"]`, within its parent seat's |
 | SDK | `Provisioning::models` (`branchyard::models::ModelAccess`) in `TaskOptions::provision` |
 | HTTP and `by --remote` | `provision.models` in a task, send or fork request: `{"allow": ["claude-*"]}` |
@@ -369,7 +370,7 @@ An AIPlex access point (`{AIPLEX}/ap/{id}`) is a control plane in front of the p
 
 ### Configuring it
 
-`aiplex connect <ap> --client branchyard --write [--with-telemetry aiplex]` merges the access point's backends, routes and optional `[models.telemetry]` receiver into `branchyard.toml`:
+Run `by models connect <ap>` (or `by models connect <ap> --scope user` to configure `~/.config/branchyard/config.toml` across all repositories), which invokes `aiplex connect <ap> --client branchyard --write --token-helper --with-skills --with-telemetry aiplex` to merge the access point's backends, routes, `[skills]` trust backend, and `[models.telemetry]` receiver into your configuration. When at least one backend sets `control_plane = "aiplex"` and `[models] allow` is omitted, branches route through the gateway by default (`allow = ["*"]`); set `allow = []` to opt out. On a multi-tenant server, each `tenants.<name>` policy in `server.json` may declare its own `models` and `skills` blocks (or inherit the server default); `aiplex org render-branchyard` and `by init server` generate these directly:
 
 ```toml
 [secrets]

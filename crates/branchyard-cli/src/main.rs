@@ -40,6 +40,7 @@ fn write_stderr(args: std::fmt::Arguments<'_>) {
 
 mod adf;
 mod adopt;
+mod agents_cmd;
 mod args;
 mod attempts;
 mod catalog_cmd;
@@ -370,6 +371,39 @@ fn run(env: &Env, globals: &Globals, command: Command) -> commands::Outcome {
             json,
             action: args::ConnectorsAction::Catalog,
         } => return catalog_cmd::connectors(env, json),
+        // Connecting to AIPlex writes branchyard.toml or user config; no .branchyard/ store needed.
+        Command::Models {
+            json,
+            action:
+                Some(args::ModelsAction::Connect {
+                    access_point,
+                    scope,
+                    auth,
+                    audience,
+                    context,
+                    no_telemetry,
+                    no_skills,
+                    dry_run,
+                    yes,
+                }),
+            ..
+        } => {
+            return models_cmd::connect(
+                globals,
+                &models_cmd::ConnectOptions {
+                    access_point: &access_point,
+                    scope: &scope,
+                    auth: &auth,
+                    audience: audience.as_deref(),
+                    context: context.as_deref(),
+                    no_telemetry,
+                    no_skills,
+                    dry_run,
+                    yes,
+                },
+                json,
+            );
+        }
         _ => {}
     }
     if let (Some(_), Some(recipe)) = (&globals.remote, command.recipe()) {
@@ -724,6 +758,7 @@ fn dispatch(env: &Env, target: &Target, command: Command) -> commands::Outcome {
         Command::Workspace { json, action } => workspace_cmd::main(env, target, &action, json),
         Command::Recipe { json, action } => recipe_cmd::main(env, target, &action, json),
         Command::Skills { json, action } => skills_cmd::main(target, &action, json),
+        Command::Agents { json, action } => agents_cmd::main(env, target, &action, json),
         Command::Tools { json, action } => tools_cmd::main(target, &action, json),
         Command::Env { json, action } => env_cmd::main(env, target, &action, json),
         Command::Trigger { json, action } => trigger_cmd::main(env, target, &action, json),
@@ -932,7 +967,27 @@ fn dispatch(env: &Env, target: &Target, command: Command) -> commands::Outcome {
             json,
             action,
         } => match action {
-            Some(action) => models_list::main(env, target, &action, json),
+            Some(args::ModelsAction::List {
+                refresh,
+                harness,
+                gemini_url,
+                openai_url,
+                anthropic_url,
+            }) => models_list::main(
+                env,
+                target,
+                &models_list::ListArgs {
+                    refresh,
+                    harness: harness.as_deref(),
+                    gemini_url: &gemini_url,
+                    openai_url: &openai_url,
+                    anthropic_url: &anthropic_url,
+                },
+                json,
+            ),
+            Some(args::ModelsAction::Connect { .. }) => {
+                unreachable!("handled before choosing a target")
+            }
             None => models_cmd::main(env, target, &period, json),
         },
         Command::Services {

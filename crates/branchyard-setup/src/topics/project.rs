@@ -748,7 +748,7 @@ fn detected_backends(facts: &Facts) -> Vec<(&'static str, &'static str, &'static
 
 /// What the generated file ends with while it has no `[models]`: where the
 /// gateway is described, nothing more.
-const MODELS_HINT: &str = "\n# Optional: route harness model calls through Branchyard's model gateway.\n# Its models table is described in docs/model-gateway.md.\n";
+const MODELS_HINT: &str = "\n# Connect an AIPlex access point for org-wide models, budgets, skills and OTLP:\n#   by models connect <access-point>   (or `by models connect <ap> --scope user`)\n# Or configure models backends directly; see docs/model-gateway.md.\n";
 
 /// The Gemini model a Claude request is answered by on the `gemini`
 /// backend, unless the person names another.

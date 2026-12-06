@@ -103,7 +103,7 @@ by memory review
 
 Turns mount built-in skills, trusted repository skills in `.agents/skills/`, your own skills in `~/.config/branchyard/skills/`, and shared skills pulled from an [AIPlex](docs/model-gateway.md#aiplex-as-the-backend) access point (`by skills pull`, `publish`, `share`, `fork`), gated by digest and earned trust tier (`[skills]` in `branchyard.toml`; [skill registry](docs/skill-registry.md)). At the end of each turn, Branchyard derives scrubbed observations; `by memory consolidate` clusters repeated corrections and failed checks into proposed memories that `by memory review` approves into reviewed skill bundles ([memory](docs/memory.md)).
 
-Point `[models]` in `branchyard.toml` at your own providers or an AIPlex access point (`aiplex connect <ap> --client branchyard --write`) for multi-window rolling and calendar [budgets](docs/model-gateway.md#budgets), WIF/STS `token-proxy` credentials, OpenTelemetry turn and tool spans, and skill and agent outcome feedback.
+Point `[models]` in `branchyard.toml` (or your user config) at an AIPlex access point with `by models connect <ap>` (`--scope user` to make it your default across repositories; equivalent to `aiplex connect <ap> --client branchyard --write`). When an AIPlex backend (`control_plane = "aiplex"`) is configured and `[models] allow` is omitted, new branches route through the gateway automatically—bringing multi-window rolling and calendar [budgets](docs/model-gateway.md#budgets), WIF/STS `token-proxy` or signed `turn-token` credentials, OpenTelemetry turn and tool spans, `[skills]` trust gates, `by agents` (`AgentPlex`), and outcome feedback. For multi-tenant servers, `aiplex org render-branchyard` generates per-tenant `server.json` model and skill policies directly.
 
 ## Work with documents and data
 
@@ -148,6 +148,7 @@ Branchyard's own code is [Apache-2.0](LICENSE). Bundled dependencies keep their 
 
 ## Related projects
 
-- [aiplex](https://github.com/vamsiramakrishnan/aiplex). Team access points, multi-window budgets, WIF/STS credentials, shared skills and agents, and graduated trust across models and harnesses.
+- [aiplex](https://github.com/vamsiramakrishnan/aiplex). Multi-tenant team access points, declarative org blueprints (`aiplex org`), multi-window budgets, WIF/STS credentials, shared skills and agents, and graduated trust across models and harnesses.
+- [anvil](https://github.com/vamsiramakrishnan/anvil). Capability-scoped connector gateway, encrypted credential vault, and lean tool/skill packages plugged into Branchyard and AIPlex ([contract](docs/anvil-contract-v2.md)).
 - [straitjacket](https://github.com/vamsiramakrishnan/straitjacket). Capture and retrieve command evidence within a coding agent's session.
 
