@@ -40,7 +40,8 @@ fn settings(root: &Path) -> Result<Option<Connectors>, Failure> {
     if std::env::var_os("BRANCHYARD_BRANCH").is_some_and(|v| !v.is_empty()) {
         return Ok(None);
     }
-    let effective = configure::configuration(root)?;
+    let effective =
+        configure::configuration_with_trust(root, &crate::workspace_cmd::ProjectConfigTrust)?;
     Ok(Some(
         effective
             .map(|effective| effective.config.connectors)

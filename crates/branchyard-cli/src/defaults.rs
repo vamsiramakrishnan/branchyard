@@ -194,7 +194,11 @@ fn load(cwd: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<Proje
         return Ok(None);
     }
     // Files only: the variables are already in `globals`, and win.
-    let effective = branchyard::configure::configuration(cwd).map_err(|e| e.to_string())?;
+    let effective = branchyard::configure::configuration_with_trust(
+        cwd,
+        &crate::workspace_cmd::ProjectConfigTrust,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(effective.map(|effective| effective.config))
 }
 

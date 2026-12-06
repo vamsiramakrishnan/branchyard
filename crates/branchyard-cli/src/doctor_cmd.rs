@@ -162,6 +162,7 @@ const CHECKS: &[CheckFn] = &[
     checks::config_project,
     checks::config_merged,
     checks::config_workspace_trust,
+    checks::config_project_trust,
     checks::harnesses_installed,
     checks::harnesses_default,
     checks::harnesses_credentials,

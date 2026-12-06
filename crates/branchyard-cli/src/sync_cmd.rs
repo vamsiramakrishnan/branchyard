@@ -31,7 +31,7 @@ fn failure(e: branchyard_sync::Error) -> Failure {
 fn config() -> Result<SyncConfig, Failure> {
     let cwd = std::env::current_dir()?;
     let env = |name: &str| std::env::var(name).ok();
-    let effective = crate::setup_io::load(&cwd, Some(&env))
+    let effective = crate::setup_io::load_trusted(&cwd, Some(&env))
         .map_err(|e| crate::errors::config(&e.to_string()))?;
     let s = effective.config.sync;
     let Some(remote) = s.remote else {

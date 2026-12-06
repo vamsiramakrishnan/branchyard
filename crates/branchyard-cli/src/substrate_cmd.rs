@@ -133,11 +133,14 @@ pub fn main(env: &Env, globals: &Globals, action: &Action) -> Outcome {
             .next("run by substrate in your own terminal, outside any branch")
             .into());
     }
-    let config =
-        branchyard::configure::configuration(&std::env::current_dir()?)?.ok_or_else(|| {
-            crate::errors::Report::new("config", "no project configuration was found")
-                .next("by init project")
-        })?;
+    let config = branchyard::configure::configuration_with_trust(
+        &std::env::current_dir()?,
+        &crate::workspace_cmd::ProjectConfigTrust,
+    )?
+    .ok_or_else(|| {
+        crate::errors::Report::new("config", "no project configuration was found")
+            .next("by init project")
+    })?;
     let config = &config.config;
     let saved = config.substrate.as_ref().ok_or_else(|| {
         crate::errors::Report::new("config", "missing [substrate] configuration")

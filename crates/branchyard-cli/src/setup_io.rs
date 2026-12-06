@@ -21,8 +21,18 @@ use branchyard_setup::probe::{
 use branchyard_setup::protocol::Applied;
 
 pub use branchyard_config::{
-    home, load, locate, project_root, read_layer, resolve, user_file, Located,
+    home, load_with_trust, locate, project_root, read_layer, resolve, user_file, Located,
 };
+
+/// Load and merge the user and project configuration files, consulting the
+/// per-user config trust store (`by config trust`) for trust-gated project
+/// sections.
+pub fn load_trusted(
+    cwd: &Path,
+    env: Option<&branchyard_config::EnvReader>,
+) -> Result<branchyard_config::Effective, branchyard_config::ConfigError> {
+    load_with_trust(cwd, env, &crate::workspace_cmd::ProjectConfigTrust)
+}
 
 /// This machine and repository.
 pub struct HostProbe {

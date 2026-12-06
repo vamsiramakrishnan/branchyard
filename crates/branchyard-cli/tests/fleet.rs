@@ -78,6 +78,9 @@ impl Repo {
             text.replace("AGENT", &agent),
         )
         .unwrap();
+        if text.contains("permissions") {
+            self.ok(&["config", "trust"]);
+        }
     }
 
     /// A seed under which `by fleet route` picks `harness` first.

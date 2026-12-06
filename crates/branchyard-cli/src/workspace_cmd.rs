@@ -57,6 +57,10 @@ struct TrustFile {
     /// The repository skills trusted, by canonical repository root.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     skills: BTreeMap<String, Trusted>,
+    /// The repository sensitive `branchyard.toml` sections trusted (`by config trust`),
+    /// by canonical repository root.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    config: BTreeMap<String, Trusted>,
 }
 
 /// Which of the trust file's maps a decision is kept in.
@@ -67,6 +71,8 @@ pub(crate) enum TrustSection {
     Repositories,
     /// A repository's skill set (`by skills trust`).
     Skills,
+    /// A repository's sensitive `branchyard.toml` sections (`by config trust`).
+    Config,
 }
 
 impl TrustSection {
@@ -74,6 +80,7 @@ impl TrustSection {
         match self {
             TrustSection::Repositories => &file.repositories,
             TrustSection::Skills => &file.skills,
+            TrustSection::Config => &file.config,
         }
     }
 
@@ -81,6 +88,7 @@ impl TrustSection {
         match self {
             TrustSection::Repositories => &mut file.repositories,
             TrustSection::Skills => &mut file.skills,
+            TrustSection::Config => &mut file.config,
         }
     }
 }
@@ -596,6 +604,23 @@ fn repository_root() -> Result<PathBuf, Failure> {
     Ok(commands::open()?.root().to_path_buf())
 }
 
+/// User trust store for sensitive project `branchyard.toml` sections
+/// (`by config trust`), backed by the `config` section of
+/// `trusted-workspaces.json`.
+pub(crate) struct ProjectConfigTrust;
+
+impl branchyard_config::ProjectTrust for ProjectConfigTrust {
+    fn is_trusted(&self, project_path: &Path, digest: &str) -> bool {
+        let root = project_path.parent().unwrap_or(project_path);
+        let key = canonical(root).display().to_string();
+        trusted_digest(TrustSection::Config, &key)
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some(digest)
+    }
+}
+
 /// Trust-store key for a repository's `[models]` host commands (`key_command`
 /// and managed `token_proxy`).
 pub(crate) fn models_trust_key(root: &Path) -> String {
@@ -609,12 +634,25 @@ pub(crate) fn project_models_commands_digest(effective: &config::Effective) -> O
 }
 
 /// Whether `[models]` host commands for `root` are allowed to run: true when
-/// `[models]` has no commands, when they come from the user's own config, or
-/// when `trusted-workspaces.json` matches the current `commands_digest()`.
+/// `[models]` has no commands, when they come from the user's own config, when
+/// `by config trust` trusted the project's sensitive sections for this exact
+/// digest, or when `trusted-workspaces.json` matches the legacy `#models`
+/// `commands_digest()`.
 pub(crate) fn models_commands_trusted(root: &Path, effective: &config::Effective) -> bool {
     let Some(digest) = project_models_commands_digest(effective) else {
         return true;
     };
+    if let Some(config_digest) = effective.project_trust_digest.as_deref() {
+        let key = canonical(root).display().to_string();
+        if trusted_digest(TrustSection::Config, &key)
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some(config_digest)
+        {
+            return true;
+        }
+    }
     trusted_digest(TrustSection::Repositories, &models_trust_key(root))
         .ok()
         .flatten()
@@ -634,7 +672,7 @@ fn trust_command(json: bool) -> Outcome {
     }
     let root = repository_root()?;
     let resolved = resolve(&root)?;
-    let models_digest = branchyard::configure::configuration(&root)
+    let models_digest = branchyard::configure::configuration_with_trust(&root, &ProjectConfigTrust)
         .ok()
         .flatten()
         .and_then(|eff| project_models_commands_digest(&eff));

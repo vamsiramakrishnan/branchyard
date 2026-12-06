@@ -452,7 +452,11 @@ pub(crate) fn discover_saved_environments_in(prefix: &Path) -> Vec<SavedEnvironm
 
 /// Refresh authentication and local forwards for an owned saved GKE connection.
 pub(crate) fn refresh_saved(directory: &Path) -> Result<(), Failure> {
-    let Some(effective) = branchyard::configure::configuration(directory)? else {
+    let Some(effective) = branchyard::configure::configuration_with_trust(
+        directory,
+        &crate::workspace_cmd::ProjectConfigTrust,
+    )?
+    else {
         return Ok(());
     };
     let Some(saved) = effective.config.substrate.as_ref() else {

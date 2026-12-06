@@ -341,9 +341,12 @@ pub fn main(env: &Env, args: &SetupFlags) -> Outcome {
 
 /// Check the configured execution machine; a server's harnesses live remotely.
 fn readiness(env: &Env, args: &SetupFlags, root: &Path) -> Result<branchyard::up::Plan, Failure> {
-    let config = branchyard::configure::configuration(root)?
-        .map(|located| located.config)
-        .unwrap_or_default();
+    let config = branchyard::configure::configuration_with_trust(
+        root,
+        &crate::workspace_cmd::ProjectConfigTrust,
+    )?
+    .map(|located| located.config)
+    .unwrap_or_default();
     let Some(url) = config.remote.url.as_deref() else {
         return crate::up_cmd::run(env, false, false, args.yes, args.json);
     };

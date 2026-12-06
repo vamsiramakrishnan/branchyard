@@ -275,17 +275,20 @@ pub(crate) fn configure(yard: Yard) -> Result<Yard, branchyard::Error> {
     if crate::models_cmd::inside_branch() {
         return Ok(yard);
     }
-    let effective = yard.configuration()?;
+    let effective = yard.configuration_with_trust(&crate::workspace_cmd::ProjectConfigTrust)?;
     let commands_trusted = effective
         .as_ref()
         .is_none_or(|eff| crate::workspace_cmd::models_commands_trusted(yard.root(), eff));
-    let config = effective
-        .map(|effective| effective.config)
-        .unwrap_or_default();
-    yard.configure_with(
-        &config,
-        branchyard::configure::ConfigureOptions { commands_trusted },
-    )?;
+    match effective {
+        Some(effective) => yard.configure_effective(
+            &effective,
+            branchyard::configure::ConfigureOptions { commands_trusted },
+        )?,
+        None => yard.configure_with(
+            &branchyard_setup::config::ProjectConfig::default(),
+            branchyard::configure::ConfigureOptions { commands_trusted },
+        )?,
+    }
     Ok(yard)
 }
 

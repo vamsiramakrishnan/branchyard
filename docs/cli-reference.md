@@ -3422,6 +3422,24 @@ The JSON Schema of the file (schema/branchyard.config.json)
 by config schema [OPTIONS]
 ```
 
+### `by config trust`
+
+Trust this repository's sensitive branchyard.toml sections as they are now
+
+Records the SHA-256 digest of [models.backends], [[models.routes]], [models.telemetry], [skills] backend, [secrets], [logins], [defaults] permissions, [network], [workspace.env] and sandbox pass_env in trusted-workspaces.json; any edit to those sections lapses trust until trusted again.
+
+```text
+by config trust [OPTIONS]
+```
+
+### `by config untrust`
+
+Revoke trust for this repository's sensitive branchyard.toml sections
+
+```text
+by config untrust [OPTIONS]
+```
+
 ## `by doctor`
 
 Check that this machine and repository are ready, and say what to fix

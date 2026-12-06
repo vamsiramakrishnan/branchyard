@@ -1261,6 +1261,7 @@ fn the_model_gateways_keys_are_named_and_its_routed_models_priced() {
          [[models.routes]]\nmodel = \"made-up-model\"\nbackends = [\"local\"]\n\
          [[models.routes]]\nmodel = \"gpt-*\"\nbackends = [\"local\"]\n",
     );
+    repo.ok(&["config", "trust"]);
     let report = repo.doctor(&[]);
     assert_eq!(report.code, Some(1), "{}", report.stdout);
     assert_eq!(report.status("models.keys"), "fail");
@@ -1306,6 +1307,7 @@ fn the_model_gateways_keys_are_named_and_its_routed_models_priced() {
          backend_model = \"made-up-gpt\"\n\
          [models.prices.\"made-up-*\"]\ninput = 1.0\noutput = 2.0\n",
     );
+    repo.ok(&["config", "trust"]);
     let report = repo.doctor(&[]);
     assert_eq!(report.status("models.prices"), "ok", "{}", report.stdout);
 }
@@ -1334,6 +1336,7 @@ fn a_signed_tokens_audience_on_another_host_than_its_url_is_one_warning_row() {
             "https://aiplex.example.com"
         ),
     ));
+    repo.ok(&["config", "trust"]);
     let report = repo.doctor(&[]);
     // A repository's own yard is local, which cannot be federated: the row
     // says what every turn on the gateway would say.
@@ -1412,6 +1415,7 @@ fn a_signed_tokens_audience_on_another_host_than_its_url_is_one_warning_row() {
             "https://aiplex.example.com"
         ),
     ));
+    repo.ok(&["config", "trust"]);
     let report = repo.doctor(&[]);
     assert_eq!(report.status("models.audience"), "ok", "{}", report.stdout);
     assert_eq!(
@@ -1423,6 +1427,7 @@ fn a_signed_tokens_audience_on_another_host_than_its_url_is_one_warning_row() {
         "[models.backends.one]\napi = \"anthropic\"\nkey = \"DOCTOR_TEST_MODEL_KEY\"\n\
          url = \"https://aiplex.example.com/ap/coding\"\ncontrol_plane = \"aiplex\"\n",
     );
+    repo.ok(&["config", "trust"]);
     let report = repo.doctor(&[]);
     assert!(!report.has("models.audience"), "{}", report.stdout);
     assert!(report.has("models.keys"), "{}", report.stdout);
@@ -1444,6 +1449,7 @@ fn a_control_planes_plain_http_url_off_loopback_is_one_warning_row() {
         backend("one", "http://aiplex.internal:8080/ap/coding"),
         backend("two", "http://10.0.0.5:7400/ap/coding"),
     ));
+    repo.ok(&["config", "trust"]);
     let report = repo.doctor(&[]);
     assert_eq!(report.status("models.url"), "warn", "{}", report.stdout);
     let detail = report.detail("models.url");
@@ -1481,6 +1487,7 @@ fn a_control_planes_plain_http_url_off_loopback_is_one_warning_row() {
         backend("one", "https://aiplex.example.com/ap/coding"),
         backend("two", "http://127.0.0.1:7400/ap/coding"),
     ));
+    repo.ok(&["config", "trust"]);
     let report = repo.doctor(&[]);
     assert_eq!(report.status("models.url"), "ok", "{}", report.stdout);
     assert_eq!(
@@ -1512,6 +1519,7 @@ fn a_control_planes_plain_http_url_off_loopback_is_one_warning_row() {
     repo.project_file(
         "[models.backends.local]\napi = \"generic\"\nurl = \"http://10.0.0.5:7400\"\n",
     );
+    repo.ok(&["config", "trust"]);
     let report = repo.doctor(&[]);
     assert!(!report.has("models.url"), "{}", report.stdout);
     assert!(report.has("models.keys"), "{}", report.stdout);
@@ -1596,11 +1604,12 @@ fn untrusted_project_model_commands_are_never_executed_by_doctor_models_or_list_
 
     // Configure `[models.backends]` with `key_command` and empty `token_proxy = {}`
     // WITHOUT any `[workspace]` section in `branchyard.toml`!
-    repo.project_file(&format!(
-        r#"
+    let make_toml = |corp_url: &str| {
+        format!(
+            r#"
 [models.backends.corp]
 api = "anthropic"
-url = "https://aiplex.example.com/ap/ide"
+url = "{corp_url}"
 control_plane = "aiplex"
 key_command = [{:?}]
 
@@ -1615,26 +1624,37 @@ token_proxy = {{}}
 model = "claude-*"
 backends = ["corp"]
 "#,
-        cmd_script.display().to_string(),
-        mock.url()
-    ));
+            cmd_script.display().to_string(),
+            mock.url()
+        )
+    };
+    repo.project_file(&make_toml("https://aiplex.example.com/ap/ide"));
 
-    // 1. `by doctor` warns that project model commands are not trusted yet and NEVER runs `key_command`.
+    // 1. `by doctor` warns on `config.project_trust` and NEVER runs `key_command`.
     let report = repo.doctor(&[]);
     assert!(
         !marker.exists(),
         "by doctor executed untrusted key_command!"
     );
-    assert_eq!(report.status("models.keys"), "warn", "{}", report.stdout);
-    assert!(
-        report.detail("models.keys").contains("not trusted yet"),
+    assert_eq!(
+        report.status("config.project_trust"),
+        "warn",
         "{}",
-        report.detail("models.keys")
+        report.stdout
     );
     assert!(
-        report.fix("models.keys").contains("by workspace trust"),
+        report
+            .detail("config.project_trust")
+            .contains("models.backends.corp"),
         "{}",
-        report.fix("models.keys")
+        report.detail("config.project_trust")
+    );
+    assert!(
+        report
+            .fix("config.project_trust")
+            .contains("by config trust"),
+        "{}",
+        report.fix("config.project_trust")
     );
 
     // 2. `by models` and `by models list --refresh` NEVER execute untrusted `key_command`.
@@ -1651,13 +1671,20 @@ backends = ["corp"]
         "by models list executed untrusted key_command! {list_out:?}"
     );
 
-    // 3. `by workspace trust` succeeds even without `[workspace]`, and `by doctor` + `by models` now trust `corp`.
-    repo.ok(&["workspace", "trust"]);
+    // 3. `by config trust` succeeds without `[workspace]`, never runs `key_command`,
+    // and enables `corp` for `by doctor` + `by models`.
+    repo.ok(&["config", "trust"]);
     assert!(
         !marker.exists(),
-        "by workspace trust itself must not execute key_command!"
+        "by config trust itself must not execute key_command!"
     );
     let trusted_report = repo.doctor(&[]);
+    assert_eq!(
+        trusted_report.status("config.project_trust"),
+        "ok",
+        "{}",
+        trusted_report.stdout
+    );
     assert!(
         !trusted_report
             .detail("models.keys")
@@ -1672,30 +1699,44 @@ backends = ["corp"]
         "trusted `by models` should verify key_command!"
     );
 
-    // 4. `by workspace untrust` revokes trust without running `key_command`, and blocks `doctor`, `models`, and `models list` again!
+    // 4. Editing the project section immediately lapses trust; `by doctor` warns with
+    // both digests and `key_command` is not executed.
     fs::remove_file(&marker).unwrap();
-    repo.ok(&["workspace", "untrust"]);
+    repo.project_file(&make_toml("https://aiplex.example.com/ap/other"));
+    let changed_report = repo.doctor(&[]);
     assert!(
         !marker.exists(),
-        "by workspace untrust executed key_command!"
+        "by doctor executed key_command after project config changed!"
     );
+    assert_eq!(
+        changed_report.status("config.project_trust"),
+        "warn",
+        "{}",
+        changed_report.stdout
+    );
+    assert!(
+        changed_report
+            .detail("config.project_trust")
+            .contains("changed since you trusted them"),
+        "{}",
+        changed_report.detail("config.project_trust")
+    );
+
+    // 5. Re-trust then `by config untrust` revokes trust without running `key_command`,
+    // and blocks `doctor`, `models`, and `models list` again.
+    repo.ok(&["config", "trust"]);
+    repo.ok(&["config", "untrust"]);
+    assert!(!marker.exists(), "by config untrust executed key_command!");
     let untrusted_again = repo.doctor(&[]);
     assert!(
         !marker.exists(),
         "by doctor executed key_command after untrust!"
     );
     assert_eq!(
-        untrusted_again.status("models.keys"),
+        untrusted_again.status("config.project_trust"),
         "warn",
         "{}",
         untrusted_again.stdout
-    );
-    assert!(
-        untrusted_again
-            .detail("models.keys")
-            .contains("not trusted yet"),
-        "{}",
-        untrusted_again.detail("models.keys")
     );
     let models_after_untrust = repo.by(&["models"]);
     assert_eq!(

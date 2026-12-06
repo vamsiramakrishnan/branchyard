@@ -90,7 +90,7 @@ pub fn main(target: &Target, action: &ToolsAction, json: bool) -> Outcome {
     }
     let cwd = std::env::current_dir()?;
     let root = setup_io::project_root(&cwd);
-    let config = configure::configuration(&root)?
+    let config = configure::configuration_with_trust(&root, &workspace_cmd::ProjectConfigTrust)?
         .map(|effective| effective.config)
         .unwrap_or_default();
     match action {
