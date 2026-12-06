@@ -1074,7 +1074,8 @@ pub(crate) fn wake_lines(store: &Store, parent: &Record, waited: &[String]) -> O
         let note = record
             .landing
             .as_ref()
-            .and_then(|l| l.note.clone())
+            .and_then(|l| l.note.as_deref())
+            .map(crate::untrusted::neutralize_inline)
             .unwrap_or_default();
         match (&record.info.status, &record.landing) {
             (BranchStatus::Merged { .. }, _) => landed.push(child.clone()),

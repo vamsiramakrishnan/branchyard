@@ -28,6 +28,7 @@ BANNED = {
     "shell-quote-idiom": "fn q(w: &str) -> String { w.replace('\\'', \"'\\\\''\") }\n",
     "host-port": "fn host_port(url: &str) -> Option<(String, u16)> { None }\n",
     "tar-format": 'fn h(h: &mut [u8]) { h[257..263].copy_from_slice(b"ustar\\0"); }\n',
+    "raw-peer-text-line": 'fn f() { format!("[#{}] {} from {}: {}", 1, "q", "k", "x"); }\n',
 }
 
 

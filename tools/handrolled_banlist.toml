@@ -76,3 +76,8 @@ ban = "host-port"
 path = "crates/branchyard/src/connectors/gateway.rs"
 count = 1
 reason = "A two-line wrapper over url::Url that the gateway supervisor and `by gateway` share; it parses nothing itself."
+
+[[ban]]
+id = "raw-peer-text-line"
+pattern = '(\[#\{\}\] \{\} from \{\}: \{\}|payload: \{payload\}|Handoff from \{\} turn \{\} result event \{\}: \{\}|  last message: \{\})'
+use = "crate::untrusted::quote to fence peer or child text"

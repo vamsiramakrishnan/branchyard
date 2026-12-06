@@ -275,23 +275,34 @@ fn a_sibling_message_is_checked_stored_once_and_read_at_the_next_turn() {
         .next_back()
         .unwrap();
     assert!(prompt.starts_with("<branchyard-inbox>"), "{prompt}");
-    let first_line = format!(
-        "[#{}] note from a: lexer done\npayload: {{\"tokens\":3}}\n",
-        first.id
-    );
-    let second_line = format!(
-        "[#{}] step from a: step two\npayload: {{\"n\":2}}\n",
-        second.id
-    );
+    let first_head = format!("[#{}] note from a:", first.id);
+    let second_head = format!("[#{}] step from a:", second.id);
     let (at_first, at_second) = (
         prompt
-            .find(&first_line)
+            .find(&first_head)
             .unwrap_or_else(|| panic!("{prompt}")),
         prompt
-            .find(&second_line)
+            .find(&second_head)
             .unwrap_or_else(|| panic!("{prompt}")),
     );
     assert!(at_first < at_second, "oldest first");
+    assert!(prompt.contains("<untrusted-evidence "), "{prompt}");
+    assert!(
+        prompt.contains("\nlexer done\n</untrusted-evidence "),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("\n{\"tokens\":3}\n</untrusted-evidence "),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("\nstep two\n</untrusted-evidence "),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("\n{\"n\":2}\n</untrusted-evidence "),
+        "{prompt}"
+    );
     assert!(prompt.ends_with("WHOAMI"), "{prompt}");
     let delivered: Vec<(Vec<u64>, DeliveredVia)> = events
         .iter()
