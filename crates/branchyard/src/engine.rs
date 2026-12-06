@@ -1231,24 +1231,37 @@ fn run(
     // harness by Landlock where this host can, and what the branch
     // records of it either way. See `crate::guard`.
     let home = placement.local_home();
-    let (writable, guard) =
-        match crate::guard::plan(turn.yard, record, bounds.policy.preset(), home.as_deref()) {
-            Ok(planned) => planned,
-            Err(reason) => {
-                driven.end = End::failed(format!(
-                    "could not work out where its harness may write: {reason}; the harness was \
-                     not started"
-                ));
-                return Ok(driven);
+    let guard_enforce = record
+        .provision
+        .as_ref()
+        .and_then(|p| p.guard)
+        .unwrap_or_default();
+    let (writable, guard) = match crate::guard::plan(
+        turn.yard,
+        record,
+        bounds.policy.preset(),
+        home.as_deref(),
+        guard_enforce,
+    ) {
+        Ok(planned) => planned,
+        Err(refusal) => {
+            if record.info.guard.as_ref() != Some(&refusal.guard) {
+                record.info.guard = Some(refusal.guard.clone());
+                store.write_fenced(record, fence)?;
             }
-        };
+            recorder.record(Activity::Guard(Box::new(refusal.guard)))?;
+            driven.end = End::failed(refusal.message);
+            return Ok(driven);
+        }
+    };
     if let Some(writable) = writable {
         placement.guard(writable);
     }
     if record.info.guard.as_ref() != Some(&guard) {
-        record.info.guard = Some(guard);
+        record.info.guard = Some(guard.clone());
         store.write_fenced(record, fence)?;
     }
+    recorder.record(Activity::Guard(Box::new(guard)))?;
     let record: &Record = record;
     // Every local harness learns which branch it is on, so `by` inside it
     // never mistakes it for a person, and finds `by` itself; only a

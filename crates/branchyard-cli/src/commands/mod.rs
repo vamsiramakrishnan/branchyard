@@ -328,12 +328,11 @@ pub(crate) fn guard_line(task: &TaskArgs, isolated: bool) -> Option<String> {
             .as_deref()
             .is_some_and(|repo| branchyard::guard::home_holds(home, &[repo]).is_some())
     });
-    Some(
-        match branchyard::guard::banner(preset, isolated, holding.as_deref())? {
-            Ok(line) => format!("by: guard: {line}"),
-            Err(note) => format!("by: note: {note}"),
-        },
-    )
+    match branchyard::guard::banner(preset, isolated, holding.as_deref())? {
+        Ok(line) => Some(format!("by: guard: {line}")),
+        Err(_) if task.guard == Some(branchyard::GuardEnforce::Required) => None,
+        Err(note) => Some(format!("by: note: {note}")),
+    }
 }
 
 /// Whether the local-mode note is due in this repository, and the marker
@@ -603,6 +602,9 @@ fn absolute(path: &str) -> std::path::PathBuf {
 /// The provisioning flags, with `--instructions` read from its file.
 pub(crate) fn provision(task: &TaskArgs) -> Result<Option<branchyard::Provisioning>, Failure> {
     let mut spec = task.provision.clone();
+    if let Some(guard) = task.guard {
+        spec.get_or_insert_with(Default::default).guard = Some(guard);
+    }
     if let Some(path) = &task.instructions {
         let text = std::fs::read_to_string(path).map_err(|e| {
             Report::usage(format!(

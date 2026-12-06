@@ -1351,8 +1351,11 @@ pub(super) fn host_namespaces(ctx: &Context) -> Vec<Check> {
 
 /// Landlock, which holds a local harness to its permission preset's file
 /// scope (docs/modes.md#the-file-guard).
-pub(super) fn host_landlock(_: &Context) -> Vec<Check> {
+pub(super) fn host_landlock(ctx: &Context) -> Vec<Check> {
     const NAME: &str = "host.landlock";
+    let must_enforce = ctx.config().is_some_and(|config| {
+        config.defaults.guard == Some(branchyard_setup::config::GuardMode::Required)
+    });
     vec![match branchyard::guard::support() {
         Ok(abi) => Check::ok(
             NAME,
@@ -1360,6 +1363,12 @@ pub(super) fn host_landlock(_: &Context) -> Vec<Check> {
                 "Landlock ABI {abi}: under --permissions read-only or edit-worktree a local \
                  harness can write only in its preset's scope"
             ),
+        ),
+        Err(why) if must_enforce => Check::fail(
+            NAME,
+            format!("[defaults] guard = \"required\", but no file guard is available: {why}"),
+            "run on a Linux 5.13+ kernel with Landlock enabled (unset BRANCHYARD_GUARD if set), \
+             use a sandbox provider, or set guard = \"best-effort\" (docs/modes.md#the-file-guard)",
         ),
         Err(why) => Check::warn(
             NAME,

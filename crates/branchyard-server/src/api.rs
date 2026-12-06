@@ -576,9 +576,14 @@ impl App {
         &self,
         requested: Option<Provisioning>,
     ) -> Result<Option<Provisioning>, ApiError> {
-        let Some(mut spec) = requested else {
-            return Ok(None);
+        let mut spec = match requested {
+            Some(spec) => spec,
+            None if self.config.require_file_guard => Provisioning::default(),
+            None => return Ok(None),
         };
+        if self.config.require_file_guard && spec.guard.is_none() {
+            spec.guard = Some(branchyard::GuardEnforce::Required);
+        }
         for secret in &mut spec.secrets {
             if secret.from.is_some() {
                 return Err(ApiError::bad_request(format!(

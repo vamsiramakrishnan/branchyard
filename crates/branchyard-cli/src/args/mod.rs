@@ -147,6 +147,9 @@ pub struct TaskArgs {
     /// `--allow-unapproved-tools`: run a profile whose tools Branchyard's
     /// policy never sees.
     pub unapproved_tools: bool,
+    /// `--guard best-effort|required`: whether a local turn under
+    /// `read-only` or `edit-worktree` refuses when Landlock cannot hold.
+    pub guard: Option<branchyard::GuardEnforce>,
     /// `by run --deny`: tools the harness is denied outright, stored with
     /// the branch.
     pub deny: Vec<String>,

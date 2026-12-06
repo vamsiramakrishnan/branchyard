@@ -930,6 +930,11 @@ pub struct Config {
     /// carry `provider` or `provision`. Off by default; needs at least one
     /// preset.
     pub require_workspace_execution_presets: bool,
+    /// Default every task's file guard enforcement to `required` when its
+    /// provisioning leaves `guard` unset, refusing local turns under
+    /// `read-only` or `edit-worktree` where Landlock cannot hold. Off by
+    /// default (`best_effort`).
+    pub require_file_guard: bool,
     /// A PostgreSQL URL: keep branch state and operations there instead of
     /// SQLite. Only in a build with the `postgres` feature.
     pub database: Option<String>,
@@ -1385,6 +1390,7 @@ impl Config {
             secrets: BTreeMap::new(),
             execution_presets: Vec::new(),
             require_workspace_execution_presets: false,
+            require_file_guard: false,
             database: None,
             database_ca_file: None,
             database_auth: DatabaseAuth::Password,
@@ -2140,6 +2146,12 @@ pub(crate) struct FileConfig {
     /// may not carry `provider` or `provision`. Default false.
     #[serde(default)]
     require_workspace_execution_presets: bool,
+    /// Default every task's file guard enforcement to `required` when its
+    /// provisioning leaves `guard` unset, refusing local turns under
+    /// `read-only` or `edit-worktree` where Landlock cannot hold. Default
+    /// false (`best_effort`).
+    #[serde(default)]
+    require_file_guard: bool,
     database: Option<String>,
     /// PEM file of the certificates that sign the database server's
     /// certificate (an AlloyDB instance's server CA), added to the public
@@ -2214,6 +2226,11 @@ pub(crate) struct FileConfig {
     /// firing: `true` for every repository, or a list of repository names.
     /// Off by default; see docs/triggers.md.
     allow_trigger_prechecks: Option<FileWorkspaceScripts>,
+    /// Default trigger-created branches to `guard = "required"`, refusing
+    /// runs when Landlock cannot be enforced on this host. Off by default;
+    /// see docs/triggers.md and docs/modes.md#the-file-guard.
+    #[serde(default)]
+    require_trigger_file_guard: bool,
     /// The web companion at /app/ (docs/companion.md): `true`, or its
     /// settings. Off by default.
     app: Option<FileApp>,
@@ -2672,6 +2689,8 @@ pub struct Partial {
     pub execution_presets: Vec<ExecutionPreset>,
     /// `require_workspace_execution_presets`.
     pub require_workspace_execution_presets: bool,
+    /// `require_file_guard`.
+    pub require_file_guard: bool,
     pub database: Option<String>,
     /// `database_ca_file`, its relative path resolved.
     pub database_ca_file: Option<PathBuf>,
@@ -2697,6 +2716,8 @@ pub struct Partial {
     pub metrics: Option<MetricsConfig>,
     pub public_url: Option<String>,
     pub allow_trigger_prechecks: WorkspaceScripts,
+    /// `require_trigger_file_guard`.
+    pub require_trigger_file_guard: bool,
     /// `app`, when the file sets it.
     pub app: Option<AppConfig>,
     /// `sync`, when the file sets it.
@@ -2997,6 +3018,7 @@ pub fn load_file(path: &Path) -> Result<Partial, String> {
             .map(|preset| resolve_preset(preset, resolve))
             .collect(),
         require_workspace_execution_presets: file.require_workspace_execution_presets,
+        require_file_guard: file.require_file_guard,
         database: file.database,
         database_ca_file: file.database_ca_file.map(resolve),
         database_auth: file.database_auth,
@@ -3107,6 +3129,7 @@ pub fn load_file(path: &Path) -> Result<Partial, String> {
             .unwrap_or_default(),
         public_url: file.public_url,
         allow_trigger_prechecks: scripts(file.allow_trigger_prechecks),
+        require_trigger_file_guard: file.require_trigger_file_guard,
         app: file.app.map(|app| match app {
             FileApp::On(enabled) => AppConfig {
                 enabled,
@@ -4241,5 +4264,23 @@ mod database_login_tests {
         assert_eq!(partial.database_ca_file, Some(dir.path().join("ca.pem")));
         std::fs::write(&path, r#"{"database_auth": "kerberos"}"#).unwrap();
         assert!(load_file(&path).is_err());
+    }
+
+    #[test]
+    fn file_guard_settings_default_off_and_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let default = Config::new(dir.path().to_path_buf());
+        assert!(!default.require_file_guard);
+        assert!(!default.triggers.require_file_guard);
+
+        let path = dir.path().join("server.json");
+        std::fs::write(
+            &path,
+            r#"{"require_file_guard": true, "require_trigger_file_guard": true}"#,
+        )
+        .unwrap();
+        let partial = load_file(&path).unwrap();
+        assert!(partial.require_file_guard);
+        assert!(partial.require_trigger_file_guard);
     }
 }

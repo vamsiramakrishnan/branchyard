@@ -170,11 +170,17 @@ impl Sink for AppSink {
         &self,
         trigger: &StoredTrigger,
         run: &TriggerRun,
-        request: TaskRequest,
+        mut request: TaskRequest,
     ) -> Result<Admitted, Refusal> {
         let key = &run.key;
         if let Some(admitted) = self.replayed(trigger, key)? {
             return Ok(admitted);
+        }
+        if self.app.config.triggers.require_file_guard {
+            let provision = request.provision.get_or_insert_with(Default::default);
+            if provision.guard.is_none() {
+                provision.guard = Some(branchyard::GuardEnforce::Required);
+            }
         }
         let canonical =
             serde_json::to_string(&request).map_err(|e| Refusal::Failed(e.to_string()))?;
@@ -194,12 +200,18 @@ impl Sink for AppSink {
         &self,
         trigger: &StoredTrigger,
         run: &TriggerRun,
-        request: TaskRequest,
+        mut request: TaskRequest,
         busy: Busy,
     ) -> Result<Delivered, Refusal> {
         let key = &run.key;
         if let Some(admitted) = self.replayed(trigger, key)? {
             return Ok(Delivered::Admitted(admitted));
+        }
+        if self.app.config.triggers.require_file_guard {
+            let provision = request.provision.get_or_insert_with(Default::default);
+            if provision.guard.is_none() {
+                provision.guard = Some(branchyard::GuardEnforce::Required);
+            }
         }
         let branch = request.name.clone().unwrap_or_default();
         let request_name = branch.clone();

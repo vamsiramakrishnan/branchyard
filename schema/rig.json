@@ -207,6 +207,10 @@
             }
           ]
         },
+        "guard": {
+          "description": "File guard enforcement for local turns under `read-only` or\n`edit-worktree`: `\"best_effort\"` (or `\"best-effort\"`) or `\"required\"`.\nUnset: its parent seat's. Cannot weaken a parent seat's `\"required\"`.",
+          "$ref": "#/$defs/GuardEnforce"
+        },
         "models": {
           "description": "Models the seat's harness may call through the model gateway\n(docs/model-gateway.md), as globs (\"claude-*\"); its model calls then\ngo through the gateway. Unset: its parent seat's. Within its parent\nseat's.",
           "type": "array",
@@ -309,6 +313,21 @@
         }
       },
       "additionalProperties": false
+    },
+    "GuardEnforce": {
+      "description": "Whether a turn may run when its file guard (Landlock write scope for\n`read-only` / `edit-worktree`) cannot hold on a local host.",
+      "oneOf": [
+        {
+          "description": "Run unguarded with an advisory note and record `enforcement: \"advisory\"`.",
+          "type": "string",
+          "const": "best_effort"
+        },
+        {
+          "description": "Refuse to start the turn when the file guard cannot hold.",
+          "type": "string",
+          "const": "required"
+        }
+      ]
     },
     "Approvals": {
       "description": "A seat's approvals.",

@@ -41,18 +41,87 @@
 //! thread of the engine, outside the parent's restriction, under its own
 //! guard.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
+use branchyard_provision::GuardEnforce;
 use serde::{Deserialize, Serialize};
 
 use crate::state::Record;
-use crate::{PolicyPreset, Yard};
+use crate::{PolicyPreset, Provider, Provisioning, Yard};
+
+/// How a turn's file guard was applied (`enforced`, `advisory`, or `refused`).
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardEnforcement {
+    /// Landlock held the harness and its children to the preset's write scope.
+    Enforced,
+    /// No OS file guard held writes; the turn ran with an advisory note
+    /// (or ran in a sandbox, or under a preset with no file scope).
+    Advisory,
+    /// File guard enforcement was `required`, the guard could not hold, and
+    /// the turn was refused before starting the harness.
+    Refused,
+}
+
+impl GuardEnforcement {
+    /// The canonical string form (`enforced`, `advisory`, or `refused`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GuardEnforcement::Enforced => "enforced",
+            GuardEnforcement::Advisory => "advisory",
+            GuardEnforcement::Refused => "refused",
+        }
+    }
+}
+
+impl fmt::Display for GuardEnforcement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+fn default_enforced() -> GuardEnforcement {
+    GuardEnforcement::Enforced
+}
+
+fn default_advisory() -> GuardEnforcement {
+    GuardEnforcement::Advisory
+}
+
+/// Why a required file guard could not hold on this host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GuardRefusalCause {
+    /// `BRANCHYARD_GUARD=off` explicitly disabled the file guard.
+    DisabledByEnv,
+    /// The local `HOME` directory contains the repository or worktree, so a
+    /// Landlock scope allowing writes to `HOME` cannot protect the repository.
+    HomeHoldsRepo {
+        /// The `HOME` path that holds the repository.
+        home: PathBuf,
+    },
+    /// The host kernel or OS does not provide Landlock write confinement.
+    HostUnavailable,
+}
+
+impl GuardRefusalCause {
+    /// Stable machine-readable cause name for error details.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            GuardRefusalCause::DisabledByEnv => "disabled_by_env",
+            GuardRefusalCause::HomeHoldsRepo { .. } => "home_holds_repo",
+            GuardRefusalCause::HostUnavailable => "host_unavailable",
+        }
+    }
+}
 
 /// What held a branch's harness to its permission preset's file scope on
-/// its last turn: `by show`'s `guard` line and the `guard` field of `by
-/// ls --json`, `by show --json` and `by inspect --json`. Serialized as an
-/// object tagged by `kind`: `{"kind": "landlock", "preset", "abi",
-/// "writable"}` or `{"kind": "none", "reason"}`.
+/// its last turn: `by show`'s `guard` line, `by log`'s `guard` event, and
+/// the `guard` field of `by ls --json`, `by show --json` and `by inspect
+/// --json`. Serialized as an object tagged by `kind`: `{"kind": "landlock",
+/// "preset", "abi", "writable", "enforcement"}` or `{"kind": "none",
+/// "reason", "enforcement"}`.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -66,6 +135,9 @@ pub enum Guard {
         abi: u32,
         /// Where it could write, and everything beneath.
         writable: Vec<PathBuf>,
+        /// How enforcement applied (`enforced`).
+        #[serde(default = "default_enforced")]
+        enforcement: GuardEnforcement,
     },
     /// Nothing below the harness held its writes, for this reason.
     #[serde(rename = "none")]
@@ -73,20 +145,41 @@ pub enum Guard {
         /// Why: no preset with a file scope, a sandbox, or a host without
         /// Landlock (and what it said).
         reason: String,
+        /// How enforcement applied (`advisory` when run unguarded, or
+        /// `refused` when `required` blocked the turn).
+        #[serde(default = "default_advisory")]
+        enforcement: GuardEnforcement,
     },
 }
 
 impl Guard {
-    /// One line for people, as `by show` prints it.
+    /// How this guard state was enforced (`enforced`, `advisory`, or `refused`).
+    pub fn enforcement(&self) -> GuardEnforcement {
+        match self {
+            Guard::Landlock { enforcement, .. } | Guard::Unguarded { enforcement, .. } => {
+                *enforcement
+            }
+        }
+    }
+
+    /// One line for people, as `by show` and `by log` print it.
     pub fn describe(&self) -> String {
         match self {
-            Guard::Landlock { preset, abi, .. } => {
+            Guard::Landlock {
+                preset,
+                abi,
+                enforcement,
+                ..
+            } => {
                 format!(
-                    "landlock ({preset}, ABI {abi}): writes only in {}",
+                    "landlock ({preset}, ABI {abi}, {enforcement}): writes only in {}",
                     scope_words(*preset)
                 )
             }
-            Guard::Unguarded { reason } => format!("none: {reason}"),
+            Guard::Unguarded {
+                reason,
+                enforcement,
+            } => format!("none ({enforcement}): {reason}"),
         }
     }
 }
@@ -98,6 +191,18 @@ fn scope_words(preset: PolicyPreset) -> &'static str {
             "its worktree, its git directory, HOME, its temporary directory and /dev"
         }
         _ => "HOME, its temporary directory and /dev; not its worktree",
+    }
+}
+
+/// Whether `BRANCHYARD_GUARD=off` explicitly disabled the file guard.
+fn env_guard_off() -> Option<String> {
+    if std::env::var(branchyard_runtime::ENV_GUARD).is_ok_and(|v| v == "off") {
+        Some(format!(
+            "{}=off turns it off",
+            branchyard_runtime::ENV_GUARD
+        ))
+    } else {
+        None
     }
 }
 
@@ -138,6 +243,56 @@ fn held_by_home(home: &Path) -> String {
     )
 }
 
+/// Refuse at admission (`run`, `send`, `fork`, `spawn`) when file guard
+/// enforcement is `required` for a local turn whose preset names a file scope
+/// (`read-only` or `edit-worktree`) and the guard cannot hold.
+pub(crate) fn check(
+    yard: &Yard,
+    preset: Option<PolicyPreset>,
+    provision: Option<&Provisioning>,
+    provider: Option<&Provider>,
+    isolated: bool,
+    worktree: Option<&Path>,
+) -> Result<(), crate::Error> {
+    if provision.and_then(|p| p.guard).unwrap_or_default() != GuardEnforce::Required {
+        return Ok(());
+    }
+    if crate::placement::sandboxed(provider) {
+        return Ok(());
+    }
+    if preset.filter(|p| *p != PolicyPreset::Full).is_none() {
+        return Ok(());
+    }
+    if let Some(why) = env_guard_off() {
+        return Err(crate::Error::GuardUnavailable {
+            cause: GuardRefusalCause::DisabledByEnv,
+            reason: why,
+        });
+    }
+    if !isolated {
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            let mut protected = vec![yard.root()];
+            if let Some(wt) = worktree {
+                protected.push(wt);
+            }
+            if home_holds(&home, &protected).is_some() {
+                let reason = held_by_home(&home);
+                return Err(crate::Error::GuardUnavailable {
+                    cause: GuardRefusalCause::HomeHoldsRepo { home },
+                    reason,
+                });
+            }
+        }
+    }
+    if let Err(why) = support() {
+        return Err(crate::Error::GuardUnavailable {
+            cause: GuardRefusalCause::HostUnavailable,
+            reason: why,
+        });
+    }
+    Ok(())
+}
+
 /// What `by` says before a local run under `preset` (`isolated`: with a
 /// private `HOME`; `holding_home`: your own `HOME`, when it holds the
 /// repository, see [`home_holds`]): `Ok` the guard's line, `Err` the note
@@ -149,7 +304,13 @@ pub fn banner(
     holding_home: Option<&Path>,
 ) -> Option<Result<String, String>> {
     let preset = preset.filter(|p| *p != PolicyPreset::Full)?;
-    if let (Ok(_), Some(home), false) = (support(), holding_home, isolated) {
+    if let Some(why) = env_guard_off() {
+        return Some(Err(format!(
+            "no file guard on this host ({why}): --permissions {preset} decides only the tool \
+             calls the harness asks Branchyard about"
+        )));
+    }
+    if let (Some(home), false) = (holding_home, isolated) {
         return Some(Err(format!(
             "no file guard for this run: {}; --permissions {preset} decides only the tool calls \
              the harness asks Branchyard about",
@@ -180,6 +341,13 @@ pub fn banner(
     })
 }
 
+/// Why `plan` refused a turn before starting its harness, paired with the
+/// refused [`Guard`] object to record on the branch and in its turn log.
+pub(crate) struct GuardRefusal {
+    pub guard: Guard,
+    pub message: String,
+}
+
 /// The turn's guard: the write scope to start a local harness with (`None`:
 /// unguarded) and what to record. `home` is the harness's `HOME`; `None`
 /// for a harness in a sandbox, which is its own boundary.
@@ -188,41 +356,77 @@ pub(crate) fn plan(
     record: &Record,
     preset: Option<PolicyPreset>,
     home: Option<&Path>,
-) -> Result<(Option<Vec<PathBuf>>, Guard), String> {
-    let unguarded = |reason: String| Ok((None, Guard::Unguarded { reason }));
+    enforce: GuardEnforce,
+) -> Result<(Option<Vec<PathBuf>>, Guard), GuardRefusal> {
+    let advisory = |reason: String| {
+        Ok((
+            None,
+            Guard::Unguarded {
+                reason,
+                enforcement: GuardEnforcement::Advisory,
+            },
+        ))
+    };
     let Some(home) = home else {
-        return unguarded(format!(
+        return advisory(format!(
             "the harness runs in a sandbox ({}), which is its boundary",
             record.info.provider
         ));
     };
-    let preset = match preset {
-        None => {
-            return unguarded(
+    let preset =
+        match preset {
+            None => return advisory(
                 "no permission preset names a file scope (--yes, --ask and explicit rules name \
                  none)"
                     .into(),
-            )
+            ),
+            Some(PolicyPreset::Full) => {
+                return advisory("the full preset allows every tool and names no file scope".into())
+            }
+            Some(preset) => preset,
+        };
+    let unavailable = |reason: String| {
+        if enforce == GuardEnforce::Required {
+            Err(GuardRefusal {
+                guard: Guard::Unguarded {
+                    reason: reason.clone(),
+                    enforcement: GuardEnforcement::Refused,
+                },
+                message: format!(
+                    "the file guard is required, but {reason}; the harness was not started \
+                     (docs/modes.md#the-file-guard)"
+                ),
+            })
+        } else {
+            advisory(reason)
         }
-        Some(PolicyPreset::Full) => {
-            return unguarded("the full preset allows every tool and names no file scope".into())
-        }
-        Some(preset) => preset,
     };
+    if let Some(why) = env_guard_off() {
+        return unavailable(format!("this host cannot hold it: {why}"));
+    }
+    if home_holds(home, &[yard.root(), &record.info.worktree]).is_some() {
+        return unavailable(held_by_home(home));
+    }
     let abi = match support() {
         Ok(abi) => abi,
-        Err(why) => return unguarded(format!("this host cannot hold it: {why}")),
+        Err(why) => return unavailable(format!("this host cannot hold it: {why}")),
     };
-    if home_holds(home, &[yard.root(), &record.info.worktree]).is_some() {
-        return unguarded(held_by_home(home));
-    }
-    let writable = scope(yard, record, preset, home)?;
+    let writable = scope(yard, record, preset, home).map_err(|reason| GuardRefusal {
+        guard: Guard::Unguarded {
+            reason: reason.clone(),
+            enforcement: GuardEnforcement::Refused,
+        },
+        message: format!(
+            "could not work out where its harness may write: {reason}; the harness was not started"
+        ),
+    })?;
     Ok((
         Some(writable.clone()),
         Guard::Landlock {
             preset,
             abi,
             writable,
+            enforcement: GuardEnforcement::Enforced,
         },
     ))
 }
@@ -274,28 +478,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_guard_serializes_tagged_by_kind() {
+    fn a_guard_serializes_tagged_by_kind_and_enforcement() {
         let held = Guard::Landlock {
             preset: PolicyPreset::EditWorktree,
             abi: 7,
             writable: vec!["/w".into(), "/dev".into()],
+            enforcement: GuardEnforcement::Enforced,
         };
         assert_eq!(
             serde_json::to_value(&held).unwrap(),
-            serde_json::json!({"kind": "landlock", "preset": "edit-worktree", "abi": 7,
-                               "writable": ["/w", "/dev"]})
+            serde_json::json!({
+                "kind": "landlock",
+                "preset": "edit-worktree",
+                "abi": 7,
+                "writable": ["/w", "/dev"],
+                "enforcement": "enforced"
+            })
         );
         let none = Guard::Unguarded {
             reason: "why".into(),
+            enforcement: GuardEnforcement::Advisory,
         };
         assert_eq!(
             serde_json::to_value(&none).unwrap(),
-            serde_json::json!({"kind": "none", "reason": "why"})
+            serde_json::json!({"kind": "none", "reason": "why", "enforcement": "advisory"})
         );
-        let back: Guard = serde_json::from_value(serde_json::json!({"kind": "none",
-                                                                      "reason": "why"}))
+        // Legacy records written before `enforcement` existed default cleanly.
+        let back: Guard = serde_json::from_value(serde_json::json!({
+            "kind": "none",
+            "reason": "why"
+        }))
         .unwrap();
         assert_eq!(back, none);
+        let legacy_landlock: Guard = serde_json::from_value(serde_json::json!({
+            "kind": "landlock",
+            "preset": "edit-worktree",
+            "abi": 7,
+            "writable": ["/w", "/dev"]
+        }))
+        .unwrap();
+        assert_eq!(legacy_landlock, held);
+
+        let refused = Guard::Unguarded {
+            reason: "blocked".into(),
+            enforcement: GuardEnforcement::Refused,
+        };
+        assert_eq!(
+            serde_json::to_value(&refused).unwrap(),
+            serde_json::json!({"kind": "none", "reason": "blocked", "enforcement": "refused"})
+        );
     }
 
     #[test]
@@ -304,18 +535,28 @@ mod tests {
             preset: PolicyPreset::ReadOnly,
             abi: 3,
             writable: Vec::new(),
+            enforcement: GuardEnforcement::Enforced,
         };
         assert_eq!(
             held.describe(),
-            "landlock (read-only, ABI 3): writes only in HOME, its temporary directory and \
-             /dev; not its worktree"
+            "landlock (read-only, ABI 3, enforced): writes only in HOME, its temporary directory \
+             and /dev; not its worktree"
         );
         let none = Guard::Unguarded {
             reason: "the full preset allows every tool and names no file scope".into(),
+            enforcement: GuardEnforcement::Advisory,
         };
         assert_eq!(
             none.describe(),
-            "none: the full preset allows every tool and names no file scope"
+            "none (advisory): the full preset allows every tool and names no file scope"
+        );
+        let refused = Guard::Unguarded {
+            reason: "BRANCHYARD_GUARD=off turns it off".into(),
+            enforcement: GuardEnforcement::Refused,
+        };
+        assert_eq!(
+            refused.describe(),
+            "none (refused): BRANCHYARD_GUARD=off turns it off"
         );
     }
 
@@ -351,10 +592,10 @@ mod tests {
             assert!(line.contains("its private HOME"), "{line}");
             assert!(line.contains("not its worktree"), "{line}");
         }
-        // Your own HOME holding the repository: no guard claimed, on a
-        // host that has one; a private HOME is held as before.
+        // Your own HOME holding the repository: no guard claimed, even
+        // without querying Landlock; a private HOME is held when supported.
         let home = Path::new("/home/alice");
-        if support().is_ok() {
+        if env_guard_off().is_none() {
             let note = banner(Some(PolicyPreset::EditWorktree), false, Some(home))
                 .unwrap()
                 .unwrap_err();
@@ -363,6 +604,8 @@ mod tests {
                 "{note}"
             );
             assert!(note.contains("--isolated"), "{note}");
+        }
+        if support().is_ok() {
             assert!(matches!(
                 banner(Some(PolicyPreset::EditWorktree), true, Some(home)),
                 Some(Ok(_))

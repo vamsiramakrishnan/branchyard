@@ -94,6 +94,7 @@ fn edit_worktree_and_read_only_are_held_said_and_recorded() {
     assert_eq!(shown["status"]["state"], "ready");
     assert_eq!(shown["guard"]["kind"], "landlock");
     assert_eq!(shown["guard"]["preset"], "edit-worktree");
+    assert_eq!(shown["guard"]["enforcement"], "enforced");
     let writable: Vec<&str> = shown["guard"]["writable"]
         .as_array()
         .unwrap()
@@ -106,6 +107,7 @@ fn edit_worktree_and_read_only_are_held_said_and_recorded() {
     assert!(
         text.lines().any(|l| l.starts_with("guard")
             && l.contains("landlock (edit-worktree, ABI ")
+            && l.contains("enforced")
             && l.ends_with("writes only in its worktree, its git directory, HOME, its temporary directory and /dev")),
         "{text}"
     );
@@ -141,6 +143,7 @@ fn edit_worktree_and_read_only_are_held_said_and_recorded() {
     let shown = repo.json(&["show", "reads", "--json"]);
     assert_eq!(shown["status"]["state"], "no_changes");
     assert_eq!(shown["guard"]["preset"], "read-only");
+    assert_eq!(shown["guard"]["enforcement"], "enforced");
     let home = repo.root.join(".branchyard/homes/reads");
     assert_eq!(shown["guard"]["writable"][0], home.display().to_string());
 }
@@ -154,13 +157,16 @@ fn yes_runs_unguarded_and_the_record_says_why() {
     assert!(repo.root.join(".branchyard/worktrees/free.txt").exists());
     assert_eq!(
         repo.json(&["show", "free", "--json"])["guard"],
-        json!({"kind": "none", "reason": "no permission preset names a file scope (--yes, --ask \
-                                         and explicit rules name none)"})
+        json!({
+            "kind": "none",
+            "reason": "no permission preset names a file scope (--yes, --ask and explicit rules name none)",
+            "enforcement": "advisory"
+        })
     );
     let text = stdout(&repo.ok(&["show", "free"]));
     assert!(
         text.lines()
-            .any(|l| l.starts_with("guard") && l.contains("none: no permission preset")),
+            .any(|l| l.starts_with("guard") && l.contains("none (advisory): no permission preset")),
         "{text}"
     );
 }
@@ -210,7 +216,7 @@ fn a_home_that_holds_the_repository_is_not_claimed_as_guarded() {
     assert!(repo.root.join(".branchyard/worktrees/loose.txt").exists());
     assert_eq!(
         repo.json(&["show", "loose", "--json"])["guard"],
-        json!({"kind": "none", "reason": said})
+        json!({"kind": "none", "reason": said, "enforcement": "advisory"})
     );
 
     // With a private HOME the same run is held.
@@ -267,7 +273,11 @@ fn a_host_without_the_guard_says_so_once_and_runs_unguarded() {
     assert!(repo.root.join(".branchyard/worktrees/loose.txt").exists());
     assert_eq!(
         repo.json(&["show", "loose", "--json"])["guard"],
-        json!({"kind": "none", "reason": "this host cannot hold it: BRANCHYARD_GUARD=off turns it off"})
+        json!({
+            "kind": "none",
+            "reason": "this host cannot hold it: BRANCHYARD_GUARD=off turns it off",
+            "enforcement": "advisory"
+        })
     );
 
     let doctor: Value = serde_json::from_slice(&repo.by(&["doctor", "--json"]).stdout).unwrap();
@@ -376,9 +386,244 @@ fn a_guarded_harness_delegates_and_its_child_is_guarded_in_its_own_worktree() {
     let shown = repo.json(&["show", "kid", "--json"]);
     assert_eq!(shown["guard"]["kind"], "landlock");
     assert_eq!(shown["guard"]["preset"], "edit-worktree");
+    assert_eq!(shown["guard"]["enforcement"], "enforced");
     assert_eq!(shown["guard"]["writable"][0], shown["worktree"]);
     assert_eq!(
         repo.json(&["show", "root", "--json"])["guard"]["kind"],
         "landlock"
+    );
+}
+
+#[test]
+fn required_guard_refuses_branchyard_guard_off_at_run_send_fork_and_spawn() {
+    let mut repo = repo();
+    repo.set_env("BRANCHYARD_GUARD", "off");
+
+    let assert_refused = |out: &Output, expected_next: &str| {
+        assert_eq!(
+            out.status.code(),
+            Some(4),
+            "expected exit 4 (refused)\nstdout: {}\nstderr: {}",
+            stdout(out),
+            stderr(out)
+        );
+        let value: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("not JSON ({e}): {}\n{}", stdout(out), stderr(out)));
+        assert_eq!(value["error"]["kind"], "unsupported", "{value}");
+        assert_eq!(
+            value["error"]["detail"]["unsupported"], "guard_unavailable",
+            "{value}"
+        );
+        assert!(
+            value["error"]["next"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|step| step.as_str().unwrap_or("").contains(expected_next)),
+            "expected next containing {expected_next:?} in {value}"
+        );
+    };
+
+    // 1. `by run --guard required` refuses without creating a branch.
+    let refused_run = repo.by_agent(&[
+        "run",
+        "WRITE a.txt=1",
+        "--name",
+        "refused-run",
+        "--permissions",
+        "edit-worktree",
+        "--guard",
+        "required",
+        "--json",
+    ]);
+    assert_refused(&refused_run, "BRANCHYARD_GUARD");
+    assert_eq!(repo.json(&["ls", "--json"]), json!([]));
+
+    // 2. Under `--guard best-effort`, run succeeds and stamps `advisory` in `by show` and `by log`.
+    let best = repo.by_agent(&[
+        "run",
+        "WRITE a.txt=1",
+        "--name",
+        "base",
+        "--delegate",
+        "--permissions",
+        "edit-worktree",
+        "--guard",
+        "best-effort",
+    ]);
+    assert!(best.status.success(), "{}", stderr(&best));
+    let shown = repo.json(&["show", "base", "--json"]);
+    assert_eq!(shown["guard"]["kind"], "none", "{shown}");
+    assert_eq!(shown["guard"]["enforcement"], "advisory", "{shown}");
+    let log_json = repo.json(&["log", "base", "--json"]);
+    assert!(
+        log_json
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["activity"] == "guard" && e["guard"]["enforcement"] == "advisory"),
+        "expected guard activity in log: {log_json}"
+    );
+    let log_text = stdout(&repo.ok(&["log", "base"]));
+    assert!(log_text.contains("guard: none (advisory):"), "{log_text}");
+
+    // 3. `by send --guard required` refuses.
+    let refused_send = repo.by_agent(&[
+        "send",
+        "base",
+        "WRITE b.txt=2",
+        "--permissions",
+        "edit-worktree",
+        "--guard",
+        "required",
+        "--json",
+    ]);
+    assert_refused(&refused_send, "BRANCHYARD_GUARD");
+
+    // 4. `by fork --guard required` refuses without creating a branch.
+    let agent = branchyard_testkit::fake_agent(std::path::Path::new(env!("CARGO_BIN_EXE_by")))
+        .display()
+        .to_string();
+    let refused_fork = repo.by(&[
+        "fork",
+        "base",
+        "WRITE c.txt=3",
+        "--name",
+        "refused-fork",
+        "--permissions",
+        "edit-worktree",
+        "--guard",
+        "required",
+        "--fresh-session",
+        "--command",
+        &agent,
+        "--allow-unapproved-tools",
+        "--json",
+    ]);
+    assert_refused(&refused_fork, "BRANCHYARD_GUARD");
+    let names: Vec<String> = repo
+        .json(&["ls", "--json"])
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["base"]);
+
+    // 5. `by spawn --parent base --guard required` refuses without creating a child.
+    let refused_spawn = repo.by(&[
+        "spawn",
+        "WRITE k.txt=4",
+        "--parent",
+        "base",
+        "--name",
+        "refused-child",
+        "--permissions",
+        "edit-worktree",
+        "--guard",
+        "required",
+        "--json",
+    ]);
+    assert_refused(&refused_spawn, "BRANCHYARD_GUARD");
+    let names_after: Vec<String> = repo
+        .json(&["ls", "--json"])
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names_after, ["base"]);
+
+    // 6. `[defaults] guard = "required"` enforces without the flag and fails `by doctor` host.landlock.
+    std::fs::write(
+        repo.root.join("branchyard.toml"),
+        "version = 1\n[defaults]\npermissions = \"edit-worktree\"\nguard = \"required\"\n",
+    )
+    .unwrap();
+    let refused_default = repo.by_agent(&["run", "WRITE d.txt=5", "--name", "from-cfg", "--json"]);
+    assert_refused(&refused_default, "BRANCHYARD_GUARD");
+    let doctor: Value = serde_json::from_slice(&repo.by(&["doctor", "--json"]).stdout).unwrap();
+    let row = doctor["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "host.landlock")
+        .unwrap();
+    assert_eq!(row["status"], "fail", "{row}");
+}
+
+#[test]
+fn required_guard_refuses_writable_home_holding_repo_and_best_effort_stamps_advisory() {
+    let mut repo = repo();
+    repo.remove_env("BRANCHYARD_GUARD");
+    // The scratch directory holds `repo/`, so writable HOME holds the repository.
+    let home = repo.dir.display().to_string();
+    repo.set_env("HOME", &home);
+
+    // 1. Under `--guard required`, refuses at admission with `next:` naming `--isolated`.
+    let refused = repo.by_agent(&[
+        "run",
+        "WRITE a.txt=1",
+        "--name",
+        "home-refused",
+        "--permissions",
+        "edit-worktree",
+        "--guard",
+        "required",
+        "--json",
+    ]);
+    assert_eq!(
+        refused.status.code(),
+        Some(4),
+        "stdout: {}\nstderr: {}",
+        stdout(&refused),
+        stderr(&refused)
+    );
+    let value: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(value["error"]["kind"], "unsupported", "{value}");
+    assert_eq!(
+        value["error"]["detail"]["cause"], "home_holds_repo",
+        "{value}"
+    );
+    assert!(
+        value["error"]["next"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|step| step.as_str().unwrap_or("").contains("--isolated")),
+        "expected --isolated hint in {value}"
+    );
+    assert_eq!(repo.json(&["ls", "--json"]), json!([]));
+
+    // 2. Under `--guard best-effort`, runs unguarded and stamps `advisory` in `by show` and `by log`.
+    let best = repo.by_agent(&[
+        "run",
+        "WRITE a.txt=1",
+        "--name",
+        "home-advisory",
+        "--permissions",
+        "edit-worktree",
+        "--guard",
+        "best-effort",
+    ]);
+    assert!(best.status.success(), "{}", stderr(&best));
+    let shown = repo.json(&["show", "home-advisory", "--json"]);
+    assert_eq!(shown["guard"]["kind"], "none", "{shown}");
+    assert_eq!(shown["guard"]["enforcement"], "advisory", "{shown}");
+    assert!(
+        shown["guard"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("holds this repository"),
+        "{shown}"
+    );
+    let log_json = repo.json(&["log", "home-advisory", "--json"]);
+    assert!(
+        log_json
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["activity"] == "guard" && e["guard"]["enforcement"] == "advisory"),
+        "expected advisory guard event in log: {log_json}"
     );
 }

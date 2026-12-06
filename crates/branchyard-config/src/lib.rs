@@ -3130,6 +3130,12 @@ pub struct Defaults {
     /// whether a terminal is attached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<PermissionsMode>,
+    /// File guard enforcement for local turns under `read-only` or
+    /// `edit-worktree`: `best-effort` (default, runs with an advisory note
+    /// when Landlock cannot hold) or `required` (refuses to run unguarded).
+    /// See `docs/modes.md#the-file-guard`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<GuardMode>,
     /// A scrubbed environment and a private HOME for the harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolated: Option<bool>,
@@ -3150,6 +3156,35 @@ pub struct Defaults {
 impl Defaults {
     pub fn is_empty(&self) -> bool {
         self == &Defaults::default()
+    }
+}
+
+/// `[defaults] guard`: how a local turn handles an unavailable Landlock file guard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum GuardMode {
+    /// Run unguarded with an advisory note when Landlock cannot hold (default).
+    #[serde(alias = "best_effort")]
+    BestEffort,
+    /// Refuse to start the turn when Landlock cannot hold.
+    Required,
+}
+
+impl GuardMode {
+    /// The canonical kebab-case spelling (`best-effort` or `required`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            GuardMode::BestEffort => "best-effort",
+            GuardMode::Required => "required",
+        }
+    }
+
+    /// Convert to [`branchyard_provision::GuardEnforce`].
+    pub fn enforce(self) -> branchyard_provision::GuardEnforce {
+        match self {
+            GuardMode::BestEffort => branchyard_provision::GuardEnforce::BestEffort,
+            GuardMode::Required => branchyard_provision::GuardEnforce::Required,
+        }
     }
 }
 
@@ -4155,6 +4190,7 @@ pub fn project_trust_digest(project: &ProjectConfig) -> Option<String> {
         || !project.secrets.is_empty()
         || !project.logins.is_empty()
         || project.defaults.permissions.is_some()
+        || project.defaults.guard.is_some()
         || !project.network.is_empty()
         || workspace_env.is_some()
         || microsandbox_pass_env.is_some()
@@ -4173,6 +4209,7 @@ pub fn project_trust_digest(project: &ProjectConfig) -> Option<String> {
         "secrets": &project.secrets,
         "logins": &project.logins,
         "defaults_permissions": &project.defaults.permissions,
+        "defaults_guard": &project.defaults.guard,
         "network": &project.network,
         "workspace_env": workspace_env,
         "microsandbox_pass_env": microsandbox_pass_env,
@@ -4538,6 +4575,21 @@ fn filter_untrusted_project(
             });
             filtered.defaults.permissions = None;
         }
+    }
+
+    if user.defaults.guard == Some(GuardMode::Required)
+        && project
+            .defaults
+            .guard
+            .is_some_and(|g| g != GuardMode::Required)
+    {
+        ignored.push(IgnoredProjectKey {
+            key: "defaults.guard".into(),
+            reason:
+                "untrusted project defaults.guard cannot weaken user `guard = \"required\"` (run `by config trust`)"
+                    .into(),
+        });
+        filtered.defaults.guard = None;
     }
 
     // Exhaustive destructure of `NetworkConfig` so any new key added under
@@ -4941,6 +4993,7 @@ pub fn render(config: &ProjectConfig, heading: &str) -> String {
             "permissions",
             d.permissions.map(|p| toml_string(p.as_str())),
         );
+        line("guard", d.guard.map(|g| toml_string(g.as_str())));
         line("isolated", d.isolated.map(|b| b.to_string()));
         line("check", d.check.as_deref().map(toml_string));
         line(
@@ -7813,5 +7866,54 @@ enforce = "required"
             merged.config.network.enforce,
             Some(NetworkEnforceMode::Required)
         );
+    }
+
+    #[test]
+    fn defaults_guard_parses_renders_and_gates_untrusted_weakening() {
+        let user = parse("[defaults]\nguard = \"required\"\n").unwrap();
+        assert_eq!(user.defaults.guard, Some(GuardMode::Required));
+        assert!(render(&user, "").contains("guard = \"required\""));
+
+        let weakening = parse("[defaults]\nguard = \"best-effort\"\n").unwrap();
+        assert_eq!(weakening.defaults.guard, Some(GuardMode::BestEffort));
+        let untrusted = merge(
+            &[
+                (Source::User { path: "/u".into() }, user.clone()),
+                (Source::Project { path: "/p".into() }, weakening.clone()),
+            ],
+            |_| None,
+        )
+        .unwrap();
+        assert_eq!(untrusted.config.defaults.guard, Some(GuardMode::Required));
+        assert!(
+            untrusted
+                .ignored_project_keys
+                .iter()
+                .any(|k| k.key == "defaults.guard"),
+            "{:?}",
+            untrusted.ignored_project_keys
+        );
+
+        let trusted = merge_with_trust(
+            &[
+                (Source::User { path: "/u".into() }, user),
+                (Source::Project { path: "/p".into() }, weakening),
+            ],
+            |_| None,
+            &TrustedProject,
+        )
+        .unwrap();
+        assert_eq!(trusted.config.defaults.guard, Some(GuardMode::BestEffort));
+        assert!(trusted.ignored_project_keys.is_empty());
+
+        // Tightening from best-effort (or unset) to required always applies.
+        let tightening = parse("[defaults]\nguard = \"required\"\n").unwrap();
+        let tightened = merge(
+            &[(Source::Project { path: "/p".into() }, tightening)],
+            |_| None,
+        )
+        .unwrap();
+        assert_eq!(tightened.config.defaults.guard, Some(GuardMode::Required));
+        assert!(tightened.ignored_project_keys.is_empty());
     }
 }

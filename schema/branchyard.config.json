@@ -255,6 +255,17 @@
           ],
           "description": "How tool permission requests are answered: `ask` on the terminal,\n`yes` to allow each one, or a preset (`read-only`, `edit-worktree`,\n`full`; docs/egress.md#permission-presets). Unset: decided by\nwhether a terminal is attached."
         },
+        "guard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GuardMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "File guard enforcement for local turns under `read-only` or\n`edit-worktree`: `best-effort` (default, runs with an advisory note\nwhen Landlock cannot hold) or `required` (refuses to run unguarded).\nSee `docs/modes.md#the-file-guard`."
+        },
         "isolated": {
           "type": [
             "boolean",
@@ -325,6 +336,21 @@
           "description": "The `full` preset: every request allowed, as `yes`."
         }
       ]
+    },
+    "GuardMode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "best-effort",
+          "description": "Run unguarded with an advisory note when Landlock cannot hold (default)."
+        },
+        {
+          "type": "string",
+          "const": "required",
+          "description": "Refuse to start the turn when Landlock cannot hold."
+        }
+      ],
+      "description": "`[defaults] guard`: how a local turn handles an unavailable Landlock file guard."
     },
     "ProviderKind": {
       "oneOf": [

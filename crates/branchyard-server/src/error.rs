@@ -94,9 +94,10 @@ pub fn sdk(error: &branchyard::Error) -> ApiError {
         E::InvalidName { .. } => (S::BAD_REQUEST, "invalid_name"),
         E::UnknownHarness(_) => (S::BAD_REQUEST, "unknown_harness"),
         E::HarnessUnavailable { .. } => (S::UNPROCESSABLE_ENTITY, "harness_unavailable"),
-        E::Unsupported(_) | E::UnroutedApprovals { .. } | E::UnboundPolicy { .. } => {
-            (S::UNPROCESSABLE_ENTITY, "unsupported")
-        }
+        E::Unsupported(_)
+        | E::UnroutedApprovals { .. }
+        | E::UnboundPolicy { .. }
+        | E::GuardUnavailable { .. } => (S::UNPROCESSABLE_ENTITY, "unsupported"),
         E::Config(_) => (S::UNPROCESSABLE_ENTITY, "config_error"),
         E::NoCandidate(_) => (S::CONFLICT, "no_candidate"),
         E::TargetMoved { .. } => (S::CONFLICT, "target_moved"),
@@ -181,13 +182,15 @@ pub fn sdk(error: &branchyard::Error) -> ApiError {
         }
         // What the engine says beyond its message: the harness and why it
         // cannot start, the profile that routes no approvals or cannot keep
-        // the policy against its harness's own permissions.
-        E::HarnessUnavailable { .. } | E::UnroutedApprovals { .. } | E::UnboundPolicy { .. } => {
-            match error.detail() {
-                Some(detail) => error_out.detail(detail),
-                None => error_out,
-            }
-        }
+        // the policy against its harness's own permissions, or a required
+        // file guard that cannot hold.
+        E::HarnessUnavailable { .. }
+        | E::UnroutedApprovals { .. }
+        | E::UnboundPolicy { .. }
+        | E::GuardUnavailable { .. } => match error.detail() {
+            Some(detail) => error_out.detail(detail),
+            None => error_out,
+        },
         _ => error_out,
     }
 }

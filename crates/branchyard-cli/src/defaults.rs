@@ -279,6 +279,13 @@ pub fn apply_task(config: &ProjectConfig, task: &mut TaskArgs, scope: Scope) -> 
             None => Permissions::Unset,
         };
     }
+    if task.guard.is_none() {
+        let default = d.guard.map(branchyard_setup::config::GuardMode::enforce);
+        task.guard = match scope {
+            Scope::NewBranch => default,
+            Scope::Continue => default.filter(|g| *g == branchyard::GuardEnforce::Required),
+        };
+    }
     if scope == Scope::Continue {
         return Ok(());
     }

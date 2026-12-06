@@ -813,6 +813,7 @@ fn build(flags: Flags) -> Result<(Config, Vec<String>), String> {
         .extend(flags.secrets.into_iter().map(|s| (s.name.clone(), s)));
     config.execution_presets = partial.execution_presets;
     config.require_workspace_execution_presets = partial.require_workspace_execution_presets;
+    config.require_file_guard = partial.require_file_guard;
     config.database = flags.database.or(partial.database);
     config.database_ca_file = partial.database_ca_file;
     config.database_auth = partial.database_auth;
@@ -885,6 +886,7 @@ fn build(flags: Flags) -> Result<(Config, Vec<String>), String> {
         true => config::WorkspaceScripts::All,
         false => partial.allow_trigger_prechecks,
     };
+    config.triggers.require_file_guard = partial.require_trigger_file_guard;
     if flags.check {
         for (name, path) in &config.repos {
             if !path.is_dir() {

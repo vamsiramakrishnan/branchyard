@@ -443,6 +443,10 @@ pub const OPERATIONS: &[Operation] = &[
                 "--allow-unapproved-tools",
                 "a child keeps its parent's approval routing",
             ),
+            Param::outside(
+                "--guard",
+                "a child keeps its parent's file guard enforcement",
+            ),
         ],
     ),
     op(
@@ -468,6 +472,10 @@ pub const OPERATIONS: &[Operation] = &[
             Param::outside(
                 "--allow-unapproved-tools",
                 "a child keeps its parent's approval routing",
+            ),
+            Param::outside(
+                "--guard",
+                "a child keeps its parent's file guard enforcement",
             ),
         ],
     )
@@ -665,6 +673,10 @@ pub const OPERATIONS: &[Operation] = &[
             Param::outside(
                 "--allow-unapproved-tools",
                 "a child keeps its parent's approval routing",
+            ),
+            Param::outside(
+                "--guard",
+                "a child keeps its parent's file guard enforcement",
             ),
         ],
     ),

@@ -216,6 +216,11 @@
       "type": "boolean",
       "default": false
     },
+    "require_file_guard": {
+      "description": "Default every task's file guard enforcement to `required` when its\nprovisioning leaves `guard` unset, refusing local turns under\n`read-only` or `edit-worktree` where Landlock cannot hold. Default\nfalse (`best_effort`).",
+      "type": "boolean",
+      "default": false
+    },
     "database": {
       "type": [
         "string",
@@ -376,6 +381,11 @@
           "type": "null"
         }
       ]
+    },
+    "require_trigger_file_guard": {
+      "description": "Default trigger-created branches to `guard = \"required\"`, refusing\nruns when Landlock cannot be enforced on this host. Off by default;\nsee docs/triggers.md and docs/modes.md#the-file-guard.",
+      "type": "boolean",
+      "default": false
     },
     "app": {
       "description": "The web companion at /app/ (docs/companion.md): `true`, or its\nsettings. Off by default.",

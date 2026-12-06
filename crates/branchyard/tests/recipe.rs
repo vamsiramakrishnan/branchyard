@@ -473,7 +473,8 @@ fn a_recipe_machine_gets_no_file_guard_and_the_record_says_why() {
     assert_eq!(
         info.guard,
         Some(branchyard::Guard::Unguarded {
-            reason: "the harness runs in a sandbox (recipe:devbox), which is its boundary".into()
+            reason: "the harness runs in a sandbox (recipe:devbox), which is its boundary".into(),
+            enforcement: branchyard::GuardEnforcement::Advisory,
         })
     );
 }

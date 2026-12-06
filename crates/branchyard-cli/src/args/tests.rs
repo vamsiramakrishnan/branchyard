@@ -147,6 +147,7 @@ fn run_takes_every_task_option() {
             allow_delegation: false,
             no_wake: false,
             unapproved_tools: false,
+            guard: None,
             deny: Vec::new(),
             provision: None,
             session_patch: None,
@@ -422,6 +423,37 @@ fn network_and_permission_preset_flags_parse() {
             "{line}"
         );
     }
+}
+
+#[test]
+fn guard_flag_parses_across_task_commands() {
+    for (line, expected) in [
+        (
+            "run go --guard required",
+            branchyard::GuardEnforce::Required,
+        ),
+        (
+            "fan go --harness a,b --guard required",
+            branchyard::GuardEnforce::Required,
+        ),
+        (
+            "fork b go --guard best-effort",
+            branchyard::GuardEnforce::BestEffort,
+        ),
+        (
+            "send b go --guard best_effort",
+            branchyard::GuardEnforce::BestEffort,
+        ),
+    ] {
+        assert_eq!(task(line).guard, Some(expected), "{line}");
+    }
+    match parse_str("spawn go --guard required").unwrap() {
+        Command::Spawn { spawn, .. } => {
+            assert_eq!(spawn.task.guard, Some(branchyard::GuardEnforce::Required));
+        }
+        other => panic!("expected Spawn, got {other:?}"),
+    }
+    assert!(err("run go --guard strict").contains("best-effort or required"));
 }
 
 #[test]

@@ -295,6 +295,11 @@ pub fn recorded(recorded: &RecordedEvent) -> Value {
             "egress": egress,
             "text": egress.describe(),
         }),
+        Activity::Guard(guard) => json!({
+            "activity": "guard",
+            "guard": guard,
+            "text": guard.describe(),
+        }),
         Activity::Adopted(adoption) => json!({
             "activity": "adopted",
             "adopted": adoption,

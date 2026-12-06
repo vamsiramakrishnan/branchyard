@@ -3583,6 +3583,28 @@ impl Local {
                 })
             }
         }
+        // Its file guard enforcement: caller's option (outside a harness)
+        // narrowed against its seat's and its parent's, never weaker than
+        // either's `required`.
+        let seat_guard = seated_provision.and_then(|p| p.guard);
+        let option_guard = self.options.provision.as_ref().and_then(|p| p.guard);
+        let asked_guard = branchyard_provision::narrow_guard(option_guard, seat_guard)
+            .map_err(|why| Error::Denied(format!("{} may not grant that: {why}", self.branch)))?;
+        let guard_enforce = branchyard_provision::narrow_guard(
+            asked_guard,
+            caller.provision.as_ref().and_then(|p| p.guard),
+        )
+        .map_err(|why| Error::Denied(format!("{} may not grant that: {why}", self.branch)))?;
+        match (&mut provision, guard_enforce) {
+            (Some(spec), guard) => spec.guard = guard,
+            (None, None) => {}
+            (None, Some(guard)) => {
+                provision = Some(crate::Provisioning {
+                    guard: Some(guard),
+                    ..Default::default()
+                })
+            }
+        }
         // Its models: its seat's (or what it inherited), within the
         // parent's; a child of a branch on the model gateway stays on it.
         let models = branchyard_provision::models::narrow(
@@ -3629,6 +3651,18 @@ impl Local {
             isolated || crate::placement::sandboxed(caller.provider.as_ref()),
         )?;
         crate::egress::check(provision.as_ref(), caller.provider.as_ref())?;
+        let guard_preset = match request.plan {
+            true => Some(crate::PolicyPreset::ReadOnly),
+            false => composing.policy.preset(),
+        };
+        crate::guard::check(
+            &self.yard,
+            guard_preset,
+            provision.as_ref(),
+            caller.provider.as_ref(),
+            isolated,
+            None,
+        )?;
         graph::check_bindings(&store, &self.branch, &request.bindings)?;
         let base = match &request.base {
             Some(rev) => Some(run::resolve_base(&self.yard, Some(rev))?),

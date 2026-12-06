@@ -906,8 +906,11 @@ pub fn fill_provisioning(
         .policy()
         .map_err(|e| Error::Config(e.to_string()))?;
     let given_network = spec.as_ref().is_some_and(|p| p.network.is_some());
+    let guard = d.guard.map(config::GuardMode::enforce);
+    let given_guard = spec.as_ref().is_some_and(|p| p.guard.is_some());
     let wanted = d.model.is_some()
         || (network.is_some() && !given_network)
+        || (guard.is_some() && !given_guard)
         || effort.is_some()
         || d.auth.is_some()
         || !secrets.is_empty()
@@ -946,6 +949,9 @@ pub fn fill_provisioning(
     }
     if spec.network.is_none() {
         spec.network = network;
+    }
+    if spec.guard.is_none() {
+        spec.guard = guard;
     }
     if spec.models.is_none() {
         spec.models = models;
