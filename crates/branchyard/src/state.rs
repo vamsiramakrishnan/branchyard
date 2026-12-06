@@ -1045,6 +1045,24 @@ impl Store {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_sqlite_for_test(
+        dir: PathBuf,
+        backend: Arc<crate::sqlite::Sqlite>,
+        owner: Owner,
+    ) -> Store {
+        let signal = signal_for(backend.path());
+        Store {
+            dir,
+            backend: crate::store_trace::Traced::wrap("sqlite", backend.clone()),
+            storage: backend.clone(),
+            graph: backend.clone(),
+            extras: backend,
+            owner: Arc::new(owner),
+            signal,
+        }
+    }
+
     /// Open the repository's store in the PostgreSQL database at `url`,
     /// scoped to `scope`, keeping `.branchyard/` for worktrees, homes and
     /// delegation tokens. Nothing is imported from `state.db`.

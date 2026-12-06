@@ -162,3 +162,34 @@ impl ObjectStore for MemoryStore {
         })
     }
 }
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct StoreSnapshot {
+    pub(crate) objects: BTreeMap<String, (Vec<u8>, u64, u64)>,
+    pub(crate) next: u64,
+}
+
+#[cfg(test)]
+impl MemoryStore {
+    pub(crate) fn snapshot(&self) -> StoreSnapshot {
+        self.with(|s| StoreSnapshot {
+            objects: s.objects.clone(),
+            next: s.next,
+        })
+    }
+
+    pub(crate) fn from_snapshot(
+        snapshot: &StoreSnapshot,
+        clock: branchyard::services::Clock,
+    ) -> MemoryStore {
+        MemoryStore {
+            name: "model".into(),
+            state: Arc::new(Mutex::new(State {
+                objects: snapshot.objects.clone(),
+                next: snapshot.next,
+            })),
+            clock,
+        }
+    }
+}

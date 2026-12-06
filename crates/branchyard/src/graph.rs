@@ -605,10 +605,24 @@ pub(crate) fn advance(
     names: &[String],
     options: Option<&TaskOptions>,
 ) -> Result<Vec<Record>, Error> {
+    advance_with(yard, names, options, start)
+}
+
+pub(crate) fn advance_with<F>(
+    yard: &Yard,
+    names: &[String],
+    options: Option<&TaskOptions>,
+    mut start_fn: F,
+) -> Result<Vec<Record>, Error>
+where
+    F: FnMut(&Yard, Record, &TaskOptions) -> Result<Option<Record>, Error>,
+{
     let store = yard.store();
     let mut started = Vec::new();
     let mut queue: Vec<String> = names.to_vec();
     let mut seen = BTreeSet::new();
+    let mut reopened = BTreeSet::new();
+    let mut blocked = BTreeSet::new();
     let mut failed = None;
     while let Some(name) = queue.pop() {
         if !seen.insert(name.clone()) {
@@ -627,7 +641,12 @@ pub(crate) fn advance(
                         continue;
                     }
                     record.info.status = BranchStatus::Waiting;
-                    queue.extend(dependents_of(&store, &name));
+                    if reopened.insert(name.clone()) {
+                        for dep in dependents_of(&store, &name) {
+                            seen.remove(&dep);
+                            queue.push(dep);
+                        }
+                    }
                 }
             }
         }
@@ -637,15 +656,20 @@ pub(crate) fn advance(
         match verdict(yard, &record)? {
             Verdict::Wait => {}
             Verdict::Blocked(reason) => {
-                if settle_unstarted(&store, &record, BranchStatus::Blocked { reason })? {
-                    queue.extend(dependents_of(&store, &name));
+                if settle_unstarted(&store, &record, BranchStatus::Blocked { reason })?
+                    && blocked.insert(name.clone())
+                {
+                    for dep in dependents_of(&store, &name) {
+                        seen.remove(&dep);
+                        queue.push(dep);
+                    }
                 }
             }
             Verdict::Start => {
                 let Some(options) = options_for(yard, &record, options) else {
                     continue;
                 };
-                match start(yard, record, &options) {
+                match start_fn(yard, record, &options) {
                     Ok(Some(record)) => started.push(record),
                     Ok(None) => {}
                     Err(error) => failed = failed.or(Some(error)),
@@ -661,7 +685,7 @@ pub(crate) fn advance(
 
 /// Reopen a `blocked` dependent whose prerequisites no longer block it:
 /// `waiting` again, in a compare-and-swap. False when it had changed.
-fn reopen(store: &Store, record: &Record) -> Result<bool, Error> {
+pub(crate) fn reopen(store: &Store, record: &Record) -> Result<bool, Error> {
     let mut reopened = record.clone();
     reopened.info.status = BranchStatus::Waiting;
     let event = RecordedEvent {
@@ -1063,5 +1087,108 @@ mod tests {
             }
         );
         assert!(Binding::parse("notes").is_err());
+    }
+
+    #[test]
+    fn advance_with_reopens_and_blocks_multi_hop_dag_regardless_of_queue_order() {
+        use crate::model_tests::{fresh_in_memory_yard, sample_record};
+        use crate::state::Backend as _;
+
+        let t0 = 1_000_000;
+        let (sqlite, _clock, yard) = fresh_in_memory_yard(t0, 0);
+        let owner = yard.store().owner().clone();
+
+        let mut root = sample_record("root", BranchStatus::WaitingOnChildren, t0, 0, None);
+        root.info.children = vec!["n0".into(), "n1".into(), "n2".into(), "n3".into()];
+        assert!(sqlite.reserve("root", &owner).unwrap());
+        sqlite.write(&root, None).unwrap();
+
+        let mut waiting = Vec::new();
+        for (idx, name) in ["n0", "n1", "n2", "n3"].iter().enumerate() {
+            let status = if idx == 0 {
+                BranchStatus::Failed {
+                    reason: "boom".into(),
+                }
+            } else {
+                BranchStatus::Waiting
+            };
+            let rec = sample_record(name, status, t0 + (idx as u64) * 10 + 10, 0, Some("root"));
+            assert!(sqlite.reserve(name, &owner).unwrap());
+            sqlite.write(&rec, None).unwrap();
+            if idx > 0 {
+                waiting.push((*name).to_owned());
+            }
+        }
+        sqlite
+            .commit_graph(&GraphCommit {
+                parent: "root".into(),
+                expected: Some(0),
+                create: Vec::new(),
+                add: vec![
+                    Dependency {
+                        dependent: "n1".into(),
+                        prerequisite: "n0".into(),
+                        after: After::Settled,
+                    },
+                    Dependency {
+                        dependent: "n2".into(),
+                        prerequisite: "n0".into(),
+                        after: After::Integrated,
+                    },
+                    Dependency {
+                        dependent: "n3".into(),
+                        prerequisite: "n1".into(),
+                        after: After::Settled,
+                    },
+                    Dependency {
+                        dependent: "n3".into(),
+                        prerequisite: "n2".into(),
+                        after: After::Settled,
+                    },
+                ],
+                remove: Vec::new(),
+            })
+            .unwrap();
+
+        let claim_only = |yard: &Yard, mut record: Record, _opts: &TaskOptions| {
+            record.info.base = "base-sha".into();
+            record.info.status = BranchStatus::Running;
+            let store = yard.store();
+            let Some(_fence) = store.graph().claim(&record, store.owner(), LEASE_TTL)? else {
+                return Ok(None);
+            };
+            Ok(Some(record))
+        };
+        let opts = TaskOptions::default();
+
+        // `waiting` is `[n1, n2, n3]`; LIFO `pop()` visits `n3` first while `n1`/`n2` are still Waiting.
+        advance_with(&yard, &waiting, Some(&opts), claim_only).unwrap();
+        for name in ["n1", "n2", "n3"] {
+            assert!(
+                is_blocked(&sqlite.read(name).unwrap().unwrap().info.status),
+                "{name} should be blocked in a single pass"
+            );
+        }
+
+        // Recover `n0` to Ready: `n1` starts (Running), `n2` reopens (Waiting for Integrated),
+        // and `n3` MUST also reopen from Blocked to Waiting in the same single pass.
+        let mut n0 = sqlite.read("n0").unwrap().unwrap();
+        n0.info.status = BranchStatus::Ready;
+        sqlite.write(&n0, None).unwrap();
+
+        advance_with(&yard, &waiting, Some(&opts), claim_only).unwrap();
+        assert_eq!(
+            sqlite.read("n1").unwrap().unwrap().info.status,
+            BranchStatus::Running
+        );
+        assert_eq!(
+            sqlite.read("n2").unwrap().unwrap().info.status,
+            BranchStatus::Waiting
+        );
+        assert_eq!(
+            sqlite.read("n3").unwrap().unwrap().info.status,
+            BranchStatus::Waiting,
+            "n3 must reopen from Blocked to Waiting once n1 and n2 reopen in the same pass"
+        );
     }
 }

@@ -76,12 +76,7 @@ pub(crate) fn turn_running(
         .leases()
         .map_err(|e| e.could_not("read the branch leases"))?
         .into_iter()
-        .any(|l| {
-            l.branch == entry.branch
-                && l.turn == u64::from(entry.turn)
-                && l.owner.is_some()
-                && l.stale(now).is_none()
-        });
+        .any(|l| l.branch == entry.branch && l.owner.is_some() && l.stale(now).is_none());
     Ok(record.info.status == crate::BranchStatus::Running
         && held
         && record.info.turns + 1 == entry.turn
@@ -90,9 +85,18 @@ pub(crate) fn turn_running(
 
 /// Move `begun` entries whose turn is not running to `unknown`. No network.
 pub(crate) fn orphans(yard: &Yard, now: u64) -> Result<Vec<String>, Error> {
+    orphans_in(yard, None, now)
+}
+
+/// Move `begun` entries of `branch` whose turn is not running to `unknown`.
+pub(crate) fn orphans_of(yard: &Yard, branch: &str, now: u64) -> Result<Vec<String>, Error> {
+    orphans_in(yard, Some(branch), now)
+}
+
+fn orphans_in(yard: &Yard, branch: Option<&str>, now: u64) -> Result<Vec<String>, Error> {
     let ledger = yard.store();
     let mut moved = Vec::new();
-    for entry in ledger.effects().effects(None)? {
+    for entry in ledger.effects().effects(branch)? {
         if entry.state != EffectState::Begun || turn_running(&ledger, &entry)? {
             continue;
         }
@@ -247,4 +251,60 @@ fn lookup(yard: &Yard, entry: &EffectEntry) -> Result<Option<EffectMove>, String
 /// [`run`] now, by the store's clock.
 pub(crate) fn now(yard: &Yard) -> Result<Reconciled, Error> {
     run(yard, yard.store().backend().clock_ms()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+    use crate::model_tests::{fresh_in_memory_yard, sample_effect, sample_record, yard_with};
+    use crate::state::{Acquired, Backend as _, LEASE_TTL};
+    use crate::BranchStatus;
+
+    #[test]
+    fn turn_running_stays_true_after_recovery_takeover_and_recover_lease_orphans_prior_begun() {
+        let t0 = 1_000_000;
+        let (sqlite, clock, yard) = fresh_in_memory_yard(t0, 0);
+        let owner0 = yard.store().owner().clone();
+        assert!(sqlite.reserve("b1", &owner0).unwrap());
+        let rec1 = sample_record("b1", BranchStatus::Running, t0, 0, None);
+        let Acquired::Granted(fence1) = sqlite.acquire(&rec1, &owner0, LEASE_TTL).unwrap() else {
+            panic!("expected granted lease");
+        };
+        assert_eq!(fence1.generation, 1);
+
+        // Turn 1 opens a Begun effect (turn = 1) and crashes past lease expiry.
+        let eff1 = sample_effect("01H00000000000000000000001", "b1", 1, t0);
+        yard.store().effects().open_effect(&eff1).unwrap();
+        let t1 = t0 + 35_000;
+        clock.store(t1, Ordering::Relaxed);
+
+        let yard_recover = yard_with(&sqlite, &clock, t1, 1);
+        let row = sqlite.leases().unwrap().remove(0);
+        let why = row.stale(t1).expect("lease stale");
+        let rec = crate::recover::lease(&yard_recover, &row, &why).unwrap();
+        assert!(rec.is_some());
+        // Direct recover::lease (used by recover::stale / by send) settles Turn 1's Begun effect.
+        assert_eq!(
+            yard_recover.effect(&eff1.id).unwrap().state,
+            EffectState::Unknown
+        );
+
+        // Turn 2 starts: generation and lease.turn advance to 3, while record.info.turns is 0
+        // (Turn 1 crashed before STEP_SUBMIT), so EffectEntry.turn = record.info.turns + 1 = 1.
+        let rec2 = sample_record("b1", BranchStatus::Running, t0, 0, None);
+        let Acquired::Granted(fence2) = sqlite.acquire(&rec2, &owner0, LEASE_TTL).unwrap() else {
+            panic!("expected granted Turn 2 lease");
+        };
+        assert_eq!(fence2.generation, 3);
+        assert_eq!(fence2.turn, 3);
+
+        let eff2 = sample_effect("01H00000000000000000000002", "b1", 1, t1);
+        yard.store().effects().open_effect(&eff2).unwrap();
+        assert!(
+            turn_running(&yard.store(), &eff2).unwrap(),
+            "live Turn 2 effect must be recognized as running even when lease.turn (3) != entry.turn (1)"
+        );
+    }
 }

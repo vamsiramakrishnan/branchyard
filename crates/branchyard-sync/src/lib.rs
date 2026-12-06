@@ -42,6 +42,8 @@ pub mod http;
 pub mod kms;
 pub mod lease;
 pub mod manifest;
+#[cfg(test)]
+mod model_tests;
 pub mod outbox;
 pub mod pace;
 pub mod replicator;

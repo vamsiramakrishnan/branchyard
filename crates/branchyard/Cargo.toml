@@ -85,6 +85,7 @@ branchyard-support = { path = "../branchyard-support", features = ["testing"] }
 branchyard-telemetry = { path = "../branchyard-telemetry", features = ["testing"] }
 branchyard-substrate = { path = "../branchyard-substrate", features = ["fake"] }
 rcgen = { workspace = true }
+stateright = { workspace = true }
 tempfile = { workspace = true }
 
 [target."cfg(unix)".dependencies]

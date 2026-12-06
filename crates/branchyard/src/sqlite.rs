@@ -376,6 +376,8 @@ CREATE INDEX IF NOT EXISTS memory_runs_scope ON memory_runs (scope, id);
 pub(crate) struct Sqlite {
     path: PathBuf,
     conn: Mutex<Conn>,
+    #[cfg(test)]
+    clock: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
 }
 
 #[derive(Debug)]
@@ -696,6 +698,7 @@ fn grant(
     incarnation: i64,
     owner: &Owner,
     ttl: Duration,
+    now: u64,
 ) -> Result<Result<Fence, LeaseRow>, Error> {
     let name = &record.info.name;
     let current = lease_row(tx, name)?;
@@ -705,7 +708,6 @@ fn grant(
         }
     }
     let generation = current.map_or(1, |row| row.generation + 1);
-    let now = now_ms();
     tx.execute(
         "INSERT INTO leases (branch, incarnation, generation, turn, owner, host, pid, \
          pid_start, acquired_ms, expires_ms, deadline_ms) \
@@ -865,6 +867,8 @@ impl Sqlite {
         let store = Sqlite {
             path,
             conn: Mutex::new(Conn { conn, full: true }),
+            #[cfg(test)]
+            clock: None,
         };
         store.tx(true, |tx| {
             tx.execute_batch(TABLES).map_err(|e| db("schema", e))?;
@@ -934,6 +938,71 @@ impl Sqlite {
         })?;
         store.import_legacy(dir)?;
         Ok(store)
+    }
+
+    fn now(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(clock) = &self.clock {
+            return clock.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        now_ms()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_in_memory(
+        clock: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ) -> Result<Sqlite, Error> {
+        let conn = Connection::open_in_memory().map_err(|e| db("memory", e))?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(|e| db("pragmas", e))?;
+        let store = Sqlite {
+            path: PathBuf::from("model-test/.branchyard/state.db"),
+            conn: Mutex::new(Conn { conn, full: true }),
+            clock: Some(clock),
+        };
+        store.tx(true, |tx| {
+            tx.execute_batch(TABLES).map_err(|e| db("schema", e))?;
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES ('schema', ?1)",
+                params![SCHEMA.to_string()],
+            )
+            .map_err(|e| db("schema", e))?;
+            Ok(())
+        })?;
+        Ok(store)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_for_test(&self) -> Result<(), Error> {
+        self.tx(true, |tx| {
+            tx.execute_batch(
+                "DELETE FROM leases;
+                 DELETE FROM reservations;
+                 DELETE FROM steps;
+                 DELETE FROM processes;
+                 DELETE FROM cancels;
+                 DELETE FROM steers;
+                 DELETE FROM events;
+                 DELETE FROM effects;
+                 DELETE FROM effect_events;
+                 DELETE FROM approval_asks;
+                 DELETE FROM timers;
+                 DELETE FROM graph_edges;
+                 DELETE FROM graph_revisions;
+                 DELETE FROM branches;
+                 DELETE FROM sqlite_sequence;",
+            )
+            .map_err(|e| db("clear", e))?;
+            Ok(())
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn raw_tx_for_test<T>(
+        &self,
+        f: impl FnOnce(&Transaction<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.tx(true, f)
     }
 
     pub fn path(&self) -> &Path {
@@ -1107,8 +1176,9 @@ fn files(dir: &Path, suffix: &str) -> Result<Vec<(String, PathBuf)>, Error> {
 
 impl Backend for Sqlite {
     fn reserve(&self, name: &str, owner: &Owner) -> Result<bool, Error> {
+        let now_u64 = self.now();
         self.tx(true, |tx| {
-            let now = to_db("now_ms", now_ms())?;
+            let now = to_db("now_ms", now_u64)?;
             let inserted = tx
                 .execute(
                     "INSERT OR IGNORE INTO branches (name, created_ms, record) VALUES (?1, ?2, NULL)",
@@ -1294,6 +1364,7 @@ impl Backend for Sqlite {
 
     fn acquire(&self, record: &Record, owner: &Owner, ttl: Duration) -> Result<Acquired, Error> {
         let name = &record.info.name;
+        let now = self.now();
         self.tx(true, |tx| {
             let incarnation =
                 incarnation(tx, name)?.ok_or_else(|| Error::UnknownBranch(name.clone()))?;
@@ -1312,7 +1383,7 @@ impl Backend for Sqlite {
             if reserver.is_some_and(|reserver| reserver != owner.id) {
                 return Err(Error::BranchExists(name.clone()));
             }
-            match grant(tx, record, incarnation, owner, ttl)? {
+            match grant(tx, record, incarnation, owner, ttl, now)? {
                 Ok(fence) => Ok(Acquired::Granted(fence)),
                 Err(row) => Ok(Acquired::Held(row)),
             }
@@ -1320,11 +1391,12 @@ impl Backend for Sqlite {
     }
 
     fn renew(&self, fence: &Fence, ttl: Duration) -> Result<(), Error> {
+        let now = self.now();
         self.tx(true, |tx| {
             check(tx, fence)?;
             tx.execute(
                 "UPDATE leases SET expires_ms = ?2 WHERE branch = ?1",
-                params![fence.branch, to_db("expires_ms", deadline(now_ms(), ttl))?],
+                params![fence.branch, to_db("expires_ms", deadline(now, ttl))?],
             )
             .map_err(|e| db("renew", e))?;
             Ok(())
@@ -1355,7 +1427,7 @@ impl Backend for Sqlite {
     }
 
     fn clock_ms(&self) -> Result<u64, Error> {
-        Ok(now_ms())
+        Ok(self.now())
     }
 
     fn incarnation(&self, name: &str) -> Result<Option<i64>, Error> {
@@ -1394,8 +1466,8 @@ impl Backend for Sqlite {
         owner: &Owner,
         ttl: Duration,
     ) -> Result<Option<Fence>, Error> {
+        let now = self.now();
         self.tx(true, |tx| {
-            let now = now_ms();
             let changed = tx
                 .execute(
                     "UPDATE leases SET generation = generation + 1, owner = ?3, host = ?4, \
@@ -1452,6 +1524,7 @@ impl Backend for Sqlite {
         intent: &Value,
         deliver: &[u64],
     ) -> Result<Begun, Error> {
+        let now_u64 = self.now();
         self.tx(true, |tx| {
             check(tx, fence)?;
             let row: Option<(String, Option<String>)> = tx
@@ -1467,7 +1540,7 @@ impl Backend for Sqlite {
                 Some((_, Some(outcome))) => Ok(Begun::Done(decode(step, &outcome)?)),
                 Some((intent, None)) => Ok(Begun::Pending(decode(step, &intent)?)),
                 None => {
-                    let now = to_db("now_ms", now_ms())?;
+                    let now = to_db("now_ms", now_u64)?;
                     tx.execute(
                         "INSERT INTO steps (incarnation, turn, step, branch, generation, intent, \
                          started_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -1503,6 +1576,7 @@ impl Backend for Sqlite {
         step: &str,
         outcome: &Value,
     ) -> Result<(), Error> {
+        let now_u64 = self.now();
         self.tx(true, |tx| {
             check(tx, fence)?;
             let changed = tx
@@ -1514,7 +1588,7 @@ impl Backend for Sqlite {
                         to_db("turn", turn)?,
                         step,
                         encode(step, outcome)?,
-                        to_db("now_ms", now_ms())?,
+                        to_db("now_ms", now_u64)?,
                         to_db("generation", fence.generation)?,
                     ],
                 )
@@ -2451,6 +2525,7 @@ impl GraphBackend for Sqlite {
 
     fn commit_graph(&self, commit: &GraphCommit) -> Result<u64, Error> {
         let parent = &commit.parent;
+        let now = self.now();
         self.tx(true, |tx| {
             let current = graph_revision(tx, parent)?;
             if let Some(expected) = commit.expected.filter(|e| *e != current) {
@@ -2500,7 +2575,7 @@ impl GraphBackend for Sqlite {
                         tx,
                         name,
                         &RecordedEvent {
-                            at_ms: now_ms(),
+                            at_ms: now,
                             activity: Activity::Status(BranchStatus::Waiting),
                         },
                     )?;
@@ -2560,6 +2635,7 @@ impl GraphBackend for Sqlite {
         from: fn(&BranchStatus) -> bool,
     ) -> Result<Option<Fence>, Error> {
         let name = &record.info.name;
+        let now = self.now();
         self.tx(true, |tx| {
             let waiting = stored_record(tx, name)?.is_some_and(|stored| from(&stored.info.status));
             let Some(incarnation) = incarnation(tx, name)? else {
@@ -2568,7 +2644,7 @@ impl GraphBackend for Sqlite {
             if !waiting {
                 return Ok(None);
             }
-            Ok(grant(tx, record, incarnation, owner, ttl)?.ok())
+            Ok(grant(tx, record, incarnation, owner, ttl, now)?.ok())
         })
     }
 

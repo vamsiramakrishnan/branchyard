@@ -146,6 +146,8 @@ mod map;
 mod map_input;
 pub mod memory;
 pub mod messaging;
+#[cfg(test)]
+mod model_tests;
 pub mod models;
 mod names;
 mod native_options;
@@ -1916,6 +1918,20 @@ impl Yard {
 
     fn store(&self) -> state::Store {
         self.store.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_store_for_test(
+        root: PathBuf,
+        repo: Repository,
+        store: state::Store,
+    ) -> Yard {
+        Yard {
+            root,
+            repo,
+            store,
+            hub: Default::default(),
+        }
     }
 }
 

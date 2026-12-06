@@ -340,6 +340,7 @@ pub struct TaskSummary {
 }
 
 /// A writer's mark: the collector does not sweep while one is live.
+#[cfg_attr(test, derive(Clone, Debug, PartialEq, Eq, Hash))]
 pub struct Mark {
     key: String,
     generation: Generation,

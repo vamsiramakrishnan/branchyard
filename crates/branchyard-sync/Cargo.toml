@@ -42,4 +42,5 @@ serde_json = { workspace = true }
 branchyard-testkit = { path = "../branchyard-testkit" }
 branchyard-support = { path = "../branchyard-support", features = ["testing"] }
 branchyard-sync = { path = ".", features = ["testing"] }
+stateright = { workspace = true }
 tempfile = { workspace = true }

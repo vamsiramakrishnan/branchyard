@@ -39,6 +39,7 @@ pub const KIND_SYNC_LEASE: &str = "sync_lease";
 
 /// What the lease object holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(Hash))]
 pub struct LeaseRecord {
     pub task: String,
     pub attempt: String,
@@ -53,6 +54,7 @@ pub struct LeaseRecord {
 
 /// A held lease.
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone, PartialEq, Eq, Hash))]
 pub struct Lease {
     key: String,
     record: LeaseRecord,

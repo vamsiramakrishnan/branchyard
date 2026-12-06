@@ -135,7 +135,7 @@ pub(crate) fn settle(yard: &Yard, name: &str) -> Result<(), Error> {
 }
 
 /// Take over `row` and settle its turn.
-fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Recovery>, Error> {
+pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Recovery>, Error> {
     let store = yard.store();
     let Some(fence) = store.backend().take_over(row, store.owner(), LEASE_TTL)? else {
         // Another engine recovered or renewed it first.
@@ -338,6 +338,7 @@ fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Recovery>, Err
         promote(&mut record, before.as_deref(), &mut recorder)?;
     }
     recorder.finish(lease, &record)?;
+    crate::effects::reconcile::orphans_of(yard, &row.branch, clock)?;
     // What waits for it is blocked now, or, if it had settled, may start.
     crate::graph::settled(yard, &row.branch, None);
     Ok(Some(Recovery {
@@ -457,6 +458,8 @@ fn unowned(yard: &Yard, mut record: Record) -> Result<Option<Recovery>, Error> {
         killed: Vec::new(),
     })?;
     recorder.finish(lease, &record)?;
+    let clock = store.backend().clock_ms()?;
+    crate::effects::reconcile::orphans_of(yard, &record.info.name, clock)?;
     crate::graph::settled(yard, &record.info.name, None);
     Ok(Some(Recovery {
         branch: record.info.name,
