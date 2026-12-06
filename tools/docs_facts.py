@@ -37,6 +37,7 @@ No network, no build: everything here is read from files.
 """
 
 import argparse
+import importlib.util
 import json
 import re
 import sys
@@ -349,6 +350,23 @@ def metric_table(families):
     return "\n\n" + "\n".join(rows) + "\n\n"
 
 
+def skill_eval_facts():
+    """Skill-discovery eval scenario counts via tools/skill_eval.py's own loader."""
+    spec = importlib.util.spec_from_file_location(
+        "_docs_facts_skill_eval", Path(__file__).resolve().parent / "skill_eval.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    scenarios = module.load_scenarios()
+    by_area = Counter(scenario.area for scenario in scenarios)
+    return {
+        "scenarios": len(scenarios),
+        "by_area": dict(sorted(by_area.items())),
+    }
+
+
 def compute():
     crates = workspace_crates()
     return {
@@ -377,6 +395,7 @@ def compute():
         "cli": {"exit_codes": exit_facts()},
         "stages": stage_facts(),
         "document_skills": json.loads((ROOT / "plugins/branchyard/capabilities.json").read_text())["skills"],
+        "skill_eval": skill_eval_facts(),
     }
 
 
@@ -451,6 +470,8 @@ def regions(facts):
         "profiles.table": profile_table(facts["profiles"]),
         "cli.exit_codes": exit_table(facts["cli"]["exit_codes"]),
         "stage.table": stage_table(facts["stages"]),
+        "skill_eval.scenarios": str(facts["skill_eval"]["scenarios"]),
+        **{f"skill_eval.area.{area}": str(count) for area, count in facts["skill_eval"]["by_area"].items()},
     }
 
 
