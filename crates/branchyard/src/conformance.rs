@@ -3667,7 +3667,10 @@ pub(crate) fn corrupt(s: Opened) {
         requested_model: None,
     };
     s.usage.put_usage(&usage).unwrap();
-    assert_eq!(s.usage.usage_since(0).unwrap(), [usage.clone()]);
+    assert_eq!(
+        s.usage.usage_since(0).unwrap(),
+        std::slice::from_ref(&usage)
+    );
     // Rows written before `usage_state` existed (NULL) read as `reported`.
     raw(&format!(
         "UPDATE {p}model_usage SET usage_state = NULL WHERE {scope}"

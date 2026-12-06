@@ -932,7 +932,7 @@ mod untrusted_framing_tests {
             meta: Some(meta),
         };
 
-        let (combined, included) = combine("do your real task", &[msg.clone()]);
+        let (combined, included) = combine("do your real task", std::slice::from_ref(&msg));
         assert_eq!(included, [7]);
         let steered = render_running(&msg);
 

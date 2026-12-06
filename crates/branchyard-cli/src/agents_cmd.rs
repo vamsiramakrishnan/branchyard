@@ -104,17 +104,12 @@ fn list(env: &Env, yard: &branchyard::Yard, backend: Option<&str>, as_json: bool
             } else {
                 a.id.as_str()
             };
-            let tier = a
-                .trust
-                .as_ref()
-                .map(|t| t.tier.as_str())
-                .unwrap_or("unverified");
+            let tier = a.trust.as_ref().map_or("unverified", |t| t.tier.as_str());
             let score = a
                 .trust
                 .as_ref()
                 .and_then(|t| t.trust_score)
-                .map(|v| format!("{v:.2}"))
-                .unwrap_or_else(|| "unknown".to_owned());
+                .map_or_else(|| "unknown".to_owned(), |v| format!("{v:.2}"));
             vec![
                 Cell::toned(id, Tone::Bold),
                 Cell::plain(a.visibility.as_str()),

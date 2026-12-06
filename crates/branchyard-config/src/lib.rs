@@ -4452,9 +4452,10 @@ fn filter_untrusted_project(
     }
 
     for (harness, provider) in &project.logins {
-        let provider_key = login_provider_secret(provider)
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("{}_API_KEY", provider.to_ascii_uppercase()));
+        let provider_key = login_provider_secret(provider).map_or_else(
+            || format!("{}_API_KEY", provider.to_ascii_uppercase()),
+            str::to_owned,
+        );
         if user_secret_vars.contains(&provider_key) {
             ignored.push(IgnoredProjectKey {
                 key: format!("logins.{harness}"),
@@ -4558,14 +4559,12 @@ fn filter_untrusted_project(
         let baseline = user
             .defaults
             .permissions
-            .map(permissions_rank)
-            .unwrap_or(permissions_rank(PermissionsMode::Ask));
+            .map_or(permissions_rank(PermissionsMode::Ask), permissions_rank);
         if permissions_rank(proj_perm) > baseline {
-            let against = user
-                .defaults
-                .permissions
-                .map(|p| format!("user `{}`", p.as_str()))
-                .unwrap_or_else(|| "default `ask`".into());
+            let against = user.defaults.permissions.map_or_else(
+                || "default `ask`".into(),
+                |p| format!("user `{}`", p.as_str()),
+            );
             ignored.push(IgnoredProjectKey {
                 key: "defaults.permissions".into(),
                 reason: format!(

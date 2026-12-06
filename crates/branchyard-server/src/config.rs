@@ -2707,6 +2707,7 @@ pub struct Partial {
     /// `memory`, checked.
     pub memory: MemoryConfig,
     pub models: Option<branchyard_setup::config::ModelsConfig>,
+    /// `skills`, server-wide AIPlex skills trust policy.
     pub skills: Option<branchyard_setup::config::SkillsConfig>,
     pub ceilings: BTreeMap<String, branchyard::Ceiling>,
     pub approvals: branchyard::effects::ApprovalSettings,
