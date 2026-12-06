@@ -12,8 +12,11 @@ use serde::{Deserialize, Serialize};
 /// harnesses read (`DEEPSEEK_API_KEY` for DeepSeek Harness, `GEMINI_API_KEY` for
 /// Gemini CLI and Antigravity, `ZAI_API_KEY` for Oh My Pi's Z.ai provider and
 /// every `--provider zai` login, `ANTHROPIC_AUTH_TOKEN` for Claude Code behind a
-/// gateway such as Z.ai's), and Branchyard's own.
+/// gateway such as Z.ai's), AIPlex (`AIPLEX_TOKEN`, `AIPLEX_URL`), and
+/// Branchyard's own.
 pub const KNOWN_VARIABLES: &[&str] = &[
+    "AIPLEX_TOKEN",
+    "AIPLEX_URL",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "BRANCHYARD_REMOTE",
@@ -33,7 +36,7 @@ pub const KNOWN_VARIABLES: &[&str] = &[
 ];
 
 /// Tools whose presence and version setup reports.
-pub const KNOWN_TOOLS: &[&str] = &["docker", "git", "pg_isready", "psql", "python3"];
+pub const KNOWN_TOOLS: &[&str] = &["aiplex", "docker", "git", "pg_isready", "psql", "python3"];
 
 /// Files at a repository root that suggest a check command, in order.
 pub const CHECK_MARKERS: &[(&str, &str)] = &[

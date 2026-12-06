@@ -781,9 +781,34 @@ class ReleaseWorkflowTests(unittest.TestCase):
         extras = (ROOT / ".github/workflows/release-extras.yml").read_text()
         self.assertIn("python3 tools/package.py --output artifacts", extras)
         self.assertIn("-m build sdk/python --outdir artifacts", extras)
+        self.assertIn("if: inputs.publish", extras)
+        self.assertIn("uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6", extras)
+        for subject in ("extras/SHA256SUMS", "extras/install.sh", "extras/*.whl", "extras/branchyard-*.tar.gz"):
+            self.assertIn(subject, extras)
+
+        homebrew = (ROOT / ".github/workflows/publish-homebrew.yml").read_text()
+        self.assertIn("HOMEBREW_TAP_TOKEN", homebrew)
+        self.assertIn("vamsiramakrishnan/homebrew-tap", homebrew)
+        self.assertIn("Formula/branchyard.rb", homebrew)
+
+        pypi = (ROOT / ".github/workflows/publish-pypi.yml").read_text()
+        self.assertIn("vars.PUBLISH_PYPI == 'true'", pypi)
+        self.assertIn("id-token: write", pypi)
+        self.assertIn("pypa/gh-action-pypi-publish@", pypi)
+
+        notes = (ROOT / "packaging/release-notes.md.in").read_text()
+        self.assertIn("branchyard-cli-<target>.tar.gz", notes)
+        self.assertIn("branchyard-cli-x86_64-unknown-linux-musl.tar.gz", notes)
+        self.assertNotIn("branchyard-@VERSION@-<target>.tar.gz", notes)
 
     def test_actions_are_pinned_and_generated_configuration_is_reproducible(self):
-        for path in ["release.yml", "release-smoke.yml", "release-extras.yml"]:
+        for path in [
+            "release.yml",
+            "release-smoke.yml",
+            "release-extras.yml",
+            "publish-homebrew.yml",
+            "publish-pypi.yml",
+        ]:
             text = (ROOT / ".github/workflows" / path).read_text()
             for use in re.findall(r"uses:\s*(\S+)", text):
                 use = use.strip("\"'")
@@ -1091,9 +1116,259 @@ class InstallScriptTests(unittest.TestCase):
         out = self.run_install("--dry-run", "--prefix", str(self.prefix))
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("latest/download", out.stdout)
+        self.assertIn("target:", out.stdout)
+        self.assertIn("mode: portable", out.stdout)
+        self.assertIn(f"prefix: {self.prefix}", out.stdout)
         self.assertFalse(self.prefix.exists())
         out = self.run_install("--version", "1.2.3", "--dry-run")
         self.assertIn("/download/v1.2.3", out.stdout)
+
+    def test_base_url_trailing_slash_is_stripped_for_latest_pinning(self):
+        fake_bin = self.root / "bin-slash"
+        fake_bin.mkdir()
+        curl = fake_bin / "curl"
+        curl.write_text(
+            "#!/bin/sh\nset -eu\nurl=\nout=\n"
+            'while [ "$#" -gt 0 ]; do\n'
+            'case "$1" in -o) out=$2; shift 2 ;; https://*) url=$1; shift ;; *) shift ;; esac\ndone\n'
+            'printf "%s\\n" "$url" >> "$HOME/downloads-slash"\n'
+            f'cp "{self.release}/' + '${url##*/}" "$out"\n'
+        )
+        curl.chmod(0o755)
+        out = subprocess.run(
+            [
+                "sh",
+                str(ROOT / "install.sh"),
+                "--base-url",
+                "https://github.com/vamsiramakrishnan/branchyard/releases/latest/download///",
+                "--prefix",
+                str(self.prefix),
+                "--no-setup",
+                "--no-modify-path",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={"PATH": f"{fake_bin}:{os.environ['PATH']}", "HOME": str(self.root)},
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        downloads = (self.root / "downloads-slash").read_text().splitlines()
+        self.assertIn("/releases/latest/download/branchyard-cli-installer.sh", downloads[0])
+        self.assertTrue(all("/download/v1.2.3/" in url for url in downloads[1:]), downloads)
+
+    def test_runtime_preflight_refuses_non_linux_and_unsupported_arch(self):
+        for fake_os, fake_arch in [("Darwin", "arm64"), ("Linux", "armv7l")]:
+            with self.subTest(os=fake_os, arch=fake_arch):
+                fake_bin = self.root / f"uname-{fake_os}-{fake_arch}"
+                fake_bin.mkdir()
+                uname = fake_bin / "uname"
+                uname.write_text(
+                    "#!/bin/sh\n"
+                    f'if [ "${{1:-}}" = "-s" ]; then echo "{fake_os}"; '
+                    f'elif [ "${{1:-}}" = "-m" ]; then echo "{fake_arch}"; '
+                    f'else echo "{fake_os}"; fi\n'
+                )
+                uname.chmod(0o755)
+                out = subprocess.run(
+                    [
+                        "sh",
+                        str(ROOT / "install.sh"),
+                        "--runtime",
+                        "--base-url",
+                        self.release.as_uri(),
+                        "--prefix",
+                        str(self.prefix),
+                        "--no-setup",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    env={"PATH": f"{fake_bin}:{os.environ['PATH']}", "HOME": str(self.root)},
+                )
+                self.assertNotEqual(out.returncode, 0)
+                self.assertIn("--runtime requires Linux", out.stderr)
+                self.assertFalse((self.prefix / "bin/by").exists())
+
+    def test_installer_scripts_are_verified_against_sha256sums_when_present(self):
+        import hashlib
+
+        sums = self.release / "SHA256SUMS"
+        records = []
+        for path in sorted(self.release.iterdir()):
+            if path.is_file():
+                records.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n")
+        sums.write_text("".join(records))
+
+        ok = self.run_install(
+            "--prefix", str(self.prefix), "--base-url", self.release.as_uri(), "--no-setup", "--no-modify-path"
+        )
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+        # Tampering with an installer script fails closed and leaves existing install untouched.
+        fresh_prefix = self.root / "tampered-installer-prefix"
+        installer = self.release / "branchyard-server-installer.sh"
+        installer.write_text(installer.read_text() + "# tampered\n")
+        bad = self.run_install(
+            "--prefix", str(fresh_prefix), "--base-url", self.release.as_uri(), "--no-setup", "--no-modify-path"
+        )
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("checksum mismatch for branchyard-server-installer.sh", bad.stderr)
+        self.assertFalse((fresh_prefix / "bin/by").exists())
+
+    def test_atomic_staging_leaves_prefix_untouched_when_binary_fails_version_check(self):
+        # Install a working set first.
+        ok = self.run_install(
+            "--prefix", str(self.prefix), "--base-url", self.release.as_uri(), "--no-setup", "--no-modify-path"
+        )
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        original_by = (self.prefix / "bin/by").read_bytes()
+
+        # Now point at a release where branchyard-bridge fails `--version`.
+        broken_root = self.root / "broken-stage"
+        broken_root.mkdir()
+        broken_release = _fake_release(broken_root, "2.0.0", self.target, "#!/bin/sh\necho 'by 2.0.0'\n")
+        # Replace branchyard-bridge archive with a failing binary and recompute its installer checksum.
+        import hashlib
+
+        stage = broken_root / "bad-bridge" / f"branchyard-bridge-{self.target}"
+        stage.mkdir(parents=True)
+        (stage / "branchyard-bridge").write_text("#!/bin/sh\nexit 9\n")
+        (stage / "branchyard-bridge").chmod(0o755)
+        archive = broken_release / f"branchyard-bridge-{self.target}.tar.gz"
+        subprocess.run(["tar", "-C", str(stage.parent), "-czf", str(archive), stage.name], check=True)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        installer = broken_release / "branchyard-bridge-installer.sh"
+        installer.write_text(re.sub(r"[0-9a-f]{64}", digest, installer.read_text()))
+
+        failed = self.run_install(
+            "--prefix", str(self.prefix), "--base-url", broken_release.as_uri(), "--no-setup", "--no-modify-path"
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("installed branchyard-bridge could not execute", failed.stderr)
+        self.assertEqual((self.prefix / "bin/by").read_bytes(), original_by)
+
+    def test_no_modify_path_completions_uninstall_and_verify_attestation(self):
+        import hashlib
+
+        by_stub = (
+            "#!/bin/sh\n"
+            'case "${1:-}" in\n'
+            '  --version) echo "by 1.2.3" ;;\n'
+            '  man) echo ".TH BY 1" ;;\n'
+            '  completions) echo "# completions for ${2:-}" ;;\n'
+            "  *) exit 0 ;;\n"
+            "esac\n"
+        )
+        _fake_release(self.root, "1.2.3", self.target, by_stub)
+        sums = self.release / "SHA256SUMS"
+        records = [
+            f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n"
+            for p in sorted(self.release.iterdir())
+            if p.is_file()
+        ]
+        sums.write_text("".join(records))
+
+        fake_bin = self.root / "fake-gh"
+        fake_bin.mkdir()
+        gh = fake_bin / "gh"
+        gh.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$HOME/gh-args"\nexit 0\n')
+        gh.chmod(0o755)
+
+        out = subprocess.run(
+            [
+                "sh",
+                str(ROOT / "install.sh"),
+                "--prefix",
+                str(self.prefix),
+                "--base-url",
+                self.release.as_uri(),
+                "--no-setup",
+                "--no-modify-path",
+                "--verify-attestation",
+                "--completions",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={
+                "PATH": f"{fake_bin}:{os.environ['PATH']}",
+                "HOME": str(self.root),
+                "SHELL": "/bin/bash",
+            },
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertFalse((self.root / ".profile").exists())
+        self.assertIn(f'export PATH="{self.prefix}/bin:$PATH"', out.stdout)
+        self.assertIn("--repo vamsiramakrishnan/branchyard", (self.root / "gh-args").read_text())
+        self.assertTrue((self.prefix / "share/man/man1/by.1").is_file())
+        self.assertTrue((self.prefix / "share/bash-completion/completions/by").is_file())
+
+        # Uninstall dry-run reports files without deleting them; real uninstall deletes them.
+        dry = self.run_install("--uninstall", "--dry-run", "--prefix", str(self.prefix))
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertIn("would remove", dry.stdout)
+        self.assertTrue((self.prefix / "bin/by").exists())
+
+        removed = self.run_install("--uninstall", "--prefix", str(self.prefix))
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        for rel in (
+            "bin/by",
+            "bin/branchyard-server",
+            "bin/branchyard-bridge",
+            "share/man/man1/by.1",
+            "share/bash-completion/completions/by",
+        ):
+            self.assertFalse((self.prefix / rel).exists(), rel)
+
+    def test_dry_run_homebrew_shadow_and_macos_quarantine_hint(self):
+        brew_root = self.root / "fake-homebrew"
+        (brew_root / "bin").mkdir(parents=True)
+        (brew_root / "bin/by").write_text("#!/bin/sh\necho 'by 0.1.0'\n")
+        (brew_root / "bin/by").chmod(0o755)
+        (brew_root / "bin/brew").write_text(f'#!/bin/sh\necho "{brew_root}"\n')
+        (brew_root / "bin/brew").chmod(0o755)
+
+        dry = subprocess.run(
+            ["sh", str(ROOT / "install.sh"), "--dry-run", "--prefix", str(self.prefix)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={"PATH": f"{brew_root / 'bin'}:{os.environ['PATH']}", "HOME": str(self.root)},
+        )
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertIn("Homebrew by", dry.stdout)
+        self.assertIn("may shadow", dry.stdout)
+
+        # Simulated macOS host with quarantine xattr present.
+        mac_bin = self.root / "fake-mac"
+        mac_bin.mkdir()
+        (mac_bin / "uname").write_text(
+            "#!/bin/sh\n"
+            'if [ "${1:-}" = "-s" ]; then echo Darwin; '
+            'elif [ "${1:-}" = "-m" ]; then echo arm64; '
+            "else echo Darwin; fi\n"
+        )
+        (mac_bin / "uname").chmod(0o755)
+        (mac_bin / "xattr").write_text("#!/bin/sh\necho 0081;exit 0\n")
+        (mac_bin / "xattr").chmod(0o755)
+        out = subprocess.run(
+            [
+                "sh",
+                str(ROOT / "install.sh"),
+                "--prefix",
+                str(self.prefix),
+                "--base-url",
+                self.release.as_uri(),
+                "--no-setup",
+                "--no-modify-path",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={"PATH": f"{mac_bin}:{os.environ['PATH']}", "HOME": str(self.root)},
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("xattr -d com.apple.quarantine", out.stdout)
 
 
 class ReleaseAssetTests(unittest.TestCase):
@@ -1159,6 +1434,12 @@ class HomebrewFormulaTests(unittest.TestCase):
         self.assertIn('version "1.2.3"', formula)
         self.assertIn("releases/download/v1.2.3", formula)
         self.assertIn('"branchyard-cli" => "' + "0" * 64 + '"', formula)
+        self.assertIn("strategy :github_latest", formula)
+        self.assertIn("#{bin}/by --version", formula)
+        self.assertIn("#{bin}/branchyard-server --version", formula)
+        self.assertIn("#{bin}/branchyard-bridge --version", formula)
+        self.assertIn("def caveats", formula)
+        self.assertIn("by setup --guided", formula)
         with self.assertRaisesRegex(ValueError, "lists no"):
             self.module.render("1.2.3", sums.splitlines()[0])
 

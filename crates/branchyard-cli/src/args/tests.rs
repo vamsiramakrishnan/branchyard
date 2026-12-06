@@ -2768,6 +2768,7 @@ fn setup_takes_its_flags_and_is_the_first_command_listed() {
     );
     // Ask the harnesses again rather than read the cached inventory.
     assert!(setup("setup --dry-run --refresh").refresh);
+    assert!(setup("setup --yes --force").force);
     // Naming harnesses and installing none contradict.
     let error = parse_str("setup --harness codex --no-hooks").unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{error}");

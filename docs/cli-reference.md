@@ -3304,6 +3304,7 @@ by setup [OPTIONS]
 | `--no-hooks` | Do not install hooks, commands or skills into any harness |
 | `--no-config` | Do not write branchyard.toml |
 | `--refresh` | Ask the harnesses again instead of reading the inventory `by harnesses` cached |
+| `--force` | Replace existing packaged hook, command or skill files that differ |
 
 ## `by config`
 

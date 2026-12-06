@@ -1715,3 +1715,35 @@ backends = ["corp"]
 
     mock.finish();
 }
+
+#[test]
+fn doctor_reports_whether_by_is_on_path() {
+    let repo = Repo::used();
+    // Default Repo::new() PATH omits `by`, so host.path warns with an export PATH remedy.
+    let missing = repo.doctor(&[]);
+    assert_eq!(missing.status("host.path"), "warn", "{}", missing.stdout);
+    assert!(
+        missing.detail("host.path").contains("by is not on PATH"),
+        "{}",
+        missing.detail("host.path")
+    );
+    assert!(
+        missing.fix("host.path").contains("export PATH=\""),
+        "{}",
+        missing.fix("host.path")
+    );
+
+    // Putting `by` on PATH turns host.path ok.
+    let by_dir = repo.dir.join("by-on-path");
+    fs::create_dir_all(&by_dir).unwrap();
+    std::os::unix::fs::symlink(repo.by_path(), by_dir.join("by")).unwrap();
+    let tools = repo.dir.join("tools");
+    let path = format!("{}:{}", by_dir.display(), tools.display());
+    let present = repo.doctor_in(&repo.root, &[], &[("PATH", &path)]);
+    assert_eq!(present.status("host.path"), "ok", "{}", present.stdout);
+    assert!(
+        present.detail("host.path").contains("by is on PATH"),
+        "{}",
+        present.detail("host.path")
+    );
+}

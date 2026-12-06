@@ -1214,6 +1214,34 @@ fn sandboxes_row(held: &[HeldSandbox], max_kept_minutes: Option<u32>, now: u64) 
 
 // Host.
 
+/// Whether `by` is on `PATH`, so interactive shells and harness hooks can run it.
+pub(super) fn host_path(ctx: &Context) -> Vec<Check> {
+    const NAME: &str = "host.path";
+    let found = (ctx.vars)("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("by"))
+            .find(|candidate| {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::metadata(candidate)
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+    });
+    vec![match found {
+        Some(path) => Check::ok(NAME, format!("by is on PATH ({})", path.display())),
+        None => {
+            let dir = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|dir| dir.display().to_string()))
+                .unwrap_or_else(|| "$HOME/.local/bin".into());
+            Check::warn(
+                NAME,
+                format!("by is not on PATH (running from {dir})"),
+                format!("add {dir} to PATH: export PATH=\"{dir}:$PATH\""),
+            )
+        }
+    }]
+}
+
 /// Unprivileged user and network namespaces, which confine a local harness
 /// to the egress proxy (docs/egress.md).
 pub(super) fn host_namespaces(ctx: &Context) -> Vec<Check> {

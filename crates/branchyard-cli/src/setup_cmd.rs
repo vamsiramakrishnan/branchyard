@@ -171,6 +171,10 @@ struct Report {
     asked_dry: bool,
     /// A terminal, for the next command to be `by setup` rather than `--yes`.
     interactive: bool,
+    /// Whether `by` was found on `PATH`.
+    by_on_path: bool,
+    /// Whether shell completions for `by` were detected in standard locations.
+    completions_installed: bool,
     config: ConfigStep,
     hooks: Vec<HookStep>,
     /// The paths written, as the plans name them.
@@ -217,6 +221,8 @@ pub fn main(env: &Env, args: &SetupFlags) -> Outcome {
     let probe = CachedProbe::new(HostProbe::new(&cwd));
     let facts = Facts::gather(&probe);
     let root = PathBuf::from(&facts.root);
+    let by_on_path = which("by").is_some();
+    let completions_installed = detect_completions(facts.home.as_deref());
     if !args.json {
         print(&detected_text(&facts))?;
     }
@@ -228,12 +234,13 @@ pub fn main(env: &Env, args: &SetupFlags) -> Outcome {
         // Named on purpose: a refusal is an error, not a line to read later.
         if let Some(step) = hooks.iter().find(|h| matches!(h.state, State::Refused(..))) {
             if let State::Refused(kind, why) = &step.state {
-                return Err(errors::Report::new(*kind, format!("{}: {why}", step.label))
-                    .next(format!(
-                        "by init plugin {} --dry-run (shows each file)",
-                        step.id
-                    ))
-                    .into());
+                let mut err = errors::Report::new(*kind, format!("{}: {why}", step.label)).next(
+                    format!("by init plugin {} --dry-run (shows each file)", step.id),
+                );
+                if *kind == "would_overwrite" {
+                    err = err.next("by setup --force (replaces differing packaged files)");
+                }
+                return Err(err.into());
             }
         }
     }
@@ -250,6 +257,8 @@ pub fn main(env: &Env, args: &SetupFlags) -> Outcome {
         dry_run,
         asked_dry: args.dry_run,
         interactive,
+        by_on_path,
+        completions_installed,
         config,
         hooks,
         written: Vec::new(),
@@ -286,7 +295,7 @@ pub fn main(env: &Env, args: &SetupFlags) -> Outcome {
     }
 
     if !dry_run {
-        apply(&mut report)?;
+        apply(&mut report, args.force)?;
         if trust {
             trust_scripts(&mut report.config, &report.root)?;
         }
@@ -737,13 +746,18 @@ fn plan_hooks(
             .next("by init plugin (lists them with what each gets)")
             .into());
         };
-        steps.push(plan_hook(manifest, facts, probe));
+        steps.push(plan_hook(manifest, facts, probe, args.force));
     }
     Ok(steps)
 }
 
 /// One harness's plan, through the path `by init plugin` takes.
-fn plan_hook(manifest: &Manifest, facts: &Facts, probe: &CachedProbe<HostProbe>) -> HookStep {
+fn plan_hook(
+    manifest: &Manifest,
+    facts: &Facts,
+    probe: &CachedProbe<HostProbe>,
+    force: bool,
+) -> HookStep {
     let response =
         crate::init::plugin_response(probe, vec![manifest.harness.clone()], BTreeMap::new());
     let mut step = HookStep {
@@ -780,12 +794,12 @@ fn plan_hook(manifest: &Manifest, facts: &Facts, probe: &CachedProbe<HostProbe>)
         return step;
     }
     let differing = plan.overwrites();
-    if !differing.is_empty() {
+    if !differing.is_empty() && !force {
         let paths: Vec<&str> = differing.iter().map(|f| f.path.as_str()).collect();
         step.state = State::Refused(
             "would_overwrite",
             format!(
-                "these files differ from the packaged copy and were not replaced: {}",
+                "these files differ from the packaged copy and were not replaced (pass --force to replace them): {}",
                 paths.join(", ")
             ),
         );
@@ -834,13 +848,13 @@ fn targets(manifest: &Manifest, plan: &Plan, facts: &Facts) -> Vec<Target> {
 /// Write the config and each harness's files. A harness that cannot be
 /// installed is left as its plan said. Each harness written is stamped in
 /// [`heard`], so a call heard before is not taken for proof of these files.
-fn apply(report: &mut Report) -> Result<(), Failure> {
+fn apply(report: &mut Report, force: bool) -> Result<(), Failure> {
     let root = report.root.clone();
     let mut written = Vec::new();
     let mut unchanged = Vec::new();
     if report.config.state == ConfigState::Pending {
         if let Some(plan) = report.config.plan.clone() {
-            let applied = write_plan(&plan, &root)?;
+            let applied = write_plan(&plan, &root, false)?;
             written.extend(applied.written);
             unchanged.extend(applied.unchanged);
             report.config.state = ConfigState::Done;
@@ -852,7 +866,7 @@ fn apply(report: &mut Report) -> Result<(), Failure> {
         };
         match step.state {
             State::Pending => {
-                let applied = write_plan(&plan, &root)?;
+                let applied = write_plan(&plan, &root, force)?;
                 written.extend(applied.written);
                 unchanged.extend(applied.unchanged);
                 step.state = State::Done;
@@ -874,9 +888,13 @@ fn apply(report: &mut Report) -> Result<(), Failure> {
     Ok(())
 }
 
-/// One plan written under `root`, never replacing a file that differs.
-fn write_plan(plan: &Plan, root: &Path) -> Result<branchyard_setup::protocol::Applied, Failure> {
-    let (kind, problems) = match setup_io::apply(plan, root, false) {
+/// One plan written under `root`, replacing differing files only with `force`.
+fn write_plan(
+    plan: &Plan,
+    root: &Path,
+    force: bool,
+) -> Result<branchyard_setup::protocol::Applied, Failure> {
+    let (kind, problems) = match setup_io::apply(plan, root, force) {
         Ok(applied) => return Ok(applied),
         Err(setup_io::Refusal::Invalid(problems)) => ("invalid_plan", problems),
         Err(setup_io::Refusal::WouldOverwrite(problems)) => ("would_overwrite", problems),
@@ -887,8 +905,63 @@ fn write_plan(plan: &Plan, root: &Path) -> Result<branchyard_setup::protocol::Ap
         format!("nothing more was written: {}", problems.join("; ")),
     )
     .next("by setup --dry-run (shows what it would write)")
+    .next("by setup --force (replaces differing packaged files)")
     .next("by init plugin --all-detected --dry-run (each harness's files)")
     .into())
+}
+
+/// The directory holding the running `by` binary, for `PATH` hints.
+fn current_by_dir() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.display().to_string()))
+        .unwrap_or_else(|| "$HOME/.local/bin".into())
+}
+
+/// Whether shell completions for `by` exist in standard user or install-prefix
+/// locations.
+fn detect_completions(home: Option<&str>) -> bool {
+    let mut candidates = Vec::new();
+    if let Some(home) = home.filter(|h| !h.is_empty()) {
+        let home = PathBuf::from(home);
+        candidates.push(home.join(".local/share/bash-completion/completions/by"));
+        candidates.push(home.join(".local/share/zsh/site-functions/_by"));
+        candidates.push(home.join(".zfunc/_by"));
+        candidates.push(home.join(".config/fish/completions/by.fish"));
+        candidates.push(home.join(".local/share/fish/vendor_completions.d/by.fish"));
+    }
+    if let Some(prefix) = std::env::current_exe().ok().and_then(|exe| {
+        exe.parent()
+            .and_then(|bin| bin.parent())
+            .map(Path::to_path_buf)
+    }) {
+        candidates.push(prefix.join("share/bash-completion/completions/by"));
+        candidates.push(prefix.join("share/zsh/site-functions/_by"));
+        candidates.push(prefix.join("share/fish/vendor_completions.d/by.fish"));
+    }
+    candidates.into_iter().any(|path| path.is_file())
+}
+
+/// Whether the AIPlex CLI or AIPlex environment variables were detected.
+fn aiplex_detected(facts: &Facts) -> bool {
+    facts.tools.contains_key("aiplex")
+        || facts.variables.contains("AIPLEX_URL")
+        || facts.variables.contains("AIPLEX_TOKEN")
+}
+
+/// Whether `branchyard.toml` or the user config already configures an AIPlex
+/// model gateway backend.
+fn has_aiplex_backend(facts: &Facts) -> bool {
+    [facts.project_text.as_deref(), facts.user_text.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|text| config::parse(text).ok())
+        .any(|cfg| {
+            cfg.models
+                .backends
+                .values()
+                .any(|backend| backend.control_plane.is_some())
+        })
 }
 
 /// The install manifests built into `by` did not load: a broken build.
@@ -933,13 +1006,10 @@ fn check_hook(harness: &str, repo: &Path) -> HookCheck {
         return HookCheck::Silent(format!("by hook has no dialect for {harness}"));
     };
     let Some(by) = which("by") else {
-        let here = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.display().to_string()))
-            .unwrap_or_else(|| "the directory of by".into());
+        let here = current_by_dir();
         return HookCheck::Silent(format!(
             "`by` is not on PATH, and every hook starts with `command -v by`, so the hooks \
-             do nothing; add {here} to PATH"
+             do nothing; add {here} to PATH: export PATH=\"{here}:$PATH\""
         ));
     };
     let event = ["session-start", "user-prompt-submit"]
@@ -1190,11 +1260,36 @@ fn finish(report: &mut Report) {
         }
     }
     for (why, labels) in silent {
+        let command = why
+            .contains("not on PATH")
+            .then(|| format!("export PATH=\"{}:$PATH\"", current_by_dir()));
         todo.push(Todo {
             kind: "hooks",
             harness: None,
             text: format!("The hooks of {} are silent: {why}", labels.join(", ")),
-            command: None,
+            command,
+        });
+    }
+    let noted_missing_path = todo.iter().any(|item| item.text.contains("not on PATH"));
+    if !report.by_on_path && !noted_missing_path {
+        let dir = current_by_dir();
+        todo.push(Todo {
+            kind: "path",
+            harness: None,
+            text: format!(
+                "`by` is not on PATH (hooks and shell commands need it). Add {dir} to PATH."
+            ),
+            command: Some(format!("export PATH=\"{dir}:$PATH\"")),
+        });
+    }
+    if aiplex_detected(facts) && !has_aiplex_backend(facts) {
+        todo.push(Todo {
+            kind: "aiplex",
+            harness: None,
+            text: "AIPlex detected, but branchyard.toml has no AIPlex model backend yet. \
+                   Connect an access point to route models and telemetry through AIPlex."
+                .into(),
+            command: Some("aiplex connect <ap> --client branchyard --write".into()),
         });
     }
     report.todo = todo;
@@ -1455,6 +1550,13 @@ fn card_text(report: &Report) -> String {
             out.push_str(&line);
         }
     }
+    if !report.completions_installed {
+        row(
+            &mut out,
+            "shell",
+            "completions not detected (run `by completions bash|zsh|fish`)",
+        );
+    }
     let nothing = report.written.is_empty() && !report.dry_run;
     if nothing {
         let existed = report.config.state == ConfigState::Exists
@@ -1500,7 +1602,9 @@ fn card_text(report: &Report) -> String {
                 continue;
             }
             out.push_str(&wrapped("  - ", "    ", &item.text));
-            if let (Some(command), "workspace" | "hooks") = (&item.command, item.kind) {
+            if let (Some(command), "workspace" | "hooks" | "path" | "aiplex") =
+                (&item.command, item.kind)
+            {
                 out.push_str(&format!("    Run: {command}\n"));
             }
         }
@@ -1611,6 +1715,8 @@ fn report_json(report: &Report) -> Value {
             "harnesses": harnesses,
             "default_harness": default,
             "check": facts.suggested_check,
+            "by_on_path": report.by_on_path,
+            "completions_installed": report.completions_installed,
         },
         "config": {
             "path": c.path,

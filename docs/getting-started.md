@@ -85,7 +85,7 @@ by setup
 
 When `by setup` finishes, it prints a summary of what it detected and wrote, any manual follow-up steps under `Only you can do:` (such as trusting hooks in Codex with `/hooks` and `t`), and a `Next:` command to try. Re-running `by setup` when everything is already configured makes no changes.
 
-If you run `by setup` without a terminal and without `--yes`, it prints the plan without writing anything, just like `--dry-run`. Other useful flags include `--json`, `--harness ID,ID`, `--no-hooks`, and `--no-config`. After setup, running bare `by` shows the current status of the repository and suggests what to run next.
+If you run `by setup` without a terminal and without `--yes`, it prints the plan without writing anything, just like `--dry-run`. Other useful flags include `--json`, `--harness ID,ID`, `--force` (to refresh stale packaged hook and skill files in one command), `--no-hooks`, and `--no-config`. `by setup` also checks whether `by` is on `PATH`, notes shell completions (`by completions bash|zsh|fish`) when absent, and suggests `aiplex connect <ap> --client branchyard --write` when AIPlex is detected without an AIPlex model backend. After setup, running bare `by` shows the current status of the repository and suggests what to run next.
 
 If you prefer to run each setup step individually, you can use `by init project`, `by init plugin --all-detected`, and `by harnesses login ID`. See [setup](setup.md) for all configuration options.
 

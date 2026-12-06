@@ -5,11 +5,18 @@ on:
       plan:
         required: true
         type: string
+      publish:
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   bootstrap:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - run: sh -n install.sh && python3 tests/test_distribution.py
@@ -34,6 +41,26 @@ jobs:
           expected="$(python3 tools/release_version.py --pep440)"
           "$sdk_python" -I -c 'import sys, importlib.metadata, branchyard, branchyard_client; assert importlib.metadata.version("branchyard") == sys.argv[1]' "$expected"
       - run: python3 tools/release_assets.py --artifacts artifacts --output extras
+      - name: Attest bootstrap and Python SDK artifacts
+        id: attest
+        if: inputs.publish
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: |
+            extras/SHA256SUMS
+            extras/install.sh
+            extras/*.whl
+            extras/branchyard-*.tar.gz
+      - name: Retry bootstrap attestation
+        if: inputs.publish && steps.attest.outcome == 'failure'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: |
+            extras/SHA256SUMS
+            extras/install.sh
+            extras/*.whl
+            extras/branchyard-*.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: artifacts-bootstrap

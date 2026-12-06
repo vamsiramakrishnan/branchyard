@@ -1440,3 +1440,111 @@ fn remote_setup_names_the_failing_stage_and_a_repeat_keeps_the_configuration() {
     );
     answering.finish();
 }
+
+#[test]
+fn setup_force_replaces_differing_packaged_files() {
+    let s = Setup::new();
+    let skill = s.file(".claude/skills/setup/SKILL.md");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::write(&skill, "stale custom skill content\n").unwrap();
+
+    // Without --force, claude-code is refused.
+    let refused = s.by(&["setup", "--yes", "--harness", "claude-code"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        text(&refused).contains("by setup --force"),
+        "{}",
+        text(&refused)
+    );
+    assert_eq!(
+        fs::read_to_string(&skill).unwrap(),
+        "stale custom skill content\n"
+    );
+
+    // With --force, differing packaged files are refreshed in one command.
+    let forced = s.by(&["setup", "--yes", "--harness", "claude-code", "--force"]);
+    assert_eq!(forced.status.code(), Some(0), "{}", text(&forced));
+    let updated = fs::read_to_string(&skill).unwrap();
+    assert_ne!(updated, "stale custom skill content\n");
+    assert!(updated.contains("setup"), "{updated}");
+}
+
+#[test]
+fn setup_surfaces_aiplex_connect_hint_until_backend_is_configured() {
+    let mut s = Setup::new();
+    s.repo.set_env("AIPLEX_URL", "http://127.0.0.1:4000");
+    let out = s.by(&["setup", "--dry-run"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let card = flat(&stdout(&out));
+    assert!(
+        card.contains("aiplex connect <ap> --client branchyard --write"),
+        "{card}"
+    );
+    let report = s.json(&["setup", "--json"]);
+    assert!(
+        report["todo"].as_array().unwrap().iter().any(|item| {
+            item["kind"] == "aiplex"
+                && item["command"] == "aiplex connect <ap> --client branchyard --write"
+        }),
+        "{report}"
+    );
+
+    // Once branchyard.toml configures an AIPlex control-plane backend, the hint clears.
+    fs::write(
+        s.repo.root.join("branchyard.toml"),
+        "version = 1\n[models.backends.aiplex]\napi = \"openai\"\nurl = \"http://127.0.0.1:4000\"\nkey = \"AIPLEX_TOKEN\"\ncontrol_plane = \"aiplex\"\n",
+    )
+    .unwrap();
+    let configured = s.json(&["setup", "--json"]);
+    assert!(
+        configured["todo"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["kind"] != "aiplex"),
+        "{configured}"
+    );
+}
+
+#[test]
+fn setup_reports_missing_by_on_path_even_with_no_hooks_or_dry_run_and_shows_completions_hint() {
+    let s = Setup::with(false);
+    // Dry run without hooks still proactively checks PATH and shell completions.
+    let out = s.by(&["setup", "--dry-run", "--no-hooks"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let card = flat(&stdout(&out));
+    assert!(card.contains("`by` is not on PATH"), "{card}");
+    assert!(card.contains("export PATH=\""), "{card}");
+    assert!(card.contains("by completions bash|zsh|fish"), "{card}");
+
+    let report = s.json(&["setup", "--json", "--no-hooks"]);
+    assert_eq!(report["detected"]["by_on_path"], false, "{report}");
+    assert_eq!(
+        report["detected"]["completions_installed"], false,
+        "{report}"
+    );
+    assert!(
+        report["todo"].as_array().unwrap().iter().any(|item| {
+            item["kind"] == "path"
+                && item["command"]
+                    .as_str()
+                    .is_some_and(|cmd| cmd.starts_with("export PATH=\""))
+        }),
+        "{report}"
+    );
+
+    // Once a completion file exists under HOME, the completion hint disappears.
+    let comp = s.file(".local/share/bash-completion/completions/by");
+    fs::create_dir_all(comp.parent().unwrap()).unwrap();
+    fs::write(&comp, "# completions\n").unwrap();
+    let with_comp = s.json(&["setup", "--json", "--no-hooks"]);
+    assert_eq!(
+        with_comp["detected"]["completions_installed"], true,
+        "{with_comp}"
+    );
+    let card_with_comp = flat(&stdout(&s.by(&["setup", "--dry-run", "--no-hooks"])));
+    assert!(
+        !card_with_comp.contains("completions not detected"),
+        "{card_with_comp}"
+    );
+}

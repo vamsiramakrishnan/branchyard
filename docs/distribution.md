@@ -210,23 +210,46 @@ separate action from installation and smoke checks.
 
 ### Installer behavior
 
-The Branchyard bootstrap selects the release, downloads its generated
-installers, checks that they all name the same release, and delegates platform
-selection and archive installation to dist. The first generated installer pins
-an unversioned install to one release before the remaining downloads begin.
-`--prefix` accepts an absolute writable directory, including spaces;
-`--base-url` supports an HTTPS mirror, a `file://` directory or a local directory.
-`--dry-run` downloads and writes nothing. Plain HTTP is refused. Setup failures
-return their exit status, and repeating the same command can finish a partial
-installation.
+The Branchyard bootstrap selects the release, strips any trailing slashes from
+`--base-url`, runs a Linux x86_64/aarch64 pre-flight check before downloading
+`--runtime` assets, downloads the generated installers, checks that they all
+name the same release, and verifies each `*-installer.sh` against `SHA256SUMS`
+when present (failing closed on any checksum mismatch). The first generated
+installer pins an unversioned install to one release before the remaining
+downloads begin. Binaries are installed into a temporary staging directory and
+verified with `--version` before being atomically moved into `<prefix>/bin`, so
+a failed run never leaves half-installed binaries. `--prefix` accepts an
+absolute writable directory, including spaces; `--base-url` supports an HTTPS
+mirror, a `file://` directory or a local directory. Plain HTTP is refused.
+
+Additional flags:
+
+- `--dry-run` prints the resolved target/OS/arch, mode (`portable` or `runtime`),
+  prefix, and any Homebrew `by` shadowing notice without downloading or writing.
+- `--no-modify-path` skips updating shell profile files (`~/.profile`, `~/.bashrc`,
+  `~/.zshrc`, or fish `conf.d`) while still printing the `export PATH=...` command
+  for the current shell.
+- `--verify-attestation` runs `gh attestation verify` on `SHA256SUMS` against
+  `vamsiramakrishnan/branchyard` before executing any downloaded installer.
+- `--completions` installs detected bash/zsh/fish completions via `by completions`
+  and the manpage into `<prefix>/share/man/man1/by.1` via `by man`.
+- `--uninstall` removes `by`, `branchyard-server`, `branchyard-bridge`, the
+  manpage and installed completions from `<prefix>` (combine with `--dry-run` to
+  preview).
+
+On macOS, if `xattr` reports `com.apple.quarantine` on `<prefix>/bin/by`, the
+installer prints the exact `xattr -d com.apple.quarantine` command. Setup
+failures return their exit status, and repeating the same command can finish a
+partial installation.
 
 The release publishes dist's `sha256.sum` and an additional `SHA256SUMS` for the
 entrypoint assets, built archives and shipped JSON metadata. Per-job
 `*-dist-manifest.json` reports are excluded because publication removes them;
 the full `dist-manifest.json` and runtime manifests and provenance stay covered.
-Build provenance is attached to the
-platform artifacts. For a manual check, use `gh attestation verify` with the
-archive and `--repo vamsiramakrishnan/branchyard`.
+Build provenance is attached to the platform artifacts as well as `SHA256SUMS`,
+`install.sh`, and the Python SDK wheel and sdist (when publishing on a version
+tag). For a manual check, use `gh attestation verify` with the archive and
+`--repo vamsiramakrishnan/branchyard`.
 
 ### Cutting a release
 
@@ -297,22 +320,35 @@ change `dist-workspace.toml` and the smoke matrix together. GitHub's
 includes outages before removal, so a queued or cancelled job is not packaging
 validation.
 
-### Homebrew
+### Homebrew and PyPI
 
-`tools/homebrew_formula.py` renders the formula template from actual dist archive
-checksums. The release attaches `branchyard.rb`; a tap can install that formula.
-A tap is not created or published automatically by the binary release.
+`tools/homebrew_formula.py` renders `packaging/homebrew/branchyard.rb.in`
+(including `livecheck`, `caveats`, completions, manpage, and `--version` tests
+for `by`, `branchyard-server` and `branchyard-bridge`) from actual dist archive
+checksums. The release attaches `branchyard.rb`. When a GitHub release is
+published, `.github/workflows/publish-homebrew.yml` downloads `branchyard.rb`
+and commits `Formula/branchyard.rb` to `vamsiramakrishnan/homebrew-tap` (skipping
+cleanly when the `HOMEBREW_TAP_TOKEN` secret is unset).
+
+`.github/workflows/publish-pypi.yml` publishes the release's Python SDK wheel
+and source distribution to PyPI using OIDC trusted publishing when a release is
+published with the repository variable `PUBLISH_PYPI=true`, or when triggered
+manually via `workflow_dispatch`.
 
 ### Verified here
 
-Hermetic verification on 28 October 2026 runs `tests/test_distribution.py` against
-local release fixtures: binary installation, latest-release pinning, a prefix
-with spaces, reinstall, tampered-archive refusal, explicit headless setup,
-setup-error propagation, dry-run and generated release dependencies. It also
-checks packaged license freshness and Homebrew rendering. Not done: these
-fixture checks alone do not establish successful native release builds or public
-installation; the release workflow and its post-publication record provide that
-evidence.
+Hermetic verification runs `tests/test_distribution.py` against local release
+fixtures: binary installation, latest-release pinning (including trailing
+slashes on `--base-url`), Linux `--runtime` pre-flight refusal, `SHA256SUMS`
+verification of downloaded installers, atomic staging, `--no-modify-path`,
+`--verify-attestation`, `--completions`, `--uninstall`, a prefix with spaces,
+reinstall, tampered-archive refusal, explicit headless setup, setup-error
+propagation, dry-run (including Homebrew shadowing and macOS quarantine hints),
+and generated release dependencies. It also checks packaged license freshness,
+Homebrew rendering, and pinned action SHAs across all release and publish
+workflows. Not done: these fixture checks alone do not establish successful
+native release builds or public installation; the release workflow and its
+post-publication record provide that evidence.
 
 ## The version
 

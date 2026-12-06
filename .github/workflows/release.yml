@@ -351,8 +351,13 @@ jobs:
       - custom-agy-image
     uses: ./.github/workflows/release-extras.yml
     with:
+      publish: ${{ needs.plan.outputs.publishing == 'true' }}
       plan: ${{ needs.plan.outputs.val }}
     secrets: inherit
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
   # Determines if we should publish/announce
   host:
     permissions:

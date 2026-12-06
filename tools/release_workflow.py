@@ -141,6 +141,24 @@ def rehearsals(text: str) -> str:
             "    with:\n", "    with:\n      publish: ${{ needs.plan.outputs.publishing == 'true' }}\n", 1
         )
     text = text[:image_start] + image + text[image_end:]
+    extras_start = text.index("\n  custom-release-extras:\n")
+    extras_end = text.index("\n  # Determines if we should publish", extras_start)
+    extras = text[extras_start:extras_end]
+    if "      publish:" not in extras:
+        extras = extras.replace(
+            "    with:\n", "    with:\n      publish: ${{ needs.plan.outputs.publishing == 'true' }}\n", 1
+        )
+    if "    permissions:\n" not in extras:
+        extras = extras.replace(
+            "    secrets: inherit\n",
+            "    secrets: inherit\n"
+            "    permissions:\n"
+            "      contents: read\n"
+            "      attestations: write\n"
+            "      id-token: write\n",
+            1,
+        )
+    text = text[:extras_start] + extras + text[extras_end:]
     text = text.replace(
         'gh release create "${{ needs.plan.outputs.tag }}" --target',
         'gh release create "${{ needs.plan.outputs.tag }}" --draft --verify-tag --target',

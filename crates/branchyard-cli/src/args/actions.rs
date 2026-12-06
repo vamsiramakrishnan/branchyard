@@ -1526,6 +1526,9 @@ pub struct SetupFlags {
     /// Ask the harnesses again instead of reading the inventory `by harnesses` cached
     #[arg(long)]
     pub refresh: bool,
+    /// Replace existing packaged hook, command or skill files that differ
+    #[arg(long)]
+    pub force: bool,
 }
 
 /// `by init`'s topics, from [`branchyard_setup::Topic::ALL`]: completed by

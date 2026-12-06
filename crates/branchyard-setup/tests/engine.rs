@@ -350,3 +350,15 @@ fn the_workspace_batch_matches_its_golden_file() {
     }
     panic!("the workspace was never asked about");
 }
+
+#[test]
+fn probe_detects_aiplex_cli_and_environment_variables() {
+    let mut probe = FakeProbe::typical();
+    probe.variables.insert("AIPLEX_TOKEN".into());
+    probe.variables.insert("AIPLEX_URL".into());
+    probe.tools.insert("aiplex".into(), "0.4.0".into());
+    let facts = branchyard_setup::Facts::gather(&probe);
+    assert!(facts.variables.contains("AIPLEX_TOKEN"));
+    assert!(facts.variables.contains("AIPLEX_URL"));
+    assert_eq!(facts.tools.get("aiplex").map(String::as_str), Some("0.4.0"));
+}
