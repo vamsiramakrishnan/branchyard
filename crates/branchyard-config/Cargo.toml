@@ -11,10 +11,10 @@ description = "Branchyard's configuration file, branchyard.toml: its types, stri
 workspace = true
 
 [dependencies]
-branchyard-harness = { version = "0.6.2", path = "../branchyard-harness" }
-branchyard-provision = { version = "0.6.2", path = "../branchyard-provision" }
+branchyard-harness = { version = "0.6.3", path = "../branchyard-harness" }
+branchyard-provision = { version = "0.6.3", path = "../branchyard-provision" }
 # The one strict URL parser, and how a URL is shown in a message.
-branchyard-wire = { version = "0.6.2", path = "../branchyard-wire" }
+branchyard-wire = { version = "0.6.3", path = "../branchyard-wire" }
 dirs = { workspace = true }
 glob = { workspace = true }
 hex = { workspace = true }
