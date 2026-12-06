@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Branchyard for Cursor: guided setup, delegation and artifact skills.",
-    "version": "0.7.0"
+    "version": "0.7.1"
   },
   "plugins": [
     {
