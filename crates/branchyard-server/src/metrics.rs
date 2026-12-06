@@ -155,6 +155,8 @@ pub const CONNECTOR_CALLS: &str = "branchyard_connector_calls_total";
 pub const MODEL_CALLS: &str = "branchyard_model_calls_total";
 pub const MODEL_TOKENS: &str = "branchyard_model_tokens_total";
 pub const MODEL_COST: &str = "branchyard_model_cost_usd_total";
+/// Model gateway calls whose upstream token usage was absent or partial.
+pub const MODEL_UNKNOWN_CALLS: &str = "branchyard_model_unknown_calls_total";
 pub const WEBHOOKS: &str = "branchyard_webhook_deliveries_total";
 /// Looks the trigger dispatcher finished; see `triggers::dispatch::spawn`.
 pub const TRIGGER_LOOKS: &str = "branchyard_trigger_looks_total";
@@ -414,6 +416,12 @@ pub const FAMILIES: &[Family] = &[
         "Metered cost, in USD, of model gateway calls in operations this process ran, by model.",
     ),
     family(
+        MODEL_UNKNOWN_CALLS,
+        Kind::Counter,
+        "",
+        "Model gateway calls whose upstream token usage was absent or partial in operations this process ran, by model and state (absent, partial).",
+    ),
+    family(
         WEBHOOKS,
         Kind::Counter,
         "",
@@ -624,6 +632,7 @@ pub fn label_order(name: &str) -> &'static [&'static str] {
         MODEL_CALLS => &["model", "decision"],
         MODEL_TOKENS => &["model", "kind"],
         MODEL_COST => &["model"],
+        MODEL_UNKNOWN_CALLS => &["model", "state"],
         WORKER_SEEN => &["worker", "host"],
         EFFECTS => &["repo", "class", "state"],
         APPROVALS_PENDING | POOL_FILL | POOL_DISCARDED | SYNC_SWAPS | SYNC_SWAP_CONFLICTS

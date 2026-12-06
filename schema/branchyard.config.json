@@ -1886,6 +1886,15 @@
           "minimum": 0,
           "description": "Seeds the weighted choice of backends."
         },
+        "unknown_usage_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Worst-case token charge applied to token budgets when a 2xx model\nresponse carries no usage and the request did not declare `max_tokens`\n(default `16_384`). Stored usage rows keep `usage_state = \"absent\"`\nand never record estimated tokens in their token columns."
+        },
         "audit": {
           "$ref": "#/$defs/ModelAudit",
           "description": "What is kept of each call besides its interception record (sizes, a\ndigest of the request, tools offered and called, why it stopped):\n`digests` (the default) keeps no text; `contents` also writes each\ncall's request and response to `.branchyard/models/audit/`."

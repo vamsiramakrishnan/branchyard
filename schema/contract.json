@@ -21967,6 +21967,12 @@
               "format": "double",
               "description": "The branch's own cost estimate, while a turn runs too (from the\nharness's usage as it comes); `None` when its harness has reported\nnone."
             },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows on this branch that failed to\npersist to the store (omitted when zero)."
+            },
             "subtree_cost_usd": {
               "type": "number",
               "format": "double",
@@ -23425,6 +23431,12 @@
               ],
               "description": "What held its harness to its permission preset's file scope on its\nlast turn: Landlock and where it could write, or nothing and why\n(`docs/modes.md#the-file-guard`). `None` until a turn has started\nits harness, and for a record from before it was kept.",
               "default": null
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows that failed to persist to the store\non turns of this branch; non-zero means token/cost totals may be incomplete."
             }
           },
           "required": [
@@ -24174,6 +24186,12 @@
               ],
               "format": "double",
               "description": "The branch's own cost estimate, while a turn runs too (from the\nharness's usage as it comes); `None` when its harness has reported\nnone."
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows on this branch that failed to\npersist to the store (omitted when zero)."
             },
             "subtree_cost_usd": {
               "type": "number",
@@ -25519,6 +25537,12 @@
               ],
               "description": "What held its harness to its permission preset's file scope on its\nlast turn: Landlock and where it could write, or nothing and why\n(`docs/modes.md#the-file-guard`). `None` until a turn has started\nits harness, and for a record from before it was kept.",
               "default": null
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows that failed to persist to the store\non turns of this branch; non-zero means token/cost totals may be incomplete."
             }
           },
           "required": [
@@ -26268,6 +26292,12 @@
               ],
               "format": "double",
               "description": "The branch's own cost estimate, while a turn runs too (from the\nharness's usage as it comes); `None` when its harness has reported\nnone."
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows on this branch that failed to\npersist to the store (omitted when zero)."
             },
             "subtree_cost_usd": {
               "type": "number",
@@ -27644,6 +27674,12 @@
               ],
               "description": "What held its harness to its permission preset's file scope on its\nlast turn: Landlock and where it could write, or nothing and why\n(`docs/modes.md#the-file-guard`). `None` until a turn has started\nits harness, and for a record from before it was kept.",
               "default": null
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows that failed to persist to the store\non turns of this branch; non-zero means token/cost totals may be incomplete."
             }
           },
           "required": [
@@ -28393,6 +28429,12 @@
               ],
               "format": "double",
               "description": "The branch's own cost estimate, while a turn runs too (from the\nharness's usage as it comes); `None` when its harness has reported\nnone."
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows on this branch that failed to\npersist to the store (omitted when zero)."
             },
             "subtree_cost_usd": {
               "type": "number",
@@ -35530,6 +35572,12 @@
               ],
               "description": "What held its harness to its permission preset's file scope on its\nlast turn: Landlock and where it could write, or nothing and why\n(`docs/modes.md#the-file-guard`). `None` until a turn has started\nits harness, and for a record from before it was kept.",
               "default": null
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows that failed to persist to the store\non turns of this branch; non-zero means token/cost totals may be incomplete."
             }
           },
           "required": [
@@ -36279,6 +36327,12 @@
               ],
               "format": "double",
               "description": "The branch's own cost estimate, while a turn runs too (from the\nharness's usage as it comes); `None` when its harness has reported\nnone."
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows on this branch that failed to\npersist to the store (omitted when zero)."
             },
             "subtree_cost_usd": {
               "type": "number",
@@ -44854,6 +44908,26 @@
           ],
           "description": "A call's tokens."
         },
+        "UsageState": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "reported",
+              "description": "The upstream response reported complete token usage (or no generation\ntokens were expected, such as a model listing or error response)."
+            },
+            {
+              "type": "string",
+              "const": "partial",
+              "description": "The upstream response reported partial token usage (for example a cut-off\nstream or a single-sided usage object)."
+            },
+            {
+              "type": "string",
+              "const": "absent",
+              "description": "The upstream response carried no token usage."
+            }
+          ],
+          "description": "Whether an upstream model response reported token usage."
+        },
         "Interception": {
           "type": "object",
           "properties": {
@@ -45002,6 +45076,10 @@
                   "type": "null"
                 }
               ]
+            },
+            "usage_state": {
+              "$ref": "#/$defs/UsageState",
+              "description": "Whether the upstream response reported complete (`reported`), partial\n(`partial`), or absent (`absent`) token usage."
             },
             "cost_usd": {
               "type": [
@@ -51393,6 +51471,26 @@
           ],
           "description": "A call's tokens."
         },
+        "UsageState": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "reported",
+              "description": "The upstream response reported complete token usage (or no generation\ntokens were expected, such as a model listing or error response)."
+            },
+            {
+              "type": "string",
+              "const": "partial",
+              "description": "The upstream response reported partial token usage (for example a cut-off\nstream or a single-sided usage object)."
+            },
+            {
+              "type": "string",
+              "const": "absent",
+              "description": "The upstream response carried no token usage."
+            }
+          ],
+          "description": "Whether an upstream model response reported token usage."
+        },
         "Interception": {
           "type": "object",
           "properties": {
@@ -51541,6 +51639,10 @@
                   "type": "null"
                 }
               ]
+            },
+            "usage_state": {
+              "$ref": "#/$defs/UsageState",
+              "description": "Whether the upstream response reported complete (`reported`), partial\n(`partial`), or absent (`absent`) token usage."
             },
             "cost_usd": {
               "type": [
@@ -52175,6 +52277,12 @@
               ],
               "description": "What held its harness to its permission preset's file scope on its\nlast turn: Landlock and where it could write, or nothing and why\n(`docs/modes.md#the-file-guard`). `None` until a turn has started\nits harness, and for a record from before it was kept.",
               "default": null
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows that failed to persist to the store\non turns of this branch; non-zero means token/cost totals may be incomplete."
             }
           },
           "required": [
@@ -53130,6 +53238,12 @@
               ],
               "description": "What held its harness to its permission preset's file scope on its\nlast turn: Landlock and where it could write, or nothing and why\n(`docs/modes.md#the-file-guard`). `None` until a turn has started\nits harness, and for a record from before it was kept.",
               "default": null
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows that failed to persist to the store\non turns of this branch; non-zero means token/cost totals may be incomplete."
             }
           },
           "required": [
@@ -53879,6 +53993,12 @@
               ],
               "format": "double",
               "description": "The branch's own cost estimate, while a turn runs too (from the\nharness's usage as it comes); `None` when its harness has reported\nnone."
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows on this branch that failed to\npersist to the store (omitted when zero)."
             },
             "subtree_cost_usd": {
               "type": "number",
@@ -56583,6 +56703,12 @@
           ],
           "description": "What held its harness to its permission preset's file scope on its\nlast turn: Landlock and where it could write, or nothing and why\n(`docs/modes.md#the-file-guard`). `None` until a turn has started\nits harness, and for a record from before it was kept.",
           "default": null
+        },
+        "usage_gaps": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Number of model gateway usage rows that failed to persist to the store\non turns of this branch; non-zero means token/cost totals may be incomplete."
         }
       },
       "required": [
@@ -57194,6 +57320,12 @@
           ],
           "format": "double",
           "description": "The branch's own cost estimate, while a turn runs too (from the\nharness's usage as it comes); `None` when its harness has reported\nnone."
+        },
+        "usage_gaps": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Number of model gateway usage rows on this branch that failed to\npersist to the store (omitted when zero)."
         },
         "subtree_cost_usd": {
           "type": "number",
@@ -58313,6 +58445,12 @@
               ],
               "description": "What held its harness to its permission preset's file scope on its\nlast turn: Landlock and where it could write, or nothing and why\n(`docs/modes.md#the-file-guard`). `None` until a turn has started\nits harness, and for a record from before it was kept.",
               "default": null
+            },
+            "usage_gaps": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "Number of model gateway usage rows that failed to persist to the store\non turns of this branch; non-zero means token/cost totals may be incomplete."
             }
           },
           "required": [
@@ -64785,6 +64923,26 @@
           ],
           "description": "A call's tokens."
         },
+        "UsageState": {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "reported",
+              "description": "The upstream response reported complete token usage (or no generation\ntokens were expected, such as a model listing or error response)."
+            },
+            {
+              "type": "string",
+              "const": "partial",
+              "description": "The upstream response reported partial token usage (for example a cut-off\nstream or a single-sided usage object)."
+            },
+            {
+              "type": "string",
+              "const": "absent",
+              "description": "The upstream response carried no token usage."
+            }
+          ],
+          "description": "Whether an upstream model response reported token usage."
+        },
         "Interception": {
           "type": "object",
           "properties": {
@@ -64933,6 +65091,10 @@
                   "type": "null"
                 }
               ]
+            },
+            "usage_state": {
+              "$ref": "#/$defs/UsageState",
+              "description": "Whether the upstream response reported complete (`reported`), partial\n(`partial`), or absent (`absent`) token usage."
             },
             "cost_usd": {
               "type": [

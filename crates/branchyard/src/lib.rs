@@ -2878,7 +2878,7 @@ pub struct BranchInfo {
     pub usage_gaps: u64,
 }
 
-fn is_zero_u64(value: &u64) -> bool {
+pub(crate) fn is_zero_u64(value: &u64) -> bool {
     *value == 0
 }
 

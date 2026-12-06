@@ -778,6 +778,10 @@ pub struct Inspection {
     /// harness's usage as it comes); `None` when its harness has reported
     /// none.
     pub cost_usd: Option<f64>,
+    /// Number of model gateway usage rows on this branch that failed to
+    /// persist to the store (omitted when zero).
+    #[serde(default, skip_serializing_if = "crate::is_zero_u64")]
+    pub usage_gaps: u64,
     /// Its own and its descendants' reported costs, removed descendants'
     /// included. Unreported costs count as zero here.
     pub subtree_cost_usd: f64,
@@ -4175,6 +4179,7 @@ impl Local {
             turns: info.turns,
             candidate: info.candidate,
             cost_usd,
+            usage_gaps: info.usage_gaps,
             max_usd,
             remaining_usd: remaining_usd.map(|r| r.max(0.0)),
             reserved_usd: held.live_usd,

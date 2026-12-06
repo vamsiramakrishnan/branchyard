@@ -1669,6 +1669,16 @@ pub fn inspection(i: &branchyard::Inspection, style: Style) -> String {
         ("turns", i.turns.to_string()),
         ("cost", money(i.cost_usd)),
     ]);
+    if i.usage_gaps > 0 {
+        pairs.push((
+            "usage gaps",
+            format!(
+                "{} usage row{} failed to store",
+                i.usage_gaps,
+                if i.usage_gaps == 1 { "" } else { "s" }
+            ),
+        ));
+    }
     pairs.extend(budget_lines(i, true));
     pairs.push(("check", check_text(i)));
     if !i.owns.is_empty() || !i.owns_within.is_empty() {

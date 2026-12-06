@@ -124,7 +124,7 @@ Off by default. Turn them on with `--metrics` (on the server's own listener), `-
 
 The metrics token (at least 16 characters) reads `/metrics` and nothing else: it is not a credential for the API. A `by worker`, which has no listener, can serve metrics with `--metrics-addr`. With an OTLP metrics endpoint set the same instruments are also pushed every `OTEL_METRIC_EXPORT_INTERVAL` (60 s); the gauges read from the store are read for each push, at most once every 2 seconds.
 
-The format is Prometheus text exposition 0.0.4 (`text/plain; version=0.0.4`). Every family is declared once, in [`metrics.rs`](../crates/branchyard-server/src/metrics.rs), with its type, unit and help, and written even before it has samples. Labels are written in the order the table gives. The catalogue below is generated from those declarations (`python3 tools/docs_facts.py --write`), <!-- fact:metrics.count -->59<!-- /fact --> families:
+The format is Prometheus text exposition 0.0.4 (`text/plain; version=0.0.4`). Every family is declared once, in [`metrics.rs`](../crates/branchyard-server/src/metrics.rs), with its type, unit and help, and written even before it has samples. Labels are written in the order the table gives. The catalogue below is generated from those declarations (`python3 tools/docs_facts.py --write`), <!-- fact:metrics.count -->60<!-- /fact --> families:
 
 <!-- fact:metrics.table -->
 
@@ -161,6 +161,7 @@ The format is Prometheus text exposition 0.0.4 (`text/plain; version=0.0.4`). Ev
 | `branchyard_model_calls_total` | counter |  | `model`, `decision` | Model gateway calls in operations this process ran, by model and decision. |
 | `branchyard_model_tokens_total` | counter |  | `model`, `kind` | Tokens of model gateway calls in operations this process ran, by model and kind (input, output, cache_read, cache_write). |
 | `branchyard_model_cost_usd_total` | counter |  | `model` | Metered cost, in USD, of model gateway calls in operations this process ran, by model. |
+| `branchyard_model_unknown_calls_total` | counter |  | `model`, `state` | Model gateway calls whose upstream token usage was absent or partial in operations this process ran, by model and state (absent, partial). |
 | `branchyard_webhook_deliveries_total` | counter |  | `result` | Webhook deliveries by this process, by result (delivered, retried, dead_lettered). |
 | `branchyard_trigger_looks_total` | counter |  | none | Times this process's trigger dispatcher looked for schedules due and runs waiting to fire. |
 | `branchyard_workers_live` | gauge |  | none | Workers that recorded themselves alive in the last 15 seconds. |
@@ -254,7 +255,7 @@ connectors 8 calls (allowed 7, denied 1)
 cost      $4.12 (claude-code $3.00, codex $1.12)
 ```
 
-Locally it reads the repository's store: branches by status, turns and cost by harness from their records, and outcomes, turn durations, tool calls and connector calls from the event store. When branches used a [warm pool](pools.md), it adds `pool` (hits, misses, and locally the ready slots of the pool's size and how long they took to make) and `start` lines (from a branch being asked for to its first prompt, of hits and of misses). With `--remote` it reads the server's branches (turns and cost, not the event store) and adds the queue: the caller's tenant's queued operations of the repository by priority, those running, and how long the oldest has waited. `--json` prints the same as an object (`branches`, `turns`, `cost_usd`, `outcomes`, `turn_seconds`, `tool_calls`, `connector_calls`, `queue`, `pool`).
+Locally it reads the repository's store: branches by status, turns and cost by harness from their records, and outcomes, turn durations, tool calls, connector calls and model calls (with `unknown_calls` for absent or partial upstream usage, and `usage_gaps` when usage rows failed to store) from the event store. When branches used a [warm pool](pools.md), it adds `pool` (hits, misses, and locally the ready slots of the pool's size and how long they took to make) and `start` lines (from a branch being asked for to its first prompt, of hits and of misses). With `--remote` it reads the server's branches (turns and cost, not the event store) and adds the queue: the caller's tenant's queued operations of the repository by priority, those running, and how long the oldest has waited. `--json` prints the same as an object (`branches`, `turns`, `cost_usd`, `outcomes`, `turn_seconds`, `tool_calls`, `connector_calls`, `model_calls`, `model_tokens`, `model_cost_usd`, `unknown_calls`, `usage_gaps`, `queue`, `pool`).
 
 ## Tests
 
