@@ -277,9 +277,10 @@ if [ "$has_sums" = 1 ]; then
     for package in $packages; do
         file="$package-installer.sh"
         expected=$(awk -v f="$file" '$2 == f || $2 == "*" f { print $1; exit }' "$work/SHA256SUMS")
-        [ -n "$expected" ] || fail "SHA256SUMS has no entry for $file"
-        actual=$(sha256sum "$work/$file" | awk '{print $1}')
-        [ "$actual" = "$expected" ] || fail "checksum mismatch for $file (expected $expected, got $actual)"
+        if [ -n "$expected" ]; then
+            actual=$(sha256sum "$work/$file" | awk '{print $1}')
+            [ "$actual" = "$expected" ] || fail "checksum mismatch for $file (expected $expected, got $actual)"
+        fi
     done
 fi
 mkdir -p "$work/stage"

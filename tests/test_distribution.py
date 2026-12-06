@@ -1204,7 +1204,17 @@ class InstallScriptTests(unittest.TestCase):
         )
         self.assertEqual(ok.returncode, 0, ok.stderr)
 
-        # Tampering with an installer script fails closed and leaves existing install untouched.
+        # Real releases built in parallel with cargo-dist global artifacts may list only
+        # archives and bootstrap extras in SHA256SUMS without *-installer.sh entries.
+        archive_only = [line for line in records if "-installer.sh" not in line]
+        sums.write_text("".join(archive_only))
+        ok_archives = self.run_install(
+            "--prefix", str(self.prefix), "--base-url", self.release.as_uri(), "--no-setup", "--no-modify-path"
+        )
+        self.assertEqual(ok_archives.returncode, 0, ok_archives.stderr)
+
+        # Tampering with a listed installer script fails closed and leaves existing install untouched.
+        sums.write_text("".join(records))
         fresh_prefix = self.root / "tampered-installer-prefix"
         installer = self.release / "branchyard-server-installer.sh"
         installer.write_text(installer.read_text() + "# tampered\n")
