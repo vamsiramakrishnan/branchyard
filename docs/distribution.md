@@ -263,10 +263,17 @@ python3 tools/release_cut.py VERSION [--date YYYY-MM-DD]   # changelog, every ve
 python3 tools/check.py --fast                              # the gates (without --fast, the cargo steps too)
 git add -u && git commit -m "Release VERSION"
 gh workflow run release.yml --ref BRANCH                   # rehearse the build on the PR's branch
-# after the PR merges, on the merge commit:
+# after the PR merges and Verify foundation (check.yml) passes on main for that merge commit:
 python3 tools/release_version.py --tag vVERSION            # the tag names the workspace version
-git tag vVERSION && git push origin vVERSION               # builds, smoke-tests and drafts the release
+git tag vVERSION && git push origin vVERSION               # verifies green check.yml push run, builds, smoke-tests, drafts release
 ```
+
+On a version tag (or a manual `workflow_dispatch` with `draft=true` on a tag),
+the `plan` job queries `gh run list --workflow check.yml --commit "$GITHUB_SHA" --json conclusion,event`
+(with `actions: read`) and refuses to proceed unless a `push` run of
+`Verify foundation` concluded `success` for that exact commit; commits that only
+ever ran on pull requests are rejected. Rehearsals via `workflow_dispatch`
+(without `draft=true`) or on branches are unaffected.
 
 Then review the draft GitHub release and publish it; publication is manual.
 

@@ -102,6 +102,9 @@ jobs:
   # Run 'dist plan' (or host) to determine what tasks we need to do
   plan:
     runs-on: "ubuntu-22.04"
+    permissions:
+      contents: read
+      actions: read
     outputs:
       val: ${{ steps.plan.outputs.manifest }}
       tag: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
@@ -114,6 +117,33 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: "3.12"
+      - name: Require green Verify foundation run on tagged commit
+        if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.draft == true)
+        shell: bash
+        run: |
+          set -euo pipefail
+          runs=$(gh run list --workflow check.yml --commit "$GITHUB_SHA" --json conclusion,event)
+          RUNS="$runs" python3 - "$GITHUB_SHA" <<'PY'
+          import json
+          import os
+          import sys
+
+          sha = sys.argv[1]
+          runs = json.loads(os.environ["RUNS"])
+          if any(r.get("event") == "push" and r.get("conclusion") == "success" for r in runs):
+              print(f"Verified green push run of check.yml for {sha}.")
+              sys.exit(0)
+          if runs and all(r.get("event") == "pull_request" for r in runs):
+              sys.exit(
+                  f"Refusing tag release for {sha}: check.yml has only pull_request runs "
+                  f"for this commit, no successful push run."
+              )
+          events = sorted({r.get("event") or "unknown" for r in runs})
+          sys.exit(
+              f"Refusing tag release for {sha}: no successful push run of check.yml "
+              f"for this commit (saw events: {events or ['none']})."
+          )
+          PY
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false

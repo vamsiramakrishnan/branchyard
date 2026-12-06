@@ -259,14 +259,66 @@ def runtime_artifacts(text: str) -> str:
     return text
 
 
+CHECK_GATE_STEP = """      - name: Require green Verify foundation run on tagged commit
+        if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.draft == true)
+        shell: bash
+        run: |
+          set -euo pipefail
+          runs=$(gh run list --workflow check.yml --commit "$GITHUB_SHA" --json conclusion,event)
+          RUNS="$runs" python3 - "$GITHUB_SHA" <<'PY'
+          import json
+          import os
+          import sys
+
+          sha = sys.argv[1]
+          runs = json.loads(os.environ["RUNS"])
+          if any(r.get("event") == "push" and r.get("conclusion") == "success" for r in runs):
+              print(f"Verified green push run of check.yml for {sha}.")
+              sys.exit(0)
+          if runs and all(r.get("event") == "pull_request" for r in runs):
+              sys.exit(
+                  f"Refusing tag release for {sha}: check.yml has only pull_request runs "
+                  f"for this commit, no successful push run."
+              )
+          events = sorted({r.get("event") or "unknown" for r in runs})
+          sys.exit(
+              f"Refusing tag release for {sha}: no successful push run of check.yml "
+              f"for this commit (saw events: {events or ['none']})."
+          )
+          PY
+"""
+
+
+def require_green_check(text: str) -> str:
+    """Gate tag publication on a green push run of check.yml for the tagged commit."""
+    start = text.index("\n  plan:\n")
+    end = text.index("\n  build-local-artifacts:\n", start)
+    plan = text[start:end]
+    perms = "    permissions:\n      contents: read\n      actions: read\n"
+    if perms not in plan:
+        if "    permissions:\n" in plan:
+            raise ValueError("dist plan job permissions changed; review actions: read")
+        marker = '    runs-on: "ubuntu-22.04"\n'
+        if marker not in plan:
+            raise ValueError("dist plan job changed; review the check.yml gate permissions")
+        plan = plan.replace(marker, marker + perms, 1)
+    if CHECK_GATE_STEP not in plan:
+        checkout = re.search(r"^      - uses: actions/checkout@", plan, re.M)
+        if checkout is None:
+            raise ValueError("dist plan job has no checkout step; review the check.yml gate")
+        plan = plan[: checkout.start()] + CHECK_GATE_STEP + plan[checkout.start() :]
+    return text[:start] + plan + text[end:]
+
+
 def main() -> None:
     """Generate pinned dist configuration and apply the publication guard."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", default="dist", help="pinned dist executable")
     parser.add_argument("--check", action="store_true", help="check the publication guard without generating")
+    parser.add_argument("--apply", action="store_true", help="re-apply the publication guards without running dist")
     args = parser.parse_args()
     path = ROOT / ".github/workflows/release.yml"
-    if not args.check:
+    if not args.check and not args.apply:
         config = ROOT / "dist-workspace.toml"
         original = config.read_text()
         try:
@@ -275,10 +327,10 @@ def main() -> None:
         finally:
             config.write_text(original)
     text = path.read_text()
-    guarded = python_runtime(runtime_artifacts(rehearsals(require_smoke(text))))
+    guarded = require_green_check(python_runtime(runtime_artifacts(rehearsals(require_smoke(text)))))
     if args.check:
         if guarded != text:
-            raise SystemExit("release workflow must require smoke success before publication")
+            raise SystemExit("release workflow guards are stale; run tools/release_workflow.py")
     else:
         path.write_text(guarded)
 

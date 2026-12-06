@@ -845,6 +845,69 @@ class ReleaseWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "require Python 3.12"):
             module.python_runtime(downgraded)
 
+    def test_tag_releases_require_a_green_push_run_of_check_yml(self):
+        plan = self.text.split("\n  plan:\n", 1)[1].split("\n  build-local-artifacts:\n", 1)[0]
+        self.assertIn("    permissions:\n      contents: read\n      actions: read\n", plan)
+        self.assertIn("      - name: Require green Verify foundation run on tagged commit\n", plan)
+        self.assertIn(
+            "        if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.draft == true)\n",
+            plan,
+        )
+        self.assertIn(
+            'gh run list --workflow check.yml --commit "$GITHUB_SHA" --json conclusion,event',
+            plan,
+        )
+        spec = importlib.util.spec_from_file_location("release_check_gate", ROOT / "tools/release_workflow.py")
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual(module.require_green_check(self.text), self.text)
+
+        without_step = self.text.replace(module.CHECK_GATE_STEP, "", 1)
+        self.assertNotEqual(without_step, self.text)
+        self.assertEqual(module.require_green_check(without_step), self.text)
+
+        without_perm = self.text.replace("    permissions:\n      contents: read\n      actions: read\n", "", 1)
+        self.assertNotEqual(without_perm, self.text)
+        self.assertEqual(module.require_green_check(without_perm), self.text)
+
+        # Execute the embedded bash/python check script against a fake `gh` binary.
+        step = plan.split("      - name: Require green Verify foundation run on tagged commit\n", 1)[1]
+        raw_script = step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
+        script = "\n".join(line[10:] if line.startswith("          ") else line for line in raw_script.splitlines())
+        sha = "deadbeefcafebabe1234567890abcdef12345678"
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            fake_gh = bin_dir / "gh"
+            fake_gh.write_text('#!/bin/sh\nprintf "%s\\n" "$FAKE_GH_JSON"\n')
+            fake_gh.chmod(0o755)
+            base_env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}", "GITHUB_SHA": sha}
+
+            ok = subprocess.run(
+                ["bash", "-c", script],
+                env={**base_env, "FAKE_GH_JSON": json.dumps([{"event": "push", "conclusion": "success"}])},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+
+            for payload, expected in [
+                ([{"event": "pull_request", "conclusion": "success"}], "pull_request"),
+                ([{"event": "push", "conclusion": "failure"}], "no successful push run"),
+                ([], "no successful push run"),
+            ]:
+                with self.subTest(payload=payload):
+                    bad = subprocess.run(
+                        ["bash", "-c", script],
+                        env={**base_env, "FAKE_GH_JSON": json.dumps(payload)},
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(bad.returncode, 0)
+                    self.assertIn(sha, bad.stderr)
+                    self.assertIn(expected, bad.stderr)
+
     def test_attestation_retry_is_bounded_and_keeps_the_second_failure_required(self):
         local = self.text.split("\n  build-local-artifacts:\n", 1)[1].split("\n  custom-agy-image:\n", 1)[0]
         first = local.split("      - name: Attest\n", 1)[1].split("      - name: Retry attestation\n", 1)[0]
