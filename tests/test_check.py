@@ -188,7 +188,7 @@ class RealTable(unittest.TestCase):
     def test_names_are_unique_and_every_job_is_known(self):
         names = [step.name for step in check.STEPS]
         self.assertEqual(len(names), len(set(names)))
-        known = {"fast", "docs", "controls", "lint", "schemas", "build-tests", "walkthrough"}
+        known = {"fast", "docs", "controls", "lint", "schemas", "test-engine", "test-cli", "test-server", "walkthrough"}
         self.assertTrue({step.job for step in check.STEPS} <= known)
         self.assertTrue(
             {step.job for step in check.STEPS} <= set(controls_jobs()), "a step names a job check.yml lacks"
@@ -196,7 +196,7 @@ class RealTable(unittest.TestCase):
 
     def test_each_cargo_step_is_labelled_with_the_job_that_runs_it(self):
         # Not the schema steps: each runs one test file here, where CI runs the crate's whole suite
-        # with the feature (and branchyard-setup's schema test is part of build-tests's archive).
+        # with the feature (and branchyard-setup's schema test is part of test-engine's run).
         for step in check.STEPS:
             if not step.cargo or step.fix or step.name.startswith("schema_"):
                 continue
@@ -256,37 +256,21 @@ class Workflow(unittest.TestCase):
         self.assertEqual(jobs[0], "fast")
 
     def test_no_job_reruns_a_filtered_part_of_the_workspace_tests(self):
-        self.assertEqual(len(re.findall(r"- run: cargo nextest archive --workspace", WORKFLOW)), 1)
-        self.assertIn("- run: cargo nextest archive --workspace", job_text("build-tests"))
+        self.assertEqual(len(re.findall(r"- run: cargo nextest run --workspace", WORKFLOW)), 1)
+        self.assertIn("- run: cargo nextest run --workspace", job_text("test-engine"))
         self.assertEqual(len(re.findall(r"- run: cargo test --doc --workspace", WORKFLOW)), 1)
         self.assertNotIn("- run: cargo test --workspace", WORKFLOW)
         self.assertNotIn("branchyard-controls --locked --offline catalog", WORKFLOW)
         self.assertNotIn("--test compatibility", WORKFLOW)
 
     def test_every_crate_of_the_workspace_is_tested_by_exactly_one_job(self):
-        # build-tests compiles and archives the full workspace once with doctests; test-shard
-        # replays every non-doctest across a disjoint round-robin slice partition.
-        build = job_text("build-tests")
-        self.assertNotIn("--exclude", build)
-        self.assertIn(
-            "cargo nextest archive --workspace --locked --offline --archive-file nextest-workspace.tar.zst",
-            build,
-        )
-        shard = job_text("test-shard")
-        self.assertIn("needs: [build-tests]", shard)
-        shards = re.search(r"shard: \[([\d, ]+)\]", shard)
-        assert shards is not None, shard
-        numbers = [int(n) for n in shards.group(1).split(",")]
-        count = len(numbers)
-        self.assertEqual(numbers, list(range(1, count + 1)))
-        self.assertIn(
-            "--archive-file nextest-workspace.tar.zst --workspace-remap . --extract-to . "
-            f'--profile ci --partition "slice:${{{{ matrix.shard }}}}/{count}"',
-            shard,
-        )
-        self.assertIn(f"name: test ${{{{ matrix.shard }}}}/{count}", shard)
-        self.assertIn("BY_TEST_PREBUILT_BINS: '1'", shard)
-        self.assertIn("BY_TEST_PREBUILT_BIN_DIR:", shard)
+        # test-engine takes the workspace less what it excludes; the excluded crates are exactly the
+        # ones test-cli and test-server name, and no crate is in both.
+        excluded = set(re.findall(r"--exclude ([\w-]+)", job_text("test-engine")))
+        named = {job: set(re.findall(r"-p ([\w-]+)", test_command(job))) for job in ("test-cli", "test-server")}
+        self.assertEqual(named["test-cli"] & named["test-server"], set())
+        self.assertEqual(excluded, named["test-cli"] | named["test-server"])
+        self.assertTrue(excluded < workspace_members(), excluded - workspace_members())
 
     def test_every_step_the_single_cargo_job_ran_still_runs(self):
         # What `controls` ran until October 2026, one step at a time, besides `cargo test --workspace`
@@ -297,11 +281,11 @@ class Workflow(unittest.TestCase):
             "REQUIRE_BINARIES=1 python3 tests/test_getting_started.py",
             "python tools/check_missing_docs.py",
             "cargo clippy --workspace --all-targets --locked --offline -- -D warnings",
-            "cargo test -p branchyard-client --locked --offline --features schema",
+            "cargo test -p branchyard-client --locked --offline --features schema --test contract",
             "cargo clippy -p branchyard-client --all-targets --locked --offline --features schema -- -D warnings",
-            "cargo test -p branchyard-server --locked --offline --features schema",
+            "cargo test -p branchyard-server --locked --offline --features schema --test server_config_schema",
             "cargo clippy -p branchyard-server --all-targets --locked --offline --features schema -- -D warnings",
-            "cargo test -p branchyard-cli --locked --offline --features schema rig",
+            "cargo test -p branchyard-cli --locked --offline --features schema --bin by rig_json",
             "cargo clippy -p branchyard-cli --all-targets --locked --offline --features schema -- -D warnings",
         ):
             self.assertIn(command, WORKFLOW)
@@ -312,7 +296,6 @@ class Workflow(unittest.TestCase):
         beside = {
             "fast",
             "controls",
-            "build-postgres",
             "postgres",
             "postgres-lint",
             "microsandbox",
@@ -320,8 +303,8 @@ class Workflow(unittest.TestCase):
             "all-features",
             "unused-deps",
             "deny",
-            "build-coverage",
             "coverage-shard",
+            "coverage-unit",
             "coverage",
         }
         needs = re.search(r"(?m)^    needs: \[([^\]]*)\]$", text)
@@ -340,30 +323,9 @@ class Workflow(unittest.TestCase):
         compiling = re.compile(r"cargo (?:test|nextest|clippy|doc|check|build|llvm-cov)\b")
         for name in controls_jobs():
             text = job_text(name)
-            non_comment = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
-            compile_lines = "\n".join(line for line in non_comment if "--archive-file" not in line)
-            if compiling.search(compile_lines):
+            commands = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+            if compiling.search(commands):
                 self.assertIn("Swatinem/rust-cache@", text, f"the {name} job compiles without a cache")
-            elif "--archive-file" in text:
-                needs = re.search(r"(?m)^    needs: \[([^\]]*)\]$", text)
-                assert needs is not None, f"archive consumer {name} must declare needs"
-                parents = [p.strip() for p in needs.group(1).split(",")]
-                self.assertTrue(
-                    all("Swatinem/rust-cache@" in job_text(parent) for parent in parents),
-                    f"archive consumer {name} depends on uncached builder {parents}",
-                )
-
-    def test_every_linking_job_installs_mold_and_matches_nightly(self):
-        linking = ("build-tests", "walkthrough", "schemas", "build-postgres", "microsandbox", "build-coverage")
-        for name in linking:
-            text = job_text(name)
-            self.assertIn("python3 tools/install_ci_tool.py mold", text, name)
-            self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang", text, name)
-            self.assertIn("RUSTFLAGS: -C link-arg=-fuse-ld=mold", text, name)
-        # Nightly reads build-tests's `workspace-tests` cache and must share the same linker flags.
-        self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang", NIGHTLY)
-        self.assertIn("RUSTFLAGS: -C link-arg=-fuse-ld=mold", NIGHTLY)
-        self.assertEqual(NIGHTLY.count("python3 tools/install_ci_tool.py mold"), 2)
 
     def test_the_cache_is_written_only_on_main(self):
         for name in controls_jobs():
@@ -382,11 +344,7 @@ class Workflow(unittest.TestCase):
         # Every nextest run uses the `ci` profile; it reports every failure, kills and names a hung
         # test, writes a JUnit report, and never retries: a test that passes on a second try is a
         # flake to fix (AGENTS.md).
-        runs = [
-            line
-            for line in WORKFLOW.splitlines()
-            if re.search(r"cargo (?:nextest run|llvm-cov nextest)(?!-archive)\b", line)
-        ]
+        runs = [line for line in WORKFLOW.splitlines() if re.search(r"cargo (?:llvm-cov )?nextest\b", line)]
         self.assertTrue(runs)
         for line in runs:
             self.assertIn("--profile ci", line)
@@ -405,11 +363,11 @@ class Workflow(unittest.TestCase):
                 self.assertRegex(text, r"python3? tools/install_ci_tool.py cargo-nextest", name)
 
     def test_the_doctests_still_run_beside_nextest(self):
-        # nextest runs no doctest; each builder that archives a crate with a library runs its doctests
-        # with the same packages and features, so nothing `cargo test` ran drops out.
+        # nextest runs no doctest; each job that tests a crate with a library runs its doctests with
+        # the same packages and features, so nothing `cargo test` ran drops out.
         for name in controls_jobs():
             text = job_text(name)
-            runs = re.findall(r"- run: cargo nextest archive (.*?) --archive-file", text)
+            runs = re.findall(r"- run: cargo nextest run (.*?) --profile ci", text)
             for selection in runs:
                 packages = set(re.findall(r"-p ([\w-]+)", selection)) or workspace_members()
                 if not any((ROOT / "crates" / package / "src/lib.rs").is_file() for package in packages):
@@ -417,31 +375,15 @@ class Workflow(unittest.TestCase):
                 self.assertIn(f"cargo test --doc {selection}", text, name)
 
     def test_the_postgres_partitions_cover_every_test(self):
-        build = job_text("build-postgres")
-        self.assertIn(
-            "cargo nextest archive -p branchyard -p branchyard-server -p branchyard-cli "
-            '--locked --offline --features "$FEATURES" --archive-file nextest-postgres.tar.zst',
-            build,
-        )
-        self.assertIn(
-            "cargo test --doc -p branchyard -p branchyard-server -p branchyard-cli "
-            '--locked --offline --features "$FEATURES"',
-            build,
-        )
         text = job_text("postgres")
-        self.assertIn("needs: [build-postgres]", text)
         partitions = re.search(r"partition: \[([\d, ]+)\]", text)
         assert partitions is not None, text
         numbers = [int(n) for n in partitions.group(1).split(",")]
         count = len(numbers)
         self.assertEqual(numbers, list(range(1, count + 1)))
-        self.assertIn(
-            "--archive-file nextest-postgres.tar.zst --workspace-remap . --extract-to . "
-            f'--profile ci --partition "slice:${{{{ matrix.partition }}}}/{count}"',
-            text,
-        )
+        self.assertIn(f'--partition "slice:${{{{ matrix.partition }}}}/{count}"', text)
         self.assertIn(f"name: postgres ${{{{ matrix.partition }}}}/{count}", text)
-        self.assertIn("BY_TEST_PREBUILT_BINS: '1'", text)
+        self.assertIn("if: matrix.partition == 1", text)
         # The Clippy pass the single postgres job ran before its tests.
         self.assertIn(
             'cargo clippy --workspace --all-targets --locked --offline --features "$FEATURES" -- -D warnings',
@@ -449,7 +391,7 @@ class Workflow(unittest.TestCase):
         )
 
     def test_postgres_reclaims_space_before_cache_restore_and_preserves_build_inputs(self):
-        text = job_text("build-postgres")
+        text = job_text("postgres")
         name = "Reclaim space for the PostgreSQL build"
         cleanup = re.search(rf"- name: {name}\n(?:        #.*\n)*        run: \|\n((?:          .*\n)+)", text)
         self.assertIsNotNone(cleanup)
@@ -521,44 +463,41 @@ class Workflow(unittest.TestCase):
             for path in retained:
                 self.assertEqual((fixture / path / "keep").read_text(), "payload", path)
 
+    def test_the_engine_partitions_cover_every_test(self):
+        text = job_text("test-engine")
+        partitions = re.search(r"partition: \[([\d, ]+)\]", text)
+        assert partitions is not None, text
+        numbers = [int(n) for n in partitions.group(1).split(",")]
+        count = len(numbers)
+        self.assertEqual(numbers, list(range(1, count + 1)))
+        self.assertIn(f'--partition "slice:${{{{ matrix.partition }}}}/{count}"', text)
+        self.assertIn(f"name: test-engine ${{{{ matrix.partition }}}}/{count}", text)
+        self.assertIn("if: matrix.partition == 1", text)
+
     def test_the_coverage_shards_cover_every_test_and_are_joined_whole(self):
-        # `build-coverage` compiles the instrumented workspace once; each shard replays a slice
-        # of the archive; `coverage` holds the floors on their reports joined end to end and
-        # fails when the build or any shard did not succeed.
-        build = job_text("build-coverage")
-        self.assertIn(
-            "cargo llvm-cov nextest-archive --workspace --locked --offline --archive-file nextest-cov.tar.zst", build
-        )
-        self.assertIn("uninstrumented-bins", build)
+        # Each shard runs a slice of the workspace's tests, while `coverage-unit` runs the unit
+        # report in parallel; `coverage` holds the floors on all joined reports, and fails when
+        # any shard or unit job did not succeed.
         shard = job_text("coverage-shard")
-        self.assertIn("needs: [build-coverage]", shard)
+        unit = job_text("coverage-unit")
         shards = re.search(r"shard: \[([\d, ]+)\]", shard)
         assert shards is not None, shard
         numbers = [int(n) for n in shards.group(1).split(",")]
         count = len(numbers)
         self.assertEqual(numbers, list(range(1, count + 1)))
-        self.assertIn(
-            "--archive-file nextest-cov.tar.zst --extract-overwrite --workspace-remap . --failure-mode all "
-            f'--profile ci --partition "slice:${{{{ matrix.shard }}}}/{count}"',
-            shard,
-        )
-        self.assertIn("BY_TEST_PREBUILT_BINS: '1'", shard)
-        self.assertIn("BY_TEST_PREBUILT_PLAIN_BIN_DIR:", shard)
+        self.assertIn(f'--partition "slice:${{{{ matrix.shard }}}}/{count}"', shard)
+        self.assertIn("cargo llvm-cov nextest --workspace", shard)
         # A process a test kills mid-write leaves a corrupt .profraw; the merge must
         # survive it, in both the shard report and the unit report.
-        commands = [line for line in shard.splitlines() if "cargo llvm-cov nextest " in line]
+        commands = [line for text in (shard, unit) for line in text.splitlines() if "cargo llvm-cov nextest" in line]
         self.assertGreaterEqual(len(commands), 2)
         self.assertTrue(all("--failure-mode all" in line for line in commands), commands)
-        self.assertIn("if: matrix.shard == 1", shard)
-        self.assertIn(
-            "kind(lib) & (package(branchyard) | package(branchyard-provision) | package(branchyard-substrate))",
-            shard,
-        )
-        self.assertIn("--output-path unit.lcov", shard)
+        self.assertIn("--lib --locked --offline --profile ci --lcov --output-path unit.lcov", unit)
         join = job_text("coverage")
-        self.assertIn("needs: [build-coverage, coverage-shard]", join)
+        self.assertIn("needs: [coverage-shard, coverage-unit]", join)
         self.assertIn("if: ${{ !cancelled() }}", join)
-        self.assertIn('test "$BUILD_RESULT" = success && test "$SHARD_RESULT" = success', join)
+        self.assertIn("RESULTS: ${{ join(needs.*.result, ' ') }}", join)
+        self.assertIn('test "$result" = success || exit 1', join)
         reports = " ".join(f"lcov-{n}.info" for n in numbers)
         self.assertIn(f'for report in {reports}; do cat "$report"; echo; done > lcov.info', join)
         self.assertIn("python tools/check_coverage.py lcov.info --unit unit.lcov", join)
@@ -583,6 +522,13 @@ class Workflow(unittest.TestCase):
 def job_text(name):
     """The text of one job in check.yml."""
     return "\n".join(controls_jobs()[name])
+
+
+def test_command(job):
+    """The one `cargo nextest run` line of a job in check.yml."""
+    found = [line for line in controls_jobs()[job] if line.lstrip().startswith("- run: cargo nextest run")]
+    assert len(found) == 1, (job, found)
+    return found[0]
 
 
 def workspace_members():

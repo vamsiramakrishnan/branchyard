@@ -44,11 +44,6 @@ TOOLS = {
         "223ba936714cc861a9cdedad5a8eb664dfdd69d6fbdf6cea6aa8184f523290dc",
         "cargo-nextest",
     ),
-    "mold": (
-        f"{RELEASES}/rui314/mold/releases/download/v3.0.0/mold-3.0.0-x86_64-linux.tar.gz",
-        "6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189",
-        "mold-3.0.0-x86_64-linux/bin/mold",
-    ),
 }
 
 
@@ -71,11 +66,6 @@ def install(name: str, dest: Path, fetch=None) -> Path:
     target = dest / Path(member).name
     target.write_bytes(extract(archive, member))
     target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    if name == "mold":
-        symlink = dest / "ld.mold"
-        if symlink.exists() or symlink.is_symlink():
-            symlink.unlink()
-        symlink.symlink_to("mold")
     return target
 
 

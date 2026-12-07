@@ -50,7 +50,7 @@ class Step(NamedTuple):
     """One gate. `job` names a job of check.yml: the `fast` job runs every step --fast keeps (the
     Python gates, whichever label they carry; `controls` marks the ones the single cargo job ran
     before they moved to `fast`, and is now the job that is green when every cargo job is), and
-    `docs`, `lint`, `schemas`, `build-tests` and `walkthrough` run the cargo ones named for them;
+    `docs`, `lint`, `schemas`, `test-engine` and `walkthrough` run the cargo ones named for them;
     `cargo` steps are skipped by --fast."""
 
     name: str
@@ -70,7 +70,7 @@ STEPS = (
     Step("fix_ruff_format", "fast", (PY, "-m", "ruff", "format", *TARGETS), fix=True),
     Step(
         "fix_cli_reference",
-        "build-tests",
+        "test-cli",
         (
             "cargo",
             "run",
@@ -111,7 +111,7 @@ STEPS = (
     ),
     Step(
         "fix_setup_schemas",
-        "build-tests",
+        "test-engine",
         ("cargo", "run", "-q", "-p", "branchyard-setup", "--example", "generate_schemas", "--locked", "--offline"),
         cargo=True,
         fix=True,
@@ -329,7 +329,7 @@ STEPS = (
     ),
     Step(
         "schema_setup",
-        "build-tests",
+        "test-engine",
         ("cargo", "test", "-p", "branchyard-setup", "--locked", "--offline", "--test", "schema"),
         cargo=True,
     ),
