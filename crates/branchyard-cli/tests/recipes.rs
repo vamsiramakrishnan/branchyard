@@ -286,26 +286,7 @@ fn a_failing_doctor_or_create_fails_the_check_and_your_own_recipes_need_no_trust
 /// Build `bin` of `package` next to `by`; cargo exposes a binary's path
 /// only to its own package's tests.
 fn built(package: &str, bin: &str) -> PathBuf {
-    let profile_dir = Path::new(BY).parent().unwrap().to_path_buf();
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut command = Command::new(cargo);
-    command
-        .args(["build", "--quiet", "--offline", "--manifest-path"])
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml"))
-        .args(["-p", package, "--bin", bin])
-        .env("CARGO_TARGET_DIR", profile_dir.parent().unwrap());
-    match profile_dir.file_name().and_then(|n| n.to_str()) {
-        Some("debug") => {}
-        Some("release") => {
-            command.arg("--release");
-        }
-        Some(other) => {
-            command.args(["--profile", other]);
-        }
-        None => panic!("unexpected binary location {BY}"),
-    }
-    assert!(command.status().unwrap().success(), "building {bin} failed");
-    profile_dir.join(bin)
+    branchyard_testkit::built(package, bin, Path::new(BY)).to_path_buf()
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {

@@ -87,6 +87,13 @@ fn build(package: &str, bin: &str, artifact: &Path, plain: bool) -> &'static Pat
     if let Some(path) = built.get(&key) {
         return path;
     }
+    let coverage = std::env::var_os("CARGO_LLVM_COV").is_some()
+        || std::env::var_os("LLVM_PROFILE_FILE").is_some();
+    if let Some(prebuilt) = resolve_prebuilt(bin, &profile_dir, plain && coverage) {
+        let path: &'static Path = Box::leak(prebuilt.into_boxed_path());
+        built.insert(key, path);
+        return path;
+    }
     let target_dir = profile_dir
         .parent()
         .unwrap_or_else(|| panic!("{} has no target directory", profile_dir.display()));
@@ -104,8 +111,6 @@ fn build(package: &str, bin: &str, artifact: &Path, plain: bool) -> &'static Pat
     // A plain build under `cargo llvm-cov` goes to a target directory of its
     // own: cargo's fingerprint does not see the RUSTC_WRAPPER that
     // instruments, so it would reuse the instrumented binary in the shared one.
-    let coverage = std::env::var_os("CARGO_LLVM_COV").is_some()
-        || std::env::var_os("LLVM_PROFILE_FILE").is_some();
     let (target_dir, built_dir) = if plain && coverage {
         command.env_remove("RUSTC_WRAPPER");
         for flags in ["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"] {
@@ -152,6 +157,67 @@ fn build(package: &str, bin: &str, artifact: &Path, plain: bool) -> &'static Pat
     let path: &'static Path = Box::leak(path.into_boxed_path());
     built.insert(key, path);
     path
+}
+
+fn resolve_prebuilt_with(
+    bin: &str,
+    profile_dir: &Path,
+    plain_under_coverage: bool,
+    prebuilt_flag: Option<&str>,
+    prebuilt_bin_dir: Option<&Path>,
+    prebuilt_plain_bin_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    if plain_under_coverage {
+        let dir = prebuilt_plain_bin_dir?;
+        let candidate = dir.join(bin);
+        assert!(
+            candidate.is_file(),
+            "BY_TEST_PREBUILT_PLAIN_BIN_DIR is set to {}, but {} is missing",
+            dir.display(),
+            candidate.display()
+        );
+        return Some(candidate);
+    }
+    if let Some(dir) = prebuilt_bin_dir {
+        let candidate = dir.join(bin);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        let in_profile = profile_dir.join(bin);
+        if in_profile.is_file() {
+            return Some(in_profile);
+        }
+        panic!(
+            "BY_TEST_PREBUILT_BIN_DIR is set to {}, but neither {} nor {} exists",
+            dir.display(),
+            candidate.display(),
+            in_profile.display()
+        );
+    }
+    if prebuilt_flag == Some("1") {
+        let candidate = profile_dir.join(bin);
+        assert!(
+            candidate.is_file(),
+            "BY_TEST_PREBUILT_BINS=1 is set, but prebuilt binary {} is missing",
+            candidate.display()
+        );
+        return Some(candidate);
+    }
+    None
+}
+
+fn resolve_prebuilt(bin: &str, profile_dir: &Path, plain_under_coverage: bool) -> Option<PathBuf> {
+    let flag = std::env::var("BY_TEST_PREBUILT_BINS").ok();
+    let bin_dir = std::env::var_os("BY_TEST_PREBUILT_BIN_DIR").map(PathBuf::from);
+    let plain_dir = std::env::var_os("BY_TEST_PREBUILT_PLAIN_BIN_DIR").map(PathBuf::from);
+    resolve_prebuilt_with(
+        bin,
+        profile_dir,
+        plain_under_coverage,
+        flag.as_deref(),
+        bin_dir.as_deref(),
+        plain_dir.as_deref(),
+    )
 }
 
 /// Whether `name` is one of the variables cargo sets for the package under
@@ -291,5 +357,83 @@ mod tests {
         assert!(std::fs::read_to_string(&manifest)
             .unwrap()
             .contains("[workspace]"));
+    }
+
+    #[test]
+    fn prebuilt_binaries_resolve_from_profile_or_helper_dirs() {
+        let scratch = crate::Scratch::new("testkit-prebuilt");
+        let profile = scratch.path().join("profile");
+        let helpers = scratch.path().join("helpers");
+        let plain = scratch.path().join("plain");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::create_dir_all(&helpers).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+
+        let p_bin = profile.join("fake-acp-agent");
+        let h_bin = helpers.join("branchyard-bridge");
+        let u_bin = plain.join("fake-acp-agent");
+        std::fs::write(&p_bin, "p").unwrap();
+        std::fs::write(&h_bin, "h").unwrap();
+        std::fs::write(&u_bin, "u").unwrap();
+
+        assert_eq!(
+            resolve_prebuilt_with("fake-acp-agent", &profile, false, Some("1"), None, None),
+            Some(p_bin.clone())
+        );
+        assert_eq!(
+            resolve_prebuilt_with(
+                "branchyard-bridge",
+                &profile,
+                false,
+                Some("1"),
+                Some(&helpers),
+                None
+            ),
+            Some(h_bin)
+        );
+        assert_eq!(
+            resolve_prebuilt_with(
+                "fake-acp-agent",
+                &profile,
+                false,
+                Some("1"),
+                Some(&helpers),
+                None
+            ),
+            Some(p_bin)
+        );
+        assert_eq!(
+            resolve_prebuilt_with(
+                "fake-acp-agent",
+                &profile,
+                true,
+                Some("1"),
+                Some(&helpers),
+                Some(&plain)
+            ),
+            Some(u_bin)
+        );
+        assert_eq!(
+            resolve_prebuilt_with("fake-acp-agent", &profile, true, Some("1"), None, None),
+            None
+        );
+        assert_eq!(
+            resolve_prebuilt_with("fake-acp-agent", &profile, false, None, None, None),
+            None
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "BY_TEST_PREBUILT_BINS=1 is set, but prebuilt binary")]
+    fn missing_prebuilt_binary_fails_closed() {
+        let scratch = crate::Scratch::new("testkit-prebuilt-miss");
+        let _ = resolve_prebuilt_with(
+            "fake-acp-agent",
+            scratch.path(),
+            false,
+            Some("1"),
+            None,
+            None,
+        );
     }
 }

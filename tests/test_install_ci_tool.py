@@ -60,6 +60,27 @@ class InstallCiTool(unittest.TestCase):
         finally:
             install_ci_tool.TOOLS = original
 
+    def test_mold_creates_ld_mold_symlink(self):
+        archive = tarball("mold-3.0.0-x86_64-linux/bin/mold", b"#!/bin/sh\n")
+        pins = {
+            "mold": (
+                "https://example.com/mold-3.0.0.tar.gz",
+                hashlib.sha256(archive).hexdigest(),
+                "mold-3.0.0-x86_64-linux/bin/mold",
+            )
+        }
+        original = install_ci_tool.TOOLS
+        install_ci_tool.TOOLS = pins
+        try:
+            with tempfile.TemporaryDirectory() as dest:
+                bin_dir = Path(dest) / "bin"
+                target = install_ci_tool.install("mold", bin_dir, fetch=lambda _: archive)
+                link = bin_dir / "ld.mold"
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(link.resolve(), target.resolve())
+        finally:
+            install_ci_tool.TOOLS = original
+
 
 if __name__ == "__main__":
     unittest.main()
