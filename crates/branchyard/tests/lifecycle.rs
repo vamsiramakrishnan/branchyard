@@ -4,7 +4,7 @@
 //! removing it with a record that outlives it in the feed. Hermetic.
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

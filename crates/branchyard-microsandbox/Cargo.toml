@@ -17,6 +17,7 @@ workspace = true
 microsandbox = ["dep:microsandbox", "dep:tempfile", "dep:tokio", "dep:serde", "dep:serde_json", "dep:sha2", "dep:hex"]
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 branchyard-support = { path = "../branchyard-support" }
 branchyard-sandbox = { path = "../branchyard-sandbox" }
 # The local runtime and the network type surface only: no cloud backend, no

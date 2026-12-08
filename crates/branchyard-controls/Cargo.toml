@@ -11,6 +11,7 @@ description = "Selected upstream harness controls, adapted for Branchyard"
 workspace = true
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 # The catalogs in catalog/*.toml, embedded and read at run time.
 serde = { workspace = true, features = ["derive"] }
 toml = { workspace = true }

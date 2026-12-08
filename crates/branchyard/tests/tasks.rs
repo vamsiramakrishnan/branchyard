@@ -7,7 +7,7 @@
 //! restored byte for byte; and what sync reads.
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;

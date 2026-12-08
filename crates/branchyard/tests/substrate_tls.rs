@@ -4,7 +4,7 @@
 //! generated here. Hermetic; not evidence about a Substrate cluster.
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::Path;

@@ -1,6 +1,6 @@
 //! Runtime HTTP adapters over a real local PTY and fake console authorization.
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

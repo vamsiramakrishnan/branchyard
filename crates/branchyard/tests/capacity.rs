@@ -4,7 +4,7 @@
 //! a child by the router and says why.
 
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;

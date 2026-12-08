@@ -26,10 +26,14 @@ members = [
     "crates/branchyard-testkit",
     "crates/branchyard-wire",
     "crates/branchyard-workspace",
+    "crates/branchyard-workspace-hack",
 ]
 # A [patch.crates-io] crate, not a member (see the patch at the end).
 exclude = ["patches/zstd-0.13"]
 resolver = "2"
+
+[workspace.metadata.cargo-machete]
+ignored = ["branchyard-workspace-hack"]
 
 [workspace.package]
 version = "0.7.1"

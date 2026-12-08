@@ -6,7 +6,7 @@
 //! both logs record them, and the sender's trace rides along.
 
 #![allow(clippy::unwrap_used, clippy::panic)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

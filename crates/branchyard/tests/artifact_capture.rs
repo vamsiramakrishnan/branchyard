@@ -1,7 +1,7 @@
 //! Producer-bound outbox collection over a hermetic fake harness; no model or cloud.
 
 #![allow(clippy::unwrap_used, clippy::panic)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::fs;
 use std::process::{Command, Stdio};

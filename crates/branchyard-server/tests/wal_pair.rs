@@ -6,7 +6,7 @@
 //! legitimate pair, a real database beside its real log, still opens.
 
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::Path;

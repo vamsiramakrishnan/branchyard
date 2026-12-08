@@ -3,7 +3,7 @@
 //! harness calling it are tested end to end in `branchyard-mcp`.
 
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::fs;
 use std::time::{Duration, Instant};

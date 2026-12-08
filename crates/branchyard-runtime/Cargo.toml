@@ -11,6 +11,7 @@ description = "Runs a harness driver against a harness process, locally or throu
 workspace = true
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 branchyard-support = { path = "../branchyard-support" }
 branchyard-harness = { path = "../branchyard-harness" }
 branchyard-sandbox = { path = "../branchyard-sandbox" }

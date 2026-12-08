@@ -9,7 +9,7 @@
 //! Hermetic; nothing here is evidence about Microsandbox itself.
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::Path;

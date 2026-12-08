@@ -11,7 +11,7 @@
 //! on one database firing a schedule time once.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

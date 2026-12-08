@@ -15,6 +15,7 @@ name = "branchyard-mcp"
 path = "src/main.rs"
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 branchyard-support = { path = "../branchyard-support" }
 branchyard = { path = "../branchyard" }
 branchyard-client = { path = "../branchyard-client" }

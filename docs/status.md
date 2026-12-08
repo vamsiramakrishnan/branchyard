@@ -97,7 +97,7 @@ On 24–25 October, models in Claude Code, Codex, Gemini CLI, Qwen Code, DeepSee
 
 ## Crates
 
-The [workspace manifest](../Cargo.toml) lists the <!-- fact:workspace.crate_count -->26<!-- /fact --> crates. The [validation record](validation.md#passed-locally) describes their test suites, including the Herdr plugin’s fake-host test.
+The [workspace manifest](../Cargo.toml) lists the <!-- fact:workspace.crate_count -->27<!-- /fact --> crates. The [validation record](validation.md#passed-locally) describes their test suites, including the Herdr plugin’s fake-host test.
 
 ## Vendored sources
 

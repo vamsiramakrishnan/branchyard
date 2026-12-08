@@ -12,6 +12,7 @@ description = "The in-sandbox exec bridge for sandboxes without an exec API, and
 workspace = true
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 branchyard-support = { path = "../branchyard-support" }
 branchyard-sandbox = { path = "../branchyard-sandbox" }
 base64 = { workspace = true }

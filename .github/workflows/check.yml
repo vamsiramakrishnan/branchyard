@@ -153,6 +153,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=2g
           --health-cmd pg_isready
           --health-interval 5s
           --health-timeout 5s
@@ -184,6 +185,16 @@ jobs:
           # The partitions build the same thing, so they share a key.
           shared-key: postgres
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Tune ephemeral PostgreSQL for speed
+        run: |
+          if command -v psql >/dev/null 2>&1; then
+            PGPASSWORD=postgres psql -h localhost -U postgres -d postgres \
+              -c "ALTER SYSTEM SET fsync = off;" \
+              -c "ALTER SYSTEM SET synchronous_commit = off;" \
+              -c "ALTER SYSTEM SET full_page_writes = off;" \
+              -c "ALTER SYSTEM SET checkpoint_timeout = '30min';" \
+              -c "SELECT pg_reload_conf();"
+          fi
       - run: python3 tools/install_ci_tool.py cargo-nextest
       - run: cargo fetch --locked
       - name: Prebuild test helper binaries

@@ -6,7 +6,7 @@
 //! engine is killed mid-setup (a real SIGKILL of a child process).
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::fs;
 use std::os::unix::fs::symlink;

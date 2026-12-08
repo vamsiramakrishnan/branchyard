@@ -1,0 +1,5 @@
+# cargo-hakari configuration unifying shared third-party dependency features
+# across the workspace so multi-crate CI jobs share one compiled dependency graph.
+hakari-package = "branchyard-workspace-hack"
+resolver = "2"
+dep-format-version = "4"

@@ -1,6 +1,6 @@
 //! Choosing where a branch's harness runs.
 
-mod common;
+use crate::common;
 
 use branchyard::{BranchStatus, Error, Provider, SandboxOptions, SubstrateOptions, TaskOptions};
 use common::{stored_record, Fixture};

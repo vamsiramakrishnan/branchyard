@@ -94,10 +94,32 @@ fn build(package: &str, bin: &str, artifact: &Path, plain: bool) -> &'static Pat
         built.insert(key, path);
         return path;
     }
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let run = std::env::var("NEXTEST_RUN_ID").ok();
+    let path = build_with_cargo(
+        &cargo,
+        package,
+        bin,
+        &profile_dir,
+        plain && coverage,
+        run.as_deref(),
+    );
+    let path: &'static Path = Box::leak(path.into_boxed_path());
+    built.insert(key, path);
+    path
+}
+
+fn build_with_cargo(
+    cargo: &std::ffi::OsStr,
+    package: &str,
+    bin: &str,
+    profile_dir: &Path,
+    plain_under_coverage: bool,
+    run: Option<&str>,
+) -> PathBuf {
     let target_dir = profile_dir
         .parent()
         .unwrap_or_else(|| panic!("{} has no target directory", profile_dir.display()));
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = Command::new(cargo);
     command
         .args(["build", "--quiet", "--offline", "--manifest-path"])
@@ -111,7 +133,7 @@ fn build(package: &str, bin: &str, artifact: &Path, plain: bool) -> &'static Pat
     // A plain build under `cargo llvm-cov` goes to a target directory of its
     // own: cargo's fingerprint does not see the RUSTC_WRAPPER that
     // instruments, so it would reuse the instrumented binary in the shared one.
-    let (target_dir, built_dir) = if plain && coverage {
+    let (target_dir, built_dir) = if plain_under_coverage {
         command.env_remove("RUSTC_WRAPPER");
         for flags in ["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"] {
             command.env_remove(flags);
@@ -121,7 +143,7 @@ fn build(package: &str, bin: &str, artifact: &Path, plain: bool) -> &'static Pat
         let built_dir = own.join(profile);
         (own, built_dir)
     } else {
-        (target_dir.to_path_buf(), profile_dir.clone())
+        (target_dir.to_path_buf(), profile_dir.to_path_buf())
     };
     command.env("CARGO_TARGET_DIR", &target_dir);
     match profile_dir.file_name().and_then(|n| n.to_str()) {
@@ -132,7 +154,7 @@ fn build(package: &str, bin: &str, artifact: &Path, plain: bool) -> &'static Pat
         Some(other) => {
             command.args(["--profile", other]);
         }
-        None => panic!("unexpected build location {}", artifact.display()),
+        None => panic!("unexpected build location {}", profile_dir.display()),
     }
     let path = built_dir.join(bin);
     // Under nextest each test is a process of its own, so the map above only
@@ -140,8 +162,7 @@ fn build(package: &str, bin: &str, artifact: &Path, plain: bool) -> &'static Pat
     // directory's lock even when it builds nothing, and the processes of one
     // run would queue on it, so the first to build records the run, and the
     // others of that run take the binary as built.
-    let run = std::env::var("NEXTEST_RUN_ID").ok();
-    if !run.as_deref().is_some_and(|run| built_in_run(&path, run)) {
+    if !run.is_some_and(|run| built_in_run(&path, run)) {
         let status = command
             .status()
             .unwrap_or_else(|e| panic!("run cargo to build {bin}: {e}"));
@@ -149,13 +170,11 @@ fn build(package: &str, bin: &str, artifact: &Path, plain: bool) -> &'static Pat
             status.success(),
             "building {bin} of {package} failed: {status}"
         );
-        if let Some(run) = &run {
+        if let Some(run) = run {
             record_run(&path, run);
         }
     }
     assert!(path.is_file(), "{} was not built", path.display());
-    let path: &'static Path = Box::leak(path.into_boxed_path());
-    built.insert(key, path);
     path
 }
 
@@ -435,5 +454,140 @@ mod tests {
             None,
             None,
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "BY_TEST_PREBUILT_PLAIN_BIN_DIR is set")]
+    fn missing_plain_prebuilt_binary_fails_closed() {
+        let scratch = crate::Scratch::new("testkit-prebuilt-plain-miss");
+        let _ = resolve_prebuilt_with(
+            "fake-acp-agent",
+            scratch.path(),
+            true,
+            Some("1"),
+            None,
+            Some(scratch.path()),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "BY_TEST_PREBUILT_BIN_DIR is set")]
+    fn missing_helper_dir_prebuilt_binary_fails_closed() {
+        let scratch = crate::Scratch::new("testkit-prebuilt-dir-miss");
+        let _ = resolve_prebuilt_with(
+            "fake-acp-agent",
+            scratch.path(),
+            false,
+            Some("1"),
+            Some(scratch.path()),
+            None,
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_with_cargo_invokes_fake_cargo_records_run_and_separates_plain_builds() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = crate::Scratch::new("testkit-build-cargo");
+        let target = scratch.path().join("target");
+        let log = scratch.path().join("cargo.log");
+        let fake_cargo = scratch.path().join("fake-cargo");
+        let script = format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             if [ -n \"${{CARGO_MANIFEST_DIR+x}}\" ]; then exit 2; fi\n\
+             echo \"$*\" >> \"{}\"\n\
+             profile=debug\n\
+             bin=\"\"\n\
+             while [ $# -gt 0 ]; do\n\
+               case \"$1\" in\n\
+                 --release) profile=release; shift ;;\n\
+                 --profile) profile=\"$2\"; shift 2 ;;\n\
+                 --bin) bin=\"$2\"; shift 2 ;;\n\
+                 *) shift ;;\n\
+               esac\n\
+             done\n\
+             mkdir -p \"${{CARGO_TARGET_DIR}}/${{profile}}\"\n\
+             printf '#!/bin/sh\\n' > \"${{CARGO_TARGET_DIR}}/${{profile}}/${{bin}}\"\n",
+            log.display()
+        );
+        std::fs::write(&fake_cargo, script).expect("write fake cargo");
+        std::fs::set_permissions(&fake_cargo, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake cargo");
+
+        let debug_profile = target.join("debug");
+        let first = build_with_cargo(
+            fake_cargo.as_os_str(),
+            "branchyard-runtime",
+            "fake-bin",
+            &debug_profile,
+            false,
+            Some("run-1"),
+        );
+        assert_eq!(first, debug_profile.join("fake-bin"));
+        assert!(first.is_file());
+        assert_eq!(
+            std::fs::read_to_string(&log).expect("log").lines().count(),
+            1
+        );
+
+        let cached = build_with_cargo(
+            fake_cargo.as_os_str(),
+            "branchyard-runtime",
+            "fake-bin",
+            &debug_profile,
+            false,
+            Some("run-1"),
+        );
+        assert_eq!(cached, first);
+        assert_eq!(
+            std::fs::read_to_string(&log).expect("log").lines().count(),
+            1,
+            "second call in same NEXTEST_RUN_ID must skip cargo"
+        );
+
+        let plain = build_with_cargo(
+            fake_cargo.as_os_str(),
+            "branchyard-runtime",
+            "fake-bin",
+            &debug_profile,
+            true,
+            Some("run-1"),
+        );
+        assert_eq!(plain, target.join("uninstrumented/debug/fake-bin"));
+        assert!(plain.is_file());
+        assert_eq!(
+            std::fs::read_to_string(&log).expect("log").lines().count(),
+            2
+        );
+
+        let release_profile = target.join("release");
+        let released = build_with_cargo(
+            fake_cargo.as_os_str(),
+            "branchyard-runtime",
+            "fake-bin",
+            &release_profile,
+            false,
+            None,
+        );
+        assert_eq!(released, release_profile.join("fake-bin"));
+        assert!(released.is_file());
+
+        let custom_profile = target.join("custom");
+        let custom = build_with_cargo(
+            fake_cargo.as_os_str(),
+            "branchyard-runtime",
+            "fake-bin",
+            &custom_profile,
+            false,
+            None,
+        );
+        assert_eq!(custom, custom_profile.join("fake-bin"));
+        assert!(custom.is_file());
+
+        let recorded = std::fs::read_to_string(&log).expect("read log");
+        assert!(recorded.contains("--release"), "{recorded}");
+        assert!(recorded.contains("--profile custom"), "{recorded}");
     }
 }

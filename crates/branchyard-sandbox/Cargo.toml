@@ -11,6 +11,7 @@ description = "Vendor-independent sandbox provider capabilities and admission ch
 workspace = true
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 branchyard-support = { path = "../branchyard-support" }
 shlex = { workspace = true }
 

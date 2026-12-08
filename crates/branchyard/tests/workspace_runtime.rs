@@ -1,6 +1,6 @@
 //! Real local PTYs and fake-provider workspace interaction; no model calls.
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};

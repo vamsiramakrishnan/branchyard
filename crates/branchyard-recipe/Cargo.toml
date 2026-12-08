@@ -11,6 +11,7 @@ description = "Environment recipes (repository scripts that create a VM) and a s
 workspace = true
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 branchyard-support = { path = "../branchyard-support" }
 branchyard-sandbox = { path = "../branchyard-sandbox" }
 serde = { workspace = true, features = ["derive"] }

@@ -6,7 +6,7 @@
 //! server are tested in their own crates.
 
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::process::{Child, Command, Stdio};
 

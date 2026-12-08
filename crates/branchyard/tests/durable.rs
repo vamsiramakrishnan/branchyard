@@ -8,7 +8,7 @@
 //! ignored `engine_child` test) starts a turn and is sent SIGKILL.
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::Path;

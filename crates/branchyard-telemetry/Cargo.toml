@@ -23,6 +23,7 @@ workspace = true
 testing = ["opentelemetry_sdk/testing"]
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 branchyard-support = { path = "../branchyard-support" }
 jiff = { workspace = true, features = ["std"] }
 opentelemetry = { workspace = true }

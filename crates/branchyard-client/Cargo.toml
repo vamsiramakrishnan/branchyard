@@ -16,6 +16,7 @@ workspace = true
 schema = ["dep:schemars", "branchyard/schema"]
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 blake3 = { workspace = true }
 branchyard = { path = "../branchyard" }
 branchyard-support = { path = "../branchyard-support" }

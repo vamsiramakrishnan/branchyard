@@ -7,7 +7,7 @@
 //! addressed.
 
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use branchyard::{Activity, DiffSide, FeedbackSource, FileStatus, ReviewComment};
 use branchyard_client::api::{

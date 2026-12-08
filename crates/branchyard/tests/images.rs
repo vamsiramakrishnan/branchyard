@@ -5,7 +5,7 @@
 //! no registry, no network. No model is called.
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

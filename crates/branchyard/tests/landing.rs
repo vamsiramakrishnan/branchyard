@@ -5,7 +5,7 @@
 //! `LAND_FIXES` of them; and the parent's wake says what landed.
 
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};

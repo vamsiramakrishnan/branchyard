@@ -10,7 +10,7 @@
 //! gateway and nothing else. Hermetic: nothing leaves this host.
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;

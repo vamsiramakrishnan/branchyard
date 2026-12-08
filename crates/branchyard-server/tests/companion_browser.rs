@@ -9,7 +9,7 @@
 //! directory; otherwise `$(npm root -g)/playwright` is tried, with
 //! `PLAYWRIGHT_BROWSERS_PATH` (default `/opt/pw-browsers` when present).
 
-mod common;
+use crate::common;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;

@@ -20,6 +20,7 @@ workspace = true
 fake = ["dep:tokio-stream", "tokio/net"]
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 branchyard-support = { path = "../branchyard-support" }
 branchyard-bridge = { path = "../branchyard-bridge" }
 branchyard-sandbox = { path = "../branchyard-sandbox" }

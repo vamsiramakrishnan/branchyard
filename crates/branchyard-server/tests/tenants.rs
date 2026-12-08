@@ -2,7 +2,7 @@
 //! `docs/server.md#identity-and-scopes` and `docs/server.md#quotas`.
 
 #![allow(clippy::panic)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use branchyard_client::api::{MergeRequest, OperationState};
 use branchyard_client::new_key;

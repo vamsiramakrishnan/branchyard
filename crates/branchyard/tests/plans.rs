@@ -3,7 +3,7 @@
 //! child is given its parent's brief, including entries added later.
 
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use branchyard::{
     Activity, BranchStatus, DelegationPlan, Envelope, Error, Policy, Spawn, TaskOptions,

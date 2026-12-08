@@ -3,7 +3,7 @@
 //! tree, scratch lock contention across two clients, and survival across a
 //! restart. See `docs/storage.md`.
 
-mod common;
+use crate::common;
 
 use branchyard::{BranchStatus, Envelope};
 use branchyard_client::api::{OperationState, PolicySpec, SendRequest, SpawnRequest, TaskRequest};

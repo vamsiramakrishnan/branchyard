@@ -7,6 +7,7 @@ publish.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "Serves Branchyard repositories over an authenticated HTTP JSON and SSE API"
+autotests = false
 
 [lints]
 workspace = true
@@ -25,6 +26,7 @@ postgres = ["dep:postgres", "branchyard/postgres"]
 schema = ["dep:schemars", "branchyard/schema"]
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 branchyard-support = { path = "../branchyard-support" }
 google-cloud-auth = { workspace = true }
 # IAP and federated OIDC token verification (src/federated.rs); already in
@@ -97,3 +99,72 @@ tempfile = { workspace = true }
 dist = true
 include = ["../../LICENSE", "../../THIRD_PARTY.md", "../../packaging/licenses"]
 features = ["postgres"]
+
+# Consolidated integration test targets.
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+[[test]]
+name = "api"
+path = "tests/api.rs"
+
+[[test]]
+name = "console_changes_browser"
+path = "tests/console_changes_browser.rs"
+
+[[test]]
+name = "console_connections_browser"
+path = "tests/console_connections_browser.rs"
+
+[[test]]
+name = "console_guided_browser"
+path = "tests/console_guided_browser.rs"
+
+[[test]]
+name = "console_pr_gateway"
+path = "tests/console_pr_gateway.rs"
+
+[[test]]
+name = "console_trajectory_browser"
+path = "tests/console_trajectory_browser.rs"
+
+[[test]]
+name = "console_workspace_browser"
+path = "tests/console_workspace_browser.rs"
+
+[[test]]
+name = "effects"
+path = "tests/effects.rs"
+
+[[test]]
+name = "postgres"
+path = "tests/postgres.rs"
+
+[[test]]
+name = "precheck_token"
+path = "tests/precheck_token.rs"
+
+[[test]]
+name = "server_config_schema"
+path = "tests/server_config_schema.rs"
+
+[[test]]
+name = "signals"
+path = "tests/signals.rs"
+
+[[test]]
+name = "sync"
+path = "tests/sync.rs"
+
+[[test]]
+name = "webhook"
+path = "tests/webhook.rs"
+
+[[test]]
+name = "workspace_pr"
+path = "tests/workspace_pr.rs"
+
+[[test]]
+name = "workspace_token"
+path = "tests/workspace_token.rs"

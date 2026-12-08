@@ -4,7 +4,7 @@
 //! [`Yard`] handles on one repository, as other durability tests use to
 //! stand in for two engines).
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;
