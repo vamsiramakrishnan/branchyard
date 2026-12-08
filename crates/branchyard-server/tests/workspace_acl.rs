@@ -1,6 +1,6 @@
 //! Hermetic legacy-path regression checks for durable workspace membership.
 #![allow(clippy::unwrap_used)] // tests: failures report invalid test setup
-mod common;
+use crate::common;
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;

@@ -6,7 +6,7 @@
 //! dispatcher consolidates on the configured schedule.
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

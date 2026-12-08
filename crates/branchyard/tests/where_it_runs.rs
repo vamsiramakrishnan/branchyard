@@ -5,7 +5,7 @@
 //! agent.
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use branchyard::{BranchInfo, Provider, RecipeOptions, SandboxOptions, SubstrateOptions};
 use common::{edit_record, stored_record, Fixture};

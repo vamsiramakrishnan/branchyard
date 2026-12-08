@@ -15,6 +15,7 @@ name = "branchyard-herdr"
 path = "src/main.rs"
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 branchyard = { path = "../branchyard" }
 branchyard-client = { path = "../branchyard-client" }
 branchyard-support = { path = "../branchyard-support" }

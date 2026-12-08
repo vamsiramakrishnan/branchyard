@@ -11,5 +11,6 @@ description = "The one HTTP/1.1 wire codec: request and response heads, body fra
 workspace = true
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 # Head parsing. Already in Cargo.lock.
 httparse = { workspace = true }

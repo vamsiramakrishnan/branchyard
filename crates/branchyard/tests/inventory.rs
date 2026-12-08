@@ -7,7 +7,7 @@
 //! network. Requires `sh`.
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -661,12 +661,13 @@ fn the_router_excludes_what_the_machine_cannot_run_with_the_reason() {
 #[test]
 fn a_gate_installs_on_demand_under_auto_and_records_it() {
     let m = Machine::new();
+    let child_test = common::child_test_name(module_path!(), "gate_install_child");
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.env_clear();
     branchyard_testkit::hermetic(&mut command);
     let output = command
         .args([
-            "gate_install_child",
+            child_test.as_str(),
             "--exact",
             "--ignored",
             "--test-threads=1",

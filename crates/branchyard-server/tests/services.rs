@@ -5,7 +5,7 @@
 //! register and deregister what, workers listed as services, and the
 //! server announcing itself in the served repository's own registry.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

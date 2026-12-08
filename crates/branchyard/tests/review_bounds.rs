@@ -3,7 +3,7 @@
 //! agent, local repository; hermetic.
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use branchyard::{DiffSide, Feedback, FeedbackItem, FeedbackSource, MAX_ADDRESSED_REVIEWS};
 use common::Fixture;

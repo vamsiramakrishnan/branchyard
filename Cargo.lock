@@ -665,6 +665,7 @@ dependencies = [
  "branchyard-testkit",
  "branchyard-wire",
  "branchyard-workspace",
+ "branchyard-workspace-hack",
  "glob",
  "hex",
  "percent-encoding",
@@ -699,6 +700,7 @@ dependencies = [
  "branchyard-sandbox",
  "branchyard-support",
  "branchyard-testkit",
+ "branchyard-workspace-hack",
  "hex",
  "schemars 1.2.2",
  "serde",
@@ -713,6 +715,7 @@ dependencies = [
  "branchyard-sandbox",
  "branchyard-support",
  "branchyard-testkit",
+ "branchyard-workspace-hack",
  "clap",
  "hex",
  "libc",
@@ -746,6 +749,7 @@ dependencies = [
  "branchyard-testkit",
  "branchyard-wire",
  "branchyard-workspace",
+ "branchyard-workspace-hack",
  "clap",
  "clap_complete",
  "clap_mangen",
@@ -779,6 +783,7 @@ dependencies = [
  "branchyard-support",
  "branchyard-testkit",
  "branchyard-wire",
+ "branchyard-workspace-hack",
  "percent-encoding",
  "rustls",
  "schemars 1.2.2",
@@ -795,6 +800,7 @@ dependencies = [
  "branchyard-harness",
  "branchyard-provision",
  "branchyard-wire",
+ "branchyard-workspace-hack",
  "dirs",
  "glob",
  "hex",
@@ -814,6 +820,7 @@ dependencies = [
  "branchyard-sandbox",
  "branchyard-support",
  "branchyard-testkit",
+ "branchyard-workspace-hack",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -823,6 +830,7 @@ dependencies = [
 name = "branchyard-controls"
 version = "0.7.1"
 dependencies = [
+ "branchyard-workspace-hack",
  "serde",
  "serde_json",
  "toml",
@@ -834,6 +842,7 @@ version = "0.7.1"
 dependencies = [
  "agent-client-protocol-schema",
  "branchyard-controls",
+ "branchyard-workspace-hack",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -849,6 +858,7 @@ dependencies = [
  "branchyard-client",
  "branchyard-support",
  "branchyard-testkit",
+ "branchyard-workspace-hack",
  "clap",
  "serde",
  "serde_json",
@@ -866,6 +876,7 @@ dependencies = [
  "branchyard-client",
  "branchyard-support",
  "branchyard-testkit",
+ "branchyard-workspace-hack",
  "clap",
  "rmcp",
  "serde_json",
@@ -879,6 +890,7 @@ dependencies = [
  "branchyard-sandbox",
  "branchyard-support",
  "branchyard-testkit",
+ "branchyard-workspace-hack",
  "hex",
  "microsandbox",
  "serde",
@@ -896,6 +908,7 @@ dependencies = [
  "branchyard-controls",
  "branchyard-harness",
  "branchyard-support",
+ "branchyard-workspace-hack",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -920,6 +933,7 @@ version = "0.7.1"
 dependencies = [
  "branchyard-sandbox",
  "branchyard-support",
+ "branchyard-workspace-hack",
  "serde",
  "serde_json",
  "shlex",
@@ -935,6 +949,7 @@ dependencies = [
  "branchyard-support",
  "branchyard-testkit",
  "branchyard-wire",
+ "branchyard-workspace-hack",
  "libc",
  "rcgen",
  "rustix",
@@ -951,6 +966,7 @@ version = "0.7.1"
 dependencies = [
  "branchyard-support",
  "branchyard-testkit",
+ "branchyard-workspace-hack",
  "shlex",
 ]
 
@@ -977,6 +993,7 @@ dependencies = [
  "branchyard-telemetry",
  "branchyard-testkit",
  "branchyard-workspace",
+ "branchyard-workspace-hack",
  "clap",
  "futures-util",
  "google-cloud-auth",
@@ -1015,6 +1032,7 @@ dependencies = [
  "branchyard-config",
  "branchyard-harness",
  "branchyard-provision",
+ "branchyard-workspace-hack",
  "hex",
  "schemars 1.2.2",
  "serde",
@@ -1036,6 +1054,7 @@ dependencies = [
  "branchyard-support",
  "branchyard-testkit",
  "branchyard-workspace",
+ "branchyard-workspace-hack",
  "prost",
  "prost-types",
  "protoc-bin-vendored",
@@ -1055,6 +1074,7 @@ version = "0.7.1"
 dependencies = [
  "branchyard-support",
  "branchyard-testkit",
+ "branchyard-workspace-hack",
  "getrandom 0.4.3",
  "jiff",
  "rustix",
@@ -1074,6 +1094,7 @@ dependencies = [
  "branchyard-sync",
  "branchyard-testkit",
  "branchyard-wire",
+ "branchyard-workspace-hack",
  "google-cloud-auth",
  "hex",
  "ring",
@@ -1093,6 +1114,7 @@ dependencies = [
  "branchyard-support",
  "branchyard-telemetry",
  "branchyard-testkit",
+ "branchyard-workspace-hack",
  "jiff",
  "opentelemetry",
  "opentelemetry-otlp",
@@ -1123,6 +1145,7 @@ dependencies = [
 name = "branchyard-wire"
 version = "0.7.1"
 dependencies = [
+ "branchyard-workspace-hack",
  "httparse",
 ]
 
@@ -1132,7 +1155,29 @@ version = "0.7.1"
 dependencies = [
  "branchyard-support",
  "branchyard-testkit",
+ "branchyard-workspace-hack",
  "rustix",
+]
+
+[[package]]
+name = "branchyard-workspace-hack"
+version = "0.7.1"
+dependencies = [
+ "backon",
+ "clap",
+ "jiff",
+ "opentelemetry",
+ "reqwest",
+ "rusqlite",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tokio",
+ "toml_edit",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -5899,10 +5944,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
  "indexmap 2.14.2",
  "itoa",
  "memchr",

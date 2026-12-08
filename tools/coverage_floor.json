@@ -26,7 +26,8 @@
     "branchyard-support": 87.6,
     "branchyard-testkit": 94.4,
     "branchyard-wire": 98.3,
-    "branchyard-telemetry": 95.2
+    "branchyard-telemetry": 95.2,
+    "branchyard-workspace-hack": 100.0
   },
   "files": {
     "crates/branchyard/src/bundle.rs": 96.4,

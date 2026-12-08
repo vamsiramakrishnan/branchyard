@@ -3,7 +3,7 @@
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
 
-mod common;
+use crate::common;
 
 use branchyard_client::api::OperationState;
 use branchyard_server::config::{Config, Principal, Token};

@@ -6,7 +6,7 @@
 //! engine is killed mid-setup (a real SIGKILL of a child process).
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -565,9 +565,10 @@ fn setup_cut_short_by_a_killed_engine_is_recovered_and_runs_again() {
         once = once.display(),
         pids = f.dir.join("sleeper").display()
     );
+    let child_test = common::child_test_name(module_path!(), "workspace_child");
     let child = Command::new(std::env::current_exe().unwrap())
         .args([
-            "workspace_child",
+            child_test.as_str(),
             "--exact",
             "--ignored",
             "--test-threads=1",

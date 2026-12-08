@@ -1,6 +1,6 @@
 //! One server per data directory.
 
-mod common;
+use crate::common;
 
 use common::{Fixture, Server};
 

@@ -166,3 +166,13 @@ pub fn assert_no_drift(yard: &branchyard::Yard) {
     let drift = yard.drift(None).unwrap();
     assert!(drift.is_empty(), "records and logs disagree: {drift:?}");
 }
+
+/// Qualifies an ignored child-test name for `--exact` re-execution of the
+/// current test binary, whether the caller's file is compiled standalone or
+/// as a module inside `tests/it.rs`.
+pub fn child_test_name(module_path: &str, name: &str) -> String {
+    match module_path.split_once("::") {
+        Some((_, rest)) if !rest.is_empty() => format!("{rest}::{name}"),
+        _ => name.to_string(),
+    }
+}

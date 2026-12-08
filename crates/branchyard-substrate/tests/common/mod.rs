@@ -5,9 +5,8 @@
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Once, OnceLock};
+use std::sync::Once;
 use std::time::Duration;
 
 use branchyard_bridge::Signer;
@@ -21,40 +20,14 @@ pub const TEMPLATE: &str = "by-bridge";
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 static HERMETIC: Once = Once::new();
 
-/// The `branchyard-bridge` binary, built once per test binary into this
-/// build's target directory; cargo exposes a binary's path only to its own
-/// package's tests.
+/// The `branchyard-bridge` binary, built once per target directory via
+/// [`branchyard_testkit::built`] (or resolved from `BY_TEST_PREBUILT_BIN_DIR` in CI).
 pub fn bridge_binary() -> &'static Path {
-    static BRIDGE: OnceLock<PathBuf> = OnceLock::new();
-    BRIDGE.get_or_init(|| {
-        let exe = std::env::current_exe().unwrap();
-        let profile_dir = exe.parent().and_then(Path::parent).unwrap().to_path_buf();
-        let target_dir = profile_dir.parent().unwrap();
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let mut command = Command::new(cargo);
-        command
-            .args(["build", "--quiet", "--offline", "--manifest-path"])
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml"))
-            .args(["-p", "branchyard-bridge", "--bin", "branchyard-bridge"])
-            .env("CARGO_TARGET_DIR", target_dir);
-        match profile_dir.file_name().and_then(|n| n.to_str()) {
-            Some("debug") => {}
-            Some("release") => {
-                command.arg("--release");
-            }
-            Some(other) => {
-                command.args(["--profile", other]);
-            }
-            None => panic!("unexpected test binary location {}", exe.display()),
-        }
-        assert!(
-            command.status().unwrap().success(),
-            "building branchyard-bridge failed"
-        );
-        let bridge = profile_dir.join("branchyard-bridge");
-        assert!(bridge.is_file(), "{} was not built", bridge.display());
-        bridge
-    })
+    branchyard_testkit::built(
+        "branchyard-bridge",
+        "branchyard-bridge",
+        &std::env::current_exe().unwrap(),
+    )
 }
 
 /// A fresh temporary directory, removed on drop.

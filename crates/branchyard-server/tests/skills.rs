@@ -5,7 +5,7 @@
 //! repository the server does not serve is refused.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::fs;
 

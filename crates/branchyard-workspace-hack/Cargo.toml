@@ -1,0 +1,51 @@
+[package]
+name = "branchyard-workspace-hack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Unified feature set shared across workspace members (cargo-hakari)"
+
+[lints]
+workspace = true
+
+# Declared solely to unify third-party dependency features across workspace builds.
+[package.metadata.cargo-machete]
+ignored = [
+    "backon",
+    "clap",
+    "jiff",
+    "opentelemetry",
+    "reqwest",
+    "rusqlite",
+    "rustix",
+    "rustls",
+    "serde",
+    "serde_json",
+    "sha2",
+    "tokio",
+    "toml_edit",
+    "tracing",
+    "tracing-subscriber",
+]
+
+[dependencies]
+backon = { workspace = true, features = ["std-blocking-sleep", "tokio-sleep"] }
+clap = { workspace = true, features = ["env"] }
+jiff = { workspace = true, features = ["default", "std"] }
+opentelemetry = { workspace = true }
+reqwest = { workspace = true, features = ["blocking", "json", "rustls-no-provider"] }
+rusqlite = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+toml_edit = { workspace = true, features = ["display", "serde"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter", "json"] }
+
+[target."cfg(unix)".dependencies]
+rustix = { workspace = true, features = ["fs", "net", "thread"] }

@@ -4,7 +4,7 @@
 //! an injected fault point between an intent and its effect.
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -386,9 +386,15 @@ fn try_child() {
 }
 
 fn crash(f: &Fixture, test: &str, env: &[(&str, &str)]) {
+    let child_test = common::child_test_name(module_path!(), test);
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args([test, "--exact", "--ignored", "--test-threads=1"])
+        .args([
+            child_test.as_str(),
+            "--exact",
+            "--ignored",
+            "--test-threads=1",
+        ])
         .env("BY_CHILD_ROOT", &f.root)
         .stdout(Stdio::null())
         .stderr(Stdio::null());

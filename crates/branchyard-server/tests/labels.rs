@@ -6,7 +6,7 @@
 //! malformed label is refused at admission; such an operation is listed in
 //! `GET /v1/problems` for its tenant and `admin` until a worker claims it.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

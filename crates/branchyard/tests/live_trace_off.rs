@@ -5,7 +5,7 @@
 //! the zero is the switch's doing and not the subscriber's blindness.
 
 #![allow(clippy::unwrap_used, clippy::panic)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

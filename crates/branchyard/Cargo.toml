@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 description = "Delegate coding work to agent harnesses on git branches, and merge only validated results"
+autotests = false
 readme = "README.md"
 repository = "https://github.com/vamsiramakrishnan/branchyard"
 
@@ -29,6 +30,7 @@ postgres = ["dep:postgres", "dep:tokio", "dep:tokio-postgres-rustls"]
 schema = ["dep:schemars", "branchyard-provision/schema", "branchyard-harness/schema", "branchyard-container/schema", "branchyard-agent-sandbox/schema"]
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 branchyard-support = { path = "../branchyard-support" }
 branchyard-agent-sandbox = { path = "../branchyard-agent-sandbox" }
 branchyard-container = { path = "../branchyard-container" }
@@ -91,3 +93,120 @@ tempfile = { workspace = true }
 [target."cfg(unix)".dependencies]
 # `net`: the broker peeks at a client's connection to see it closed.
 rustix = { workspace = true, features = ["net", "fs"] }
+
+# Consolidated integration test targets.
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+[[test]]
+name = "aiplex_enterprise"
+path = "tests/aiplex_enterprise.rs"
+
+[[test]]
+name = "aiplex_skills_trust"
+path = "tests/aiplex_skills_trust.rs"
+
+[[test]]
+name = "carbon_skills_trust_repros"
+path = "tests/carbon_skills_trust_repros.rs"
+
+[[test]]
+name = "claude_turns"
+path = "tests/claude_turns.rs"
+
+[[test]]
+name = "control_plane"
+path = "tests/control_plane.rs"
+
+[[test]]
+name = "control_plane_copies"
+path = "tests/control_plane_copies.rs"
+
+[[test]]
+name = "control_plane_env"
+path = "tests/control_plane_env.rs"
+
+[[test]]
+name = "control_plane_plain"
+path = "tests/control_plane_plain.rs"
+
+[[test]]
+name = "control_plane_signed"
+path = "tests/control_plane_signed.rs"
+
+[[test]]
+name = "deliverables"
+path = "tests/deliverables.rs"
+
+[[test]]
+name = "effects"
+path = "tests/effects.rs"
+
+[[test]]
+name = "egress"
+path = "tests/egress.rs"
+
+[[test]]
+name = "egress_advisory"
+path = "tests/egress_advisory.rs"
+
+[[test]]
+name = "egress_inspected"
+path = "tests/egress_inspected.rs"
+
+[[test]]
+name = "engine"
+path = "tests/engine.rs"
+
+[[test]]
+name = "engine_env"
+path = "tests/engine_env.rs"
+
+[[test]]
+name = "handoffs"
+path = "tests/handoffs.rs"
+
+[[test]]
+name = "live_trace"
+path = "tests/live_trace.rs"
+
+[[test]]
+name = "logins"
+path = "tests/logins.rs"
+
+[[test]]
+name = "memory"
+path = "tests/memory.rs"
+
+[[test]]
+name = "native"
+path = "tests/native.rs"
+
+[[test]]
+name = "postgres"
+path = "tests/postgres.rs"
+
+[[test]]
+name = "provision"
+path = "tests/provision.rs"
+
+[[test]]
+name = "recipe"
+path = "tests/recipe.rs"
+
+[[test]]
+name = "services"
+path = "tests/services.rs"
+
+[[test]]
+name = "skills"
+path = "tests/skills.rs"
+
+[[test]]
+name = "substrate"
+path = "tests/substrate.rs"
+
+[[test]]
+name = "task_reservations"
+path = "tests/task_reservations.rs"

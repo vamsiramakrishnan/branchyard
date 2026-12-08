@@ -9,7 +9,7 @@
 //! CLI's `tests/guard.rs` turns it off with `BRANCHYARD_GUARD=off`.
 
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 

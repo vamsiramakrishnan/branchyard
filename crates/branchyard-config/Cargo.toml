@@ -11,6 +11,7 @@ description = "Branchyard's configuration file, branchyard.toml: its types, stri
 workspace = true
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 branchyard-harness = { version = "0.7.1", path = "../branchyard-harness" }
 branchyard-provision = { version = "0.7.1", path = "../branchyard-provision" }
 # The one strict URL parser, and how a URL is shown in a message.

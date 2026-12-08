@@ -6,7 +6,7 @@
 //! Hermetic; nothing here is a measurement of any real provider.
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

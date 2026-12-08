@@ -1,7 +1,7 @@
 //! Producer-bound outbox collection over a hermetic fake harness; no model or cloud.
 
 #![allow(clippy::unwrap_used, clippy::panic)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::fs;
 use std::process::{Command, Stdio};
@@ -406,11 +406,12 @@ fn crash_before_park_finish(f: &Fixture, max_wakes: u32) -> branchyard::Delegate
         ),
     )
     .unwrap();
+    let child_test = common::child_test_name(module_path!(), "captured_lead_crash_child");
     let mut command = Command::new(std::env::current_exe().unwrap());
     branchyard_testkit::hermetic(&mut command);
     let mut child = command
         .args([
-            "captured_lead_crash_child",
+            child_test.as_str(),
             "--exact",
             "--ignored",
             "--test-threads=1",

@@ -4,7 +4,7 @@
 //! operation, and a goal's judge falling back when its answer is not a
 //! verdict. See `docs/knowledge.md` and `docs/plans-and-goals.md`.
 
-mod common;
+use crate::common;
 
 use branchyard::{
     prompt_digest, Activity, BranchStatus, Feedback, FeedbackItem, FeedbackSource, GoalActivity,

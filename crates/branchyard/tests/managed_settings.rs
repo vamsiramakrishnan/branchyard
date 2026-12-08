@@ -10,7 +10,7 @@
 //! is evidence about a real sandbox's `/etc`.
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

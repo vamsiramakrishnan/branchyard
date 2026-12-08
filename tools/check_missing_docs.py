@@ -12,9 +12,10 @@ tools/missing_docs_ratchet.json:
 - a crate not listed has a count of zero.
 
 A crate that reaches zero should also carry `#![warn(missing_docs)]` in its
-lib.rs, so editors and Clippy report the item where it is written. The build
-uses its own target directory (target/missing-docs) so it does not disturb the
-main one.
+lib.rs, so editors and Clippy report the item where it is written. The check
+runs `cargo clippy --workspace --lib` with `-A clippy::all -W missing_docs`
+passed to the workspace crates alone, so it shares dependency artifacts with
+the surrounding `cargo clippy` pass without global `RUSTFLAGS` invalidation.
 
     python3 tools/check_missing_docs.py           check against the ratchet
     python3 tools/check_missing_docs.py --write   record the current counts
@@ -33,9 +34,20 @@ RATCHET = ROOT / "tools" / "missing_docs_ratchet.json"
 
 def count():
     env = dict(os.environ)
-    env["RUSTFLAGS"] = (env.get("RUSTFLAGS", "") + " -W missing_docs").strip()
-    env["CARGO_TARGET_DIR"] = str(Path(env.get("CARGO_TARGET_DIR", ROOT / "target")) / "missing-docs")
-    command = ["cargo", "check", "--workspace", "--lib", "--locked", "--offline", "--message-format=json"]
+    command = [
+        "cargo",
+        "clippy",
+        "--workspace",
+        "--lib",
+        "--locked",
+        "--offline",
+        "--message-format=json",
+        "--",
+        "-A",
+        "clippy::all",
+        "-W",
+        "missing_docs",
+    ]
     done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
     if done.returncode != 0:
         sys.exit(f"cargo check failed:\n{done.stderr[-2000:]}")

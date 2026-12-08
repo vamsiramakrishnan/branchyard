@@ -2,7 +2,7 @@
 //! 127.0.0.1, with the fake ACP agent as the `gemini-cli` harness.
 
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use branchyard::{Activity, BranchStatus};
 use branchyard_client::api::{ForkRequest, OperationState, PolicySpec, SendRequest};

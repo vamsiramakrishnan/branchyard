@@ -5,7 +5,7 @@
 //! distiller answers a canned file. No model is called.
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

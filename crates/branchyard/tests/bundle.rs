@@ -4,7 +4,7 @@
 //! read authorization on export. See `docs/storage.md` "Portable bundles".
 
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;

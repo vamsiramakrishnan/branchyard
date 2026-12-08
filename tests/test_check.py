@@ -281,11 +281,11 @@ class Workflow(unittest.TestCase):
             "REQUIRE_BINARIES=1 python3 tests/test_getting_started.py",
             "python tools/check_missing_docs.py",
             "cargo clippy --workspace --all-targets --locked --offline -- -D warnings",
-            "cargo test -p branchyard-client --locked --offline --features schema",
+            "cargo test -p branchyard-client --locked --offline --features schema --test contract",
             "cargo clippy -p branchyard-client --all-targets --locked --offline --features schema -- -D warnings",
-            "cargo test -p branchyard-server --locked --offline --features schema",
+            "cargo test -p branchyard-server --locked --offline --features schema --test server_config_schema",
             "cargo clippy -p branchyard-server --all-targets --locked --offline --features schema -- -D warnings",
-            "cargo test -p branchyard-cli --locked --offline --features schema rig",
+            "cargo test -p branchyard-cli --locked --offline --features schema --bin by rig_json",
             "cargo clippy -p branchyard-cli --all-targets --locked --offline --features schema -- -D warnings",
         ):
             self.assertIn(command, WORKFLOW)
@@ -304,6 +304,7 @@ class Workflow(unittest.TestCase):
             "unused-deps",
             "deny",
             "coverage-shard",
+            "coverage-unit",
             "coverage",
         }
         needs = re.search(r"(?m)^    needs: \[([^\]]*)\]$", text)
@@ -462,10 +463,23 @@ class Workflow(unittest.TestCase):
             for path in retained:
                 self.assertEqual((fixture / path / "keep").read_text(), "payload", path)
 
+    def test_the_engine_partitions_cover_every_test(self):
+        text = job_text("test-engine")
+        partitions = re.search(r"partition: \[([\d, ]+)\]", text)
+        assert partitions is not None, text
+        numbers = [int(n) for n in partitions.group(1).split(",")]
+        count = len(numbers)
+        self.assertEqual(numbers, list(range(1, count + 1)))
+        self.assertIn(f'--partition "slice:${{{{ matrix.partition }}}}/{count}"', text)
+        self.assertIn(f"name: test-engine ${{{{ matrix.partition }}}}/{count}", text)
+        self.assertIn("if: matrix.partition == 1", text)
+
     def test_the_coverage_shards_cover_every_test_and_are_joined_whole(self):
-        # Each shard runs a slice of the workspace's tests; `coverage` holds the floors on their
-        # reports joined end to end, and fails when any shard did not succeed.
+        # Each shard runs a slice of the workspace's tests, while `coverage-unit` runs the unit
+        # report in parallel; `coverage` holds the floors on all joined reports, and fails when
+        # any shard or unit job did not succeed.
         shard = job_text("coverage-shard")
+        unit = job_text("coverage-unit")
         shards = re.search(r"shard: \[([\d, ]+)\]", shard)
         assert shards is not None, shard
         numbers = [int(n) for n in shards.group(1).split(",")]
@@ -475,15 +489,15 @@ class Workflow(unittest.TestCase):
         self.assertIn("cargo llvm-cov nextest --workspace", shard)
         # A process a test kills mid-write leaves a corrupt .profraw; the merge must
         # survive it, in both the shard report and the unit report.
-        commands = [line for line in shard.splitlines() if "cargo llvm-cov nextest" in line]
+        commands = [line for text in (shard, unit) for line in text.splitlines() if "cargo llvm-cov nextest" in line]
         self.assertGreaterEqual(len(commands), 2)
         self.assertTrue(all("--failure-mode all" in line for line in commands), commands)
-        self.assertIn("if: matrix.shard == 1", shard)
-        self.assertIn("--lib --locked --offline --profile ci --lcov --output-path unit.lcov", shard)
+        self.assertIn("--lib --locked --offline --profile ci --lcov --output-path unit.lcov", unit)
         join = job_text("coverage")
-        self.assertIn("needs: [coverage-shard]", join)
+        self.assertIn("needs: [coverage-shard, coverage-unit]", join)
         self.assertIn("if: ${{ !cancelled() }}", join)
-        self.assertIn('test "$RESULT" = success', join)
+        self.assertIn("RESULTS: ${{ join(needs.*.result, ' ') }}", join)
+        self.assertIn('test "$result" = success || exit 1', join)
         reports = " ".join(f"lcov-{n}.info" for n in numbers)
         self.assertIn(f'for report in {reports}; do cat "$report"; echo; done > lcov.info', join)
         self.assertIn("python tools/check_coverage.py lcov.info --unit unit.lcov", join)

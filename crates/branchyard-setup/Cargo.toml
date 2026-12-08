@@ -11,6 +11,7 @@ description = "Branchyard's setup interview: declarative questions, detected def
 workspace = true
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 branchyard-config = { version = "0.7.1", path = "../branchyard-config" }
 branchyard-harness = { version = "0.7.1", path = "../branchyard-harness" }
 branchyard-provision = { version = "0.7.1", path = "../branchyard-provision" }

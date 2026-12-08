@@ -3,7 +3,7 @@
 //! changes anywhere else, with its scope bounded by every ancestor's.
 
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use branchyard::{BranchStatus, Envelope, Error, Policy, Spawn, TaskOptions};
 use common::{fake_agent, Fixture};

@@ -2,7 +2,7 @@
 //! see `docs/server.md#scheduling` and `docs/observability.md`.
 
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use branchyard_client::api::{OperationState, PolicySpec, SpawnRequest, TaskRequest};
 use branchyard_client::new_key;

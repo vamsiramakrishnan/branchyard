@@ -3,7 +3,7 @@
 //! verdict from a file.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::Duration;

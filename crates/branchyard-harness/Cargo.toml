@@ -16,6 +16,7 @@ workspace = true
 schema = ["dep:schemars"]
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 agent-client-protocol-schema = { version = "1.9", default-features = false, features = [
     # The prompt response's `usage`, read only for a profile that verified it.
     "unstable_end_turn_token_usage",

@@ -3,7 +3,7 @@
 //! HTTP on 127.0.0.1 with the fake ACP agent as `gemini-cli`.
 
 #![allow(clippy::panic)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

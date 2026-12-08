@@ -16,6 +16,7 @@ workspace = true
 testing = []
 
 [dependencies]
+branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 getrandom = "0.4"
 jiff = { workspace = true, features = ["default"] }
 tracing = { workspace = true }

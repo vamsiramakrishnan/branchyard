@@ -6,7 +6,7 @@
 //! server are tested in their own crates.
 
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
-mod common;
+use crate::common;
 
 use std::process::{Child, Command, Stdio};
 
@@ -622,9 +622,15 @@ fn a_dependent_starts_in_the_process_that_settles_its_prerequisite() {
         .unwrap();
     root.wait_subtree().unwrap();
     assert_eq!(status(&f.yard, "app"), BranchStatus::Waiting);
+    let child_test = common::child_test_name(module_path!(), "graph_child");
     let mut child = Killed(
         Command::new(std::env::current_exe().unwrap())
-            .args(["graph_child", "--exact", "--ignored", "--test-threads=1"])
+            .args([
+                child_test.as_str(),
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+            ])
             .env("BY_GRAPH_ROOT", &f.root)
             .env("BY_GRAPH_AGENT", fake_agent())
             .stdout(Stdio::null())
@@ -825,10 +831,11 @@ fn graph_crash_child() {
 #[test]
 fn a_prerequisite_whose_engine_was_killed_blocks_its_dependent_on_recovery() {
     let f = Fixture::new();
+    let child_test = common::child_test_name(module_path!(), "graph_crash_child");
     let mut child = Killed(
         Command::new(std::env::current_exe().unwrap())
             .args([
-                "graph_crash_child",
+                child_test.as_str(),
                 "--exact",
                 "--ignored",
                 "--test-threads=1",
@@ -974,10 +981,11 @@ fn graph_crash_work_child() {
 #[test]
 fn a_child_whose_engine_died_after_it_wrote_its_work_recovers_ready() {
     let f = Fixture::new();
+    let child_test = common::child_test_name(module_path!(), "graph_crash_work_child");
     let mut child = Killed(
         Command::new(std::env::current_exe().unwrap())
             .args([
-                "graph_crash_work_child",
+                child_test.as_str(),
                 "--exact",
                 "--ignored",
                 "--test-threads=1",
