@@ -62,12 +62,15 @@ jobs:
         # and BY_UPDATE_SCHEMA would make those tests rewrite what they compare.
         run: test -z "${BRANCHYARD_BLESS+x}" && test -z "${BY_UPDATE_SCHEMA+x}"
       - run: cargo nextest archive --workspace --locked --offline --archive-file workspace-tests.tar.zst
-      - run: cargo build --locked --offline -p branchyard-cli -p branchyard-runtime --bin by --bin fake-acp-agent
-      - run: cargo build --locked --offline -p branchyard-bridge -p branchyard-mcp --bin branchyard-bridge --bin branchyard-mcp
+      - name: Verify and package test and helper binaries
+        run: |
+          for bin in by fake-acp-agent branchyard-bridge branchyard-mcp branchyard-server branchyard-herdr; do
+            test -x "target/debug/$bin"
+          done
+          tar -cf helper-bins.tar -C target/debug by fake-acp-agent branchyard-bridge branchyard-mcp branchyard-server branchyard-herdr
       - run: cargo test --doc --workspace --locked --offline
         env:
           BY_TEST_PREBUILT_BINS: '1'
-      - run: tar -cf helper-bins.tar -C target/debug by fake-acp-agent branchyard-bridge branchyard-mcp
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: workspace-tests
@@ -104,13 +107,13 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: helper-bins
-      - run: mkdir -p helper-bins && tar -xf helper-bins.tar -C helper-bins
+      - run: mkdir -p target/debug && tar -xf helper-bins.tar -C target/debug
       - name: Compare generated files, never rewrite them
         run: test -z "${BRANCHYARD_BLESS+x}" && test -z "${BY_UPDATE_SCHEMA+x}"
       - run: cargo nextest run --archive-file workspace-tests.tar.zst --workspace-remap . --profile ci -E 'not (package(=branchyard-cli) | package(=branchyard-server) | package(=branchyard-client) | package(=branchyard-herdr))' --partition "slice:${{ matrix.partition }}/2"
         env:
           BY_TEST_PREBUILT_BINS: '1'
-          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/helper-bins
+          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/target/debug
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:
@@ -133,13 +136,13 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: helper-bins
-      - run: mkdir -p helper-bins && tar -xf helper-bins.tar -C helper-bins
+      - run: mkdir -p target/debug && tar -xf helper-bins.tar -C target/debug
       - name: Compare generated files, never rewrite them
         run: test -z "${BRANCHYARD_BLESS+x}" && test -z "${BY_UPDATE_SCHEMA+x}"
       - run: cargo nextest run --archive-file workspace-tests.tar.zst --workspace-remap . --profile ci -E 'package(=branchyard-server) | package(=branchyard-client) | package(=branchyard-herdr)'
         env:
           BY_TEST_PREBUILT_BINS: '1'
-          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/helper-bins
+          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/target/debug
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:
@@ -163,13 +166,13 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: helper-bins
-      - run: mkdir -p helper-bins && tar -xf helper-bins.tar -C helper-bins
+      - run: mkdir -p target/debug && tar -xf helper-bins.tar -C target/debug
       - name: Compare generated files, never rewrite them
         run: test -z "${BRANCHYARD_BLESS+x}" && test -z "${BY_UPDATE_SCHEMA+x}"
       - run: cargo nextest run --archive-file workspace-tests.tar.zst --workspace-remap . --profile ci -E 'package(=branchyard-cli)'
         env:
           BY_TEST_PREBUILT_BINS: '1'
-          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/helper-bins
+          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/target/debug
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:
@@ -252,7 +255,11 @@ jobs:
       - run: cargo test --doc -p branchyard -p branchyard-server -p branchyard-cli --locked --offline --features "$FEATURES"
         env:
           BY_TEST_PREBUILT_BINS: '1'
-      - run: test -x target/debug/by && tar -cf postgres-helper-bins.tar -C target/debug by fake-acp-agent branchyard-bridge branchyard-mcp
+      - run: |
+          for bin in by branchyard-server fake-acp-agent branchyard-bridge branchyard-mcp; do
+            test -x "target/debug/$bin"
+          done
+          tar -cf postgres-helper-bins.tar -C target/debug by branchyard-server fake-acp-agent branchyard-bridge branchyard-mcp
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: postgres-tests
@@ -313,11 +320,11 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: postgres-helper-bins
-      - run: mkdir -p helper-bins && tar -xf postgres-helper-bins.tar -C helper-bins
+      - run: mkdir -p target/debug && tar -xf postgres-helper-bins.tar -C target/debug
       - run: cargo nextest run --archive-file postgres-tests.tar.zst --workspace-remap . --profile ci --partition "slice:${{ matrix.partition }}/3"
         env:
           BY_TEST_PREBUILT_BINS: '1'
-          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/helper-bins
+          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/target/debug
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:
@@ -363,10 +370,10 @@ jobs:
       - run: cargo llvm-cov nextest-archive --workspace --locked --offline --archive-file coverage-tests.tar.zst
       - name: Package instrumented helper binaries
         run: |
-          for bin in by fake-acp-agent branchyard-bridge branchyard-mcp; do
+          for bin in by fake-acp-agent branchyard-bridge branchyard-mcp branchyard-server branchyard-herdr; do
             test -x "target/llvm-cov-target/debug/$bin"
           done
-          tar -cf coverage-bins.tar -C target/llvm-cov-target/debug by fake-acp-agent branchyard-bridge branchyard-mcp
+          tar -cf coverage-bins.tar -C target/llvm-cov-target/debug by fake-acp-agent branchyard-bridge branchyard-mcp branchyard-server branchyard-herdr
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: coverage-tests
@@ -412,16 +419,16 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: coverage-bins
-      - run: mkdir -p plain-bins cov-bins && tar -xf coverage-plain-bins.tar -C plain-bins && tar -xf coverage-bins.tar -C cov-bins
+      - run: mkdir -p plain-bins target/llvm-cov-target/debug && tar -xf coverage-plain-bins.tar -C plain-bins && tar -xf coverage-bins.tar -C target/llvm-cov-target/debug
       # A test that kills a `by` process group mid-write leaves a half-written
       # .profraw, and llvm-profdata's default refuses the whole merge over one
       # such file ("file header is corrupt", "no profile can be merged").
       # `--failure-mode all` merges every readable profile and fails only when
       # none is; the killed process's own lines were never recorded anyway.
-      - run: cargo llvm-cov nextest --archive-file coverage-tests.tar.zst --workspace-remap . --failure-mode all --profile ci --partition "slice:${{ matrix.shard }}/3" --lcov --output-path "lcov-${{ matrix.shard }}.info"
+      - run: cargo llvm-cov nextest --no-clean --archive-file coverage-tests.tar.zst --extract-overwrite --workspace-remap . --failure-mode all --profile ci --partition "slice:${{ matrix.shard }}/3" --lcov --output-path "lcov-${{ matrix.shard }}.info"
         env:
           BY_TEST_PREBUILT_BINS: '1'
-          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/cov-bins
+          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/target/llvm-cov-target/debug
           BY_TEST_PREBUILT_PLAIN_BIN_DIR: ${{ github.workspace }}/plain-bins
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -451,11 +458,11 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: coverage-bins
-      - run: mkdir -p plain-bins cov-bins && tar -xf coverage-plain-bins.tar -C plain-bins && tar -xf coverage-bins.tar -C cov-bins
-      - run: cargo llvm-cov nextest --archive-file coverage-tests.tar.zst --workspace-remap . --failure-mode all --profile ci -E '(package(=branchyard) | package(=branchyard-provision) | package(=branchyard-substrate)) & kind(lib)' --lcov --output-path unit.lcov
+      - run: mkdir -p plain-bins target/llvm-cov-target/debug && tar -xf coverage-plain-bins.tar -C plain-bins && tar -xf coverage-bins.tar -C target/llvm-cov-target/debug
+      - run: cargo llvm-cov nextest --no-clean --archive-file coverage-tests.tar.zst --extract-overwrite --workspace-remap . --failure-mode all --profile ci -E '(package(=branchyard) | package(=branchyard-provision) | package(=branchyard-substrate)) & kind(lib)' --lcov --output-path unit.lcov
         env:
           BY_TEST_PREBUILT_BINS: '1'
-          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/cov-bins
+          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/target/llvm-cov-target/debug
           BY_TEST_PREBUILT_PLAIN_BIN_DIR: ${{ github.workspace }}/plain-bins
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -499,13 +506,11 @@ jobs:
         run: test -z "${BRANCHYARD_BLESS+x}" && test -z "${BY_UPDATE_SCHEMA+x}"
       - name: Verify schema/contract.json is generated and fresh
         run: cargo test -p branchyard-client --locked --offline --features schema --test contract
-      - run: cargo clippy -p branchyard-client --all-targets --locked --offline --features schema -- -D warnings
       - name: Verify schema/server.config.json is generated and fresh
         run: cargo test -p branchyard-server --locked --offline --features schema --test server_config_schema
-      - run: cargo clippy -p branchyard-server --all-targets --locked --offline --features schema -- -D warnings
       - name: Verify schema/rig.json is generated and fresh
         run: cargo test -p branchyard-cli --locked --offline --features schema --bin by rig_json
-      - run: cargo clippy -p branchyard-cli --all-targets --locked --offline --features schema -- -D warnings
+      - run: cargo clippy -p branchyard-client -p branchyard-server -p branchyard-cli --all-targets --locked --offline --features branchyard-client/schema,branchyard-server/schema,branchyard-cli/schema -- -D warnings
   controls:
     # Green only when every job it needs is: the one name, kept from the
     # single job these replaced, that the docs and any branch rule can name

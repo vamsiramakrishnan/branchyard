@@ -208,8 +208,10 @@ class RealTable(unittest.TestCase):
     def test_each_cargo_step_is_labelled_with_the_job_that_runs_it(self):
         # Not the schema steps: each runs one test file here, where CI runs the crate's whole suite
         # with the feature (and branchyard-setup's schema test is part of test-engine's run).
+        # `build_by` is covered in CI by `cargo nextest archive --workspace`, which builds `by` and
+        # `fake-acp-agent` directly into target/debug.
         for step in check.STEPS:
-            if not step.cargo or step.fix or step.name.startswith("schema_"):
+            if not step.cargo or step.fix or step.name.startswith("schema_") or step.name == "build_by":
                 continue
             command = " ".join(step.argv[1:] if step.argv[0] == check.PY else step.argv)
             self.assertIn(command, job_text(step.job), f"{step.name} is labelled {step.job}")
@@ -292,16 +294,17 @@ class Workflow(unittest.TestCase):
         # (the tests above hold that one via `build-tests` archive + fanout).
         for command in (
             'test -z "${BRANCHYARD_BLESS+x}" && test -z "${BY_UPDATE_SCHEMA+x}"',
-            "cargo build --locked --offline -p branchyard-cli -p branchyard-runtime --bin by --bin fake-acp-agent",
+            "tar -cf helper-bins.tar -C target/debug by fake-acp-agent "
+            "branchyard-bridge branchyard-mcp branchyard-server branchyard-herdr",
             "REQUIRE_BINARIES=1 python3 tests/test_getting_started.py",
             "python tools/check_missing_docs.py",
             "cargo clippy --workspace --all-targets --locked --offline -- -D warnings",
             "cargo test -p branchyard-client --locked --offline --features schema --test contract",
-            "cargo clippy -p branchyard-client --all-targets --locked --offline --features schema -- -D warnings",
             "cargo test -p branchyard-server --locked --offline --features schema --test server_config_schema",
-            "cargo clippy -p branchyard-server --all-targets --locked --offline --features schema -- -D warnings",
             "cargo test -p branchyard-cli --locked --offline --features schema --bin by rig_json",
-            "cargo clippy -p branchyard-cli --all-targets --locked --offline --features schema -- -D warnings",
+            "cargo clippy -p branchyard-client -p branchyard-server -p branchyard-cli --all-targets --locked "
+            "--offline --features branchyard-client/schema,branchyard-server/schema,branchyard-cli/schema "
+            "-- -D warnings",
         ):
             self.assertIn(command, WORKFLOW)
 
@@ -556,7 +559,8 @@ class Workflow(unittest.TestCase):
         self.assertEqual(numbers, list(range(1, count + 1)))
         self.assertIn(f'--partition "slice:${{{{ matrix.shard }}}}/{count}"', shard)
         self.assertIn(
-            "--archive-file coverage-tests.tar.zst --workspace-remap . --failure-mode all --profile ci",
+            "--no-clean --archive-file coverage-tests.tar.zst --extract-overwrite --workspace-remap . "
+            "--failure-mode all --profile ci",
             shard,
         )
         # A process a test kills mid-write leaves a corrupt .profraw; the merge must
@@ -564,8 +568,10 @@ class Workflow(unittest.TestCase):
         commands = [line for text in (shard, unit) for line in text.splitlines() if "cargo llvm-cov nextest" in line]
         self.assertGreaterEqual(len(commands), 2)
         self.assertTrue(all("--failure-mode all" in line for line in commands), commands)
+        self.assertTrue(all("--no-clean" in line for line in commands), commands)
         self.assertIn(
-            "--archive-file coverage-tests.tar.zst --workspace-remap . --failure-mode all --profile ci "
+            "--no-clean --archive-file coverage-tests.tar.zst --extract-overwrite --workspace-remap . "
+            "--failure-mode all --profile ci "
             "-E '(package(=branchyard) | package(=branchyard-provision) | package(=branchyard-substrate)) "
             "& kind(lib)' --lcov --output-path unit.lcov",
             unit,
