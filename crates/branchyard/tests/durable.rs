@@ -56,9 +56,15 @@ fn engine_child() {
 }
 
 fn start_child(f: &Fixture, prompt: &str, env: &[(&str, &str)]) -> Child {
+    let child_test = common::child_test_name(module_path!(), "engine_child");
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args(["engine_child", "--exact", "--ignored", "--test-threads=1"])
+        .args([
+            child_test.as_str(),
+            "--exact",
+            "--ignored",
+            "--test-threads=1",
+        ])
         .env("BY_CHILD_ROOT", &f.root)
         .env("BY_CHILD_AGENT", fake_agent())
         .env("BY_CHILD_PROMPT", prompt)

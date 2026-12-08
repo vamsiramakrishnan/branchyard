@@ -505,8 +505,14 @@ fn a_filler_killed_midway_leaves_nothing_once_recovery_runs() {
     let f = fixture("v1");
     let marker = f.dir.join("started");
     let setup = format!("touch {}; sleep 120", marker.display());
+    let child_test = common::child_test_name(module_path!(), "pool_child");
     let child = Command::new(std::env::current_exe().unwrap())
-        .args(["pool_child", "--exact", "--ignored", "--test-threads=1"])
+        .args([
+            child_test.as_str(),
+            "--exact",
+            "--ignored",
+            "--test-threads=1",
+        ])
         .env("BY_POOL_ROOT", &f.root)
         .env("BY_POOL_SETUP", &setup)
         .stdout(Stdio::null())

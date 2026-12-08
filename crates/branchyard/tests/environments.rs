@@ -557,9 +557,10 @@ fn a_half_built_environment_is_removed_by_recovery() {
     // The engine stops in setup; the journal is then given the pending
     // `environment` step an engine stopped mid-capture would have left.
     let setup = format!("touch {}; sleep 120", marker.display());
+    let child_test = common::child_test_name(module_path!(), "environment_child");
     let child = Command::new(std::env::current_exe().unwrap())
         .args([
-            "environment_child",
+            child_test.as_str(),
             "--exact",
             "--ignored",
             "--test-threads=1",

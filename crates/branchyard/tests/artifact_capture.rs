@@ -406,11 +406,12 @@ fn crash_before_park_finish(f: &Fixture, max_wakes: u32) -> branchyard::Delegate
         ),
     )
     .unwrap();
+    let child_test = common::child_test_name(module_path!(), "captured_lead_crash_child");
     let mut command = Command::new(std::env::current_exe().unwrap());
     branchyard_testkit::hermetic(&mut command);
     let mut child = command
         .args([
-            "captured_lead_crash_child",
+            child_test.as_str(),
             "--exact",
             "--ignored",
             "--test-threads=1",

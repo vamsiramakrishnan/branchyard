@@ -386,9 +386,15 @@ fn try_child() {
 }
 
 fn crash(f: &Fixture, test: &str, env: &[(&str, &str)]) {
+    let child_test = common::child_test_name(module_path!(), test);
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args([test, "--exact", "--ignored", "--test-threads=1"])
+        .args([
+            child_test.as_str(),
+            "--exact",
+            "--ignored",
+            "--test-threads=1",
+        ])
         .env("BY_CHILD_ROOT", &f.root)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
