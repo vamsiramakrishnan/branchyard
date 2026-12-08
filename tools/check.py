@@ -356,7 +356,7 @@ STEPS = (
     # against the built `by --help`. CI's walkthrough job runs the same build and the same test.
     Step(
         "build_by",
-        "walkthrough",
+        "build-tests",
         (
             "cargo",
             "build",

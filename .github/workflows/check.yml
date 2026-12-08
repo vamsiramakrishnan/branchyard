@@ -36,130 +36,190 @@ jobs:
       - run: python -m pip install --require-hashes -r tools/docs_site/requirements.lock
       - run: python3 tools/check.py --fast --keep-going
       - run: cargo fmt --all -- --check
-  coverage-shard:
-    # A fifth of the workspace's tests each (nextest's `slice`, dealt
-    # round-robin), with uninstrumented sandbox helpers prebuilt once before
-    # tests run so test workers never serialize on `cargo build`. `coverage`
-    # joins the five slice reports and the separate `coverage-unit` report.
-    name: coverage ${{ matrix.shard }}/5
+  build-tests:
+    # Compiles the workspace test binaries and helper binaries once, runs the
+    # workspace doctests while library artifacts are warm, and publishes the
+    # nextest archive and helper binaries for zero-compile fanout across
+    # test-engine, test-server, test-cli and walkthrough.
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5]
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Reclaim space for the instrumented build
-        # Instrumented workspace binaries exceed the stock runner's free disk.
-        # Keep Cargo/Rust/Python and remove unused SDKs before cache restore.
-        # Deleting them takes one to two minutes, so it runs only when the
-        # disk is short: today's hosted image has about 90 GB free, the image
-        # this step was written for about 14 GB. Builtins only, so the test
-        # in tests/test_check.py can run it against fake commands.
-        run: |
-          df -h /
-          avail=$(df --output=avail -BG / 2>/dev/null) || avail=
-          avail=${avail##*[!0-9G]}
-          avail=${avail%G}
-          if [ "${avail:-0}" -lt 40 ]; then
-            sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-              /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
-            df -h /
-          fi
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          # The shards build the same thing, so they share a key.
-          shared-key: coverage
+          # The key nightly.yml reads: this job builds the entire workspace.
+          shared-key: workspace-tests
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: rustup component add llvm-tools
-      - run: python3 tools/install_ci_tool.py cargo-llvm-cov
       - run: python3 tools/install_ci_tool.py cargo-nextest
+      # Resolve crates from Cargo.lock once; every later cargo step runs offline.
       - run: cargo fetch --locked
-      - name: Prebuild uninstrumented helper binaries
-        env:
-          CARGO_TARGET_DIR: target/llvm-cov-target/uninstrumented
-        run: cargo build --locked --offline -p branchyard-runtime -p branchyard-bridge --bin fake-acp-agent --bin branchyard-bridge
-      # A test that kills a `by` process group mid-write leaves a half-written
-      # .profraw, and llvm-profdata's default refuses the whole merge over one
-      # such file ("file header is corrupt", "no profile can be merged").
-      # `--failure-mode all` merges every readable profile and fails only when
-      # none is; the killed process's own lines were never recorded anyway.
-      - run: cargo llvm-cov nextest --workspace --failure-mode all --locked --offline --profile ci --partition "slice:${{ matrix.shard }}/5" --lcov --output-path "lcov-${{ matrix.shard }}.info"
+      - name: Compare generated files, never rewrite them
+        # The catalog, docs/compatibility.md and the setup schemas are checked
+        # by the tests below (the other schemas by `schemas`); BRANCHYARD_BLESS
+        # and BY_UPDATE_SCHEMA would make those tests rewrite what they compare.
+        run: test -z "${BRANCHYARD_BLESS+x}" && test -z "${BY_UPDATE_SCHEMA+x}"
+      - run: cargo nextest archive --workspace --locked --offline --archive-file workspace-tests.tar.zst
+      - name: Verify and package test and helper binaries
+        run: |
+          for bin in by fake-acp-agent branchyard-bridge branchyard-mcp branchyard-server branchyard-herdr; do
+            test -x "target/debug/$bin"
+          done
+          tar -cf helper-bins.tar -C target/debug by fake-acp-agent branchyard-bridge branchyard-mcp branchyard-server branchyard-herdr
+      - run: cargo test --doc --workspace --locked --offline
         env:
           BY_TEST_PREBUILT_BINS: '1'
-          BY_TEST_PREBUILT_PLAIN_BIN_DIR: ${{ github.workspace }}/target/llvm-cov-target/uninstrumented/debug
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: lcov-${{ matrix.shard }}
-          path: lcov-${{ matrix.shard }}.info
-  coverage-unit:
-    # Unit-test coverage alone (`--lib`), run in parallel with `coverage-shard`
-    # so it adds no time to any slice.
-    name: coverage unit
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Reclaim space for the instrumented build
-        run: |
-          df -h /
-          avail=$(df --output=avail -BG / 2>/dev/null) || avail=
-          avail=${avail##*[!0-9G]}
-          avail=${avail%G}
-          if [ "${avail:-0}" -lt 40 ]; then
-            sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-              /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
-            df -h /
-          fi
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.12'
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          shared-key: coverage
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: rustup component add llvm-tools
-      - run: python3 tools/install_ci_tool.py cargo-llvm-cov
-      - run: python3 tools/install_ci_tool.py cargo-nextest
-      - run: cargo fetch --locked
-      - run: cargo llvm-cov nextest -p branchyard -p branchyard-provision -p branchyard-substrate --failure-mode all --lib --locked --offline --profile ci --lcov --output-path unit.lcov
+          name: workspace-tests
+          path: workspace-tests.tar.zst
+          compression-level: 0
+          retention-days: 1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: lcov-unit
-          path: unit.lcov
-  postgres:
-    # The PostgreSQL store: the shared backend conformance suite, the engine
-    # and the server against a real database. The test jobs below stay
-    # offline and without the feature. One build per partition; nextest
-    # deals the tests out round-robin (`slice`), so the partitions take about
-    # as long as each other, and each has a database of its own. The
-    # doctests run once, in the first.
-    name: postgres ${{ matrix.partition }}/5
+          name: helper-bins
+          path: helper-bins.tar
+          retention-days: 1
+  test-engine:
+    # Zero-compile replay of the engine, drivers, runtime, sandbox,
+    # provisioning, workspace, setup, controls and every crate not owned by
+    # test-cli or test-server, sharded across two partitions (`--partition
+    # slice:N/2`) from build-tests' nextest archive.
+    name: test-engine ${{ matrix.partition }}/2
+    needs: [build-tests]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        partition: [1, 2, 3, 4, 5]
-    services:
-      postgres:
-        image: postgres:16
+        partition: [1, 2]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - run: python3 tools/install_ci_tool.py cargo-nextest
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: workspace-tests
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: helper-bins
+      - run: mkdir -p target/debug && tar -xf helper-bins.tar -C target/debug
+      - name: Compare generated files, never rewrite them
+        run: test -z "${BRANCHYARD_BLESS+x}" && test -z "${BY_UPDATE_SCHEMA+x}"
+      - run: cargo nextest run --archive-file workspace-tests.tar.zst --workspace-remap . --profile ci -E 'not (package(=branchyard-cli) | package(=branchyard-server) | package(=branchyard-client) | package(=branchyard-herdr))' --partition "slice:${{ matrix.partition }}/2"
         env:
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /var/lib/postgresql/data:rw,size=2g
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+          BY_TEST_PREBUILT_BINS: '1'
+          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/target/debug
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-test-engine-${{ matrix.partition }}
+          path: target/nextest/ci/junit.xml
+  test-server:
+    # Zero-compile replay of the server, its client and the Herdr bridge.
+    needs: [build-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - run: python3 tools/install_ci_tool.py cargo-nextest
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: workspace-tests
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: helper-bins
+      - run: mkdir -p target/debug && tar -xf helper-bins.tar -C target/debug
+      - name: Compare generated files, never rewrite them
+        run: test -z "${BRANCHYARD_BLESS+x}" && test -z "${BY_UPDATE_SCHEMA+x}"
+      - run: cargo nextest run --archive-file workspace-tests.tar.zst --workspace-remap . --profile ci -E 'package(=branchyard-server) | package(=branchyard-client) | package(=branchyard-herdr)'
+        env:
+          BY_TEST_PREBUILT_BINS: '1'
+          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/target/debug
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-test-server
+          path: target/nextest/ci/junit.xml
+  test-cli:
+    # Zero-compile replay of the `by` command: its unit tests and every file of
+    # crates/branchyard-cli/tests, including the SDK client examples.
+    needs: [build-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - run: python3 tools/install_ci_tool.py cargo-nextest
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: workspace-tests
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: helper-bins
+      - run: mkdir -p target/debug && tar -xf helper-bins.tar -C target/debug
+      - name: Compare generated files, never rewrite them
+        run: test -z "${BRANCHYARD_BLESS+x}" && test -z "${BY_UPDATE_SCHEMA+x}"
+      - run: cargo nextest run --archive-file workspace-tests.tar.zst --workspace-remap . --profile ci -E 'package(=branchyard-cli)'
+        env:
+          BY_TEST_PREBUILT_BINS: '1'
+          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/target/debug
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-test-cli
+          path: target/nextest/ci/junit.xml
+  walkthrough:
+    # docs/getting-started.md and the skill eval runner on the prebuilt programs
+    # from build-tests, without compiling or restoring a Rust cache.
+    needs: [build-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: helper-bins
+      - run: mkdir -p helper-bins && tar -xf helper-bins.tar -C helper-bins
+      - name: Run the getting-started guide on the built programs
+        # tests/test_getting_started.py runs the guide's tested blocks and checks every `by` command the
+        # guides show against the built `by --help`. Using BY_BIN and FAKE_ACP_AGENT avoids invoking cargo.
+        env:
+          REQUIRE_BINARIES: '1'
+          BY_BIN: ${{ github.workspace }}/helper-bins/by
+          FAKE_ACP_AGENT: ${{ github.workspace }}/helper-bins/fake-acp-agent
+        run: REQUIRE_BINARIES=1 python3 tests/test_getting_started.py
+      - name: Install the artifact toolkit's libraries for the eval's generated inputs
+        # The runner generates xlsx-pivot's sales.xlsx (and other inputs) with python-docx, openpyxl,
+        # python-pptx and reportlab; without them it skips the scenario. Hash-pinned, as the artifacts job.
+        run: python -m pip install --require-hashes -r deploy/artifacts-requirements.lock
+      - name: Run the skill-discovery eval's runner against the fake agent
+        # tests/test_skill_eval.py FakeAgentEndToEnd runs three scripted scenarios through `by run`, `by log --json`
+        # and the scorer. No model is called; docs/skill-eval.md.
+        env:
+          REQUIRE_BINARIES: '1'
+          BY_BIN: ${{ github.workspace }}/helper-bins/by
+          FAKE_ACP_AGENT: ${{ github.workspace }}/helper-bins/fake-acp-agent
+        run: REQUIRE_BINARIES=1 python3 tests/test_skill_eval.py FakeAgentEndToEnd
+  build-postgres:
+    # Compiles the PostgreSQL-featured test targets and helper binaries once,
+    # runs their offline doctests, and archives the test binaries for the three
+    # PostgreSQL database slices.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
-      BY_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
       FEATURES: branchyard/postgres,branchyard-server/postgres,branchyard-cli/postgres
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -180,11 +240,69 @@ jobs:
               /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
             df -h /
           fi
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          # The partitions build the same thing, so they share a key.
           shared-key: postgres
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: python3 tools/install_ci_tool.py cargo-nextest
+      - run: cargo fetch --locked
+      - run: cargo nextest archive -p branchyard -p branchyard-server -p branchyard-cli --locked --offline --features "$FEATURES" --archive-file postgres-tests.tar.zst
+      - name: Prebuild test helper binaries
+        run: cargo build --locked --offline -p branchyard-runtime -p branchyard-bridge -p branchyard-mcp --bin fake-acp-agent --bin branchyard-bridge --bin branchyard-mcp
+      - run: cargo test --doc -p branchyard -p branchyard-server -p branchyard-cli --locked --offline --features "$FEATURES"
+        env:
+          BY_TEST_PREBUILT_BINS: '1'
+      - run: |
+          for bin in by branchyard-server fake-acp-agent branchyard-bridge branchyard-mcp; do
+            test -x "target/debug/$bin"
+          done
+          tar -cf postgres-helper-bins.tar -C target/debug by branchyard-server fake-acp-agent branchyard-bridge branchyard-mcp
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: postgres-tests
+          path: postgres-tests.tar.zst
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: postgres-helper-bins
+          path: postgres-helper-bins.tar
+          retention-days: 1
+  postgres:
+    # The PostgreSQL store: zero-compile replay of the archived binaries across
+    # three partitions, each against its own tuned tmpfs-backed PostgreSQL 16
+    # service.
+    name: postgres ${{ matrix.partition }}/3
+    needs: [build-postgres]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=2g
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      BY_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
       - name: Tune ephemeral PostgreSQL for speed
         run: |
           if command -v psql >/dev/null 2>&1; then
@@ -196,135 +314,160 @@ jobs:
               -c "SELECT pg_reload_conf();"
           fi
       - run: python3 tools/install_ci_tool.py cargo-nextest
-      - run: cargo fetch --locked
-      - name: Prebuild test helper binaries
-        run: cargo build --locked --offline -p branchyard-runtime -p branchyard-bridge -p branchyard-mcp --bin fake-acp-agent --bin branchyard-bridge --bin branchyard-mcp
-      - run: cargo nextest run -p branchyard -p branchyard-server -p branchyard-cli --locked --offline --features "$FEATURES" --profile ci --partition "slice:${{ matrix.partition }}/5"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: postgres-tests
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: postgres-helper-bins
+      - run: mkdir -p target/debug && tar -xf postgres-helper-bins.tar -C target/debug
+      - run: cargo nextest run --archive-file postgres-tests.tar.zst --workspace-remap . --profile ci --partition "slice:${{ matrix.partition }}/3"
         env:
           BY_TEST_PREBUILT_BINS: '1'
-      - if: matrix.partition == 1
-        run: cargo test --doc -p branchyard -p branchyard-server -p branchyard-cli --locked --offline --features "$FEATURES"
+          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/target/debug
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:
           name: junit-postgres-${{ matrix.partition }}
           path: target/nextest/ci/junit.xml
-  test-engine:
-    # The cargo gates one serial `controls` job ran until October 2026 (about
-    # 25 minutes with a warm cache, 13 of them the workspace's tests) run as
-    # this job and the five after it, in parallel, and `controls` is now the
-    # one check that is green only when all of them are. Each restores a
-    # cache of its own: their dependency sets differ, and a key several jobs
-    # share keeps whichever job saved first. tests/test_check.py holds the
-    # split to what the one job ran.
-    #
-    # Every crate's tests but the four the next two jobs take: the engine,
-    # the harness drivers, runtime, sandbox, provisioning, workspace, setup,
-    # controls and the rest, sharded across two partitions (`--partition
-    # slice:N/2`) with `BY_TEST_PREBUILT_BINS=1` so tests reuse already-built
-    # helper binaries. `--exclude` keeps a crate added later in this job; a
-    # crate tested by two jobs, or by none, fails tests/test_check.py.
-    #
-    # The test jobs run cargo-nextest with the `ci` profile of
-    # .config/nextest.toml: a process per test, every binary's tests in one
-    # pool of threads (`cargo test` runs the binaries one after another), a
-    # hung test killed and named after five minutes, no retries, and a JUnit
-    # report uploaded with the job. nextest does not run doctests, so
-    # `cargo test --doc` runs them for the same packages in partition 1.
-    name: test-engine ${{ matrix.partition }}/2
+  build-coverage:
+    # Compiles the instrumented workspace tests once (alongside uninstrumented
+    # sandbox helper binaries) and publishes the coverage archive for zero-compile
+    # replay across three slice shards and coverage-unit.
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Reclaim space for the instrumented build
+        # Instrumented workspace binaries exceed the stock runner's free disk.
+        # Keep Cargo/Rust/Python and remove unused SDKs before cache restore.
+        run: |
+          df -h /
+          avail=$(df --output=avail -BG / 2>/dev/null) || avail=
+          avail=${avail##*[!0-9G]}
+          avail=${avail%G}
+          if [ "${avail:-0}" -lt 40 ]; then
+            sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+              /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+            df -h /
+          fi
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: coverage
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: rustup component add llvm-tools
+      - run: python3 tools/install_ci_tool.py cargo-llvm-cov
+      - run: python3 tools/install_ci_tool.py cargo-nextest
+      - run: cargo fetch --locked
+      - name: Prebuild uninstrumented helper binaries
+        env:
+          CARGO_TARGET_DIR: target/llvm-cov-target/uninstrumented
+        run: cargo build --locked --offline -p branchyard-runtime -p branchyard-bridge --bin fake-acp-agent --bin branchyard-bridge
+      - run: tar -cf coverage-plain-bins.tar -C target/llvm-cov-target/uninstrumented/debug fake-acp-agent branchyard-bridge
+      - run: cargo llvm-cov nextest-archive --workspace --locked --offline --archive-file coverage-tests.tar.zst
+      - name: Package instrumented helper binaries
+        run: |
+          for bin in by fake-acp-agent branchyard-bridge branchyard-mcp branchyard-server branchyard-herdr; do
+            test -x "target/llvm-cov-target/debug/$bin"
+          done
+          tar -cf coverage-bins.tar -C target/llvm-cov-target/debug by fake-acp-agent branchyard-bridge branchyard-mcp branchyard-server branchyard-herdr
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coverage-tests
+          path: coverage-tests.tar.zst
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coverage-plain-bins
+          path: coverage-plain-bins.tar
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coverage-bins
+          path: coverage-bins.tar
+          retention-days: 1
+  coverage-shard:
+    # A third of the workspace's instrumented tests each (nextest's `slice`,
+    # dealt round-robin), replayed from build-coverage's archive without any
+    # Rust compilation. `coverage` joins the three slices and `coverage-unit`.
+    name: coverage ${{ matrix.shard }}/3
+    needs: [build-coverage]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        partition: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: rustup component add llvm-tools
+      - run: python3 tools/install_ci_tool.py cargo-llvm-cov
+      - run: python3 tools/install_ci_tool.py cargo-nextest
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          # The key nightly.yml reads: this job builds most of the workspace.
-          shared-key: workspace-tests
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: python tools/install_ci_tool.py cargo-nextest
-      # Resolve crates from Cargo.lock once; every later cargo step runs offline.
-      - run: cargo fetch --locked
-      - name: Compare generated files, never rewrite them
-        # The catalog, docs/compatibility.md and the setup schemas are checked
-        # by the tests below (the other schemas by the schema jobs);
-        # BRANCHYARD_BLESS and BY_UPDATE_SCHEMA would make those tests
-        # rewrite what they compare.
-        run: test -z "${BRANCHYARD_BLESS+x}" && test -z "${BY_UPDATE_SCHEMA+x}"
-      - run: cargo nextest run --workspace --exclude branchyard-cli --exclude branchyard-server --exclude branchyard-client --exclude branchyard-herdr --locked --offline --profile ci --partition "slice:${{ matrix.partition }}/2"
+          name: coverage-tests
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: coverage-plain-bins
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: coverage-bins
+      - run: mkdir -p plain-bins target/llvm-cov-target/debug && tar -xf coverage-plain-bins.tar -C plain-bins && tar -xf coverage-bins.tar -C target/llvm-cov-target/debug
+      # A test that kills a `by` process group mid-write leaves a half-written
+      # .profraw, and llvm-profdata's default refuses the whole merge over one
+      # such file ("file header is corrupt", "no profile can be merged").
+      # `--failure-mode all` merges every readable profile and fails only when
+      # none is; the killed process's own lines were never recorded anyway.
+      - run: cargo llvm-cov nextest --no-clean --archive-file coverage-tests.tar.zst --extract-overwrite --workspace-remap . --failure-mode all --profile ci --partition "slice:${{ matrix.shard }}/3" --lcov --output-path "lcov-${{ matrix.shard }}.info"
         env:
           BY_TEST_PREBUILT_BINS: '1'
-      - run: cargo test --doc --workspace --exclude branchyard-cli --exclude branchyard-server --exclude branchyard-client --exclude branchyard-herdr --locked --offline
-        if: matrix.partition == 1
+          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/target/llvm-cov-target/debug
+          BY_TEST_PREBUILT_PLAIN_BIN_DIR: ${{ github.workspace }}/plain-bins
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ !cancelled() }}
         with:
-          name: junit-test-engine-${{ matrix.partition }}
-          path: target/nextest/ci/junit.xml
-  test-server:
-    # The server, its client and the Herdr bridge: the crates that serve the
-    # HTTP API or call it.
+          name: lcov-${{ matrix.shard }}
+          path: lcov-${{ matrix.shard }}.info
+  coverage-unit:
+    # Unit-test coverage alone (`kind(lib)`), replayed from build-coverage's
+    # archive in parallel with `coverage-shard`.
+    name: coverage unit
+    needs: [build-coverage]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: rustup component add llvm-tools
+      - run: python3 tools/install_ci_tool.py cargo-llvm-cov
+      - run: python3 tools/install_ci_tool.py cargo-nextest
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          shared-key: test-server
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: python tools/install_ci_tool.py cargo-nextest
-      - run: cargo fetch --locked
-      - name: Compare generated files, never rewrite them
-        run: test -z "${BRANCHYARD_BLESS+x}" && test -z "${BY_UPDATE_SCHEMA+x}"
-      - name: Prebuild test helper binaries
-        run: cargo build --locked --offline -p branchyard-cli -p branchyard-runtime -p branchyard-bridge --bin by --bin fake-acp-agent --bin branchyard-bridge
-      - run: cargo nextest run -p branchyard-server -p branchyard-client -p branchyard-herdr --locked --offline --profile ci
+          name: coverage-tests
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: coverage-plain-bins
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: coverage-bins
+      - run: mkdir -p plain-bins target/llvm-cov-target/debug && tar -xf coverage-plain-bins.tar -C plain-bins && tar -xf coverage-bins.tar -C target/llvm-cov-target/debug
+      - run: cargo llvm-cov nextest --no-clean --archive-file coverage-tests.tar.zst --extract-overwrite --workspace-remap . --failure-mode all --profile ci -E '(package(=branchyard) | package(=branchyard-provision) | package(=branchyard-substrate)) & kind(lib)' --lcov --output-path unit.lcov
         env:
           BY_TEST_PREBUILT_BINS: '1'
-      - run: cargo test --doc -p branchyard-server -p branchyard-client -p branchyard-herdr --locked --offline
+          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/target/llvm-cov-target/debug
+          BY_TEST_PREBUILT_PLAIN_BIN_DIR: ${{ github.workspace }}/plain-bins
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ !cancelled() }}
         with:
-          name: junit-test-server
-          path: target/nextest/ci/junit.xml
-  test-cli:
-    # The `by` command: its unit tests and every file of
-    # crates/branchyard-cli/tests, the SDK client examples among them. The
-    # crate has no library, so it has no doctests.
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.12'
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          shared-key: test-cli
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: python tools/install_ci_tool.py cargo-nextest
-      - run: cargo fetch --locked
-      - name: Compare generated files, never rewrite them
-        run: test -z "${BRANCHYARD_BLESS+x}" && test -z "${BY_UPDATE_SCHEMA+x}"
-      - name: Prebuild test helper binaries
-        run: cargo build --locked --offline -p branchyard-runtime -p branchyard-bridge -p branchyard-mcp --bin fake-acp-agent --bin branchyard-bridge --bin branchyard-mcp
-      - run: cargo nextest run -p branchyard-cli --locked --offline --profile ci
-        env:
-          BY_TEST_PREBUILT_BINS: '1'
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ !cancelled() }}
-        with:
-          name: junit-test-cli
-          path: target/nextest/ci/junit.xml
+          name: lcov-unit
+          path: unit.lcov
   lint:
     # Clippy over the workspace with every warning an error, and the count
     # of undocumented public items against tools/missing_docs_ratchet.json.
@@ -344,28 +487,11 @@ jobs:
         run: python tools/check_missing_docs.py
       - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
   schemas:
-    # Each generated schema against the types that generate it (the targeted
-    # freshness test with `--features schema`), and Clippy with that feature on:
-    # one job per schema, each with its own cache.
-    name: schema ${{ matrix.schema }}
+    # Each generated schema against the types that generate it (`--features schema`)
+    # and Clippy with that feature on, consolidated into one job sharing one
+    # compiled dependency graph and one cache key.
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - schema: schema/contract.json
-            crate: branchyard-client
-            test: cargo test -p branchyard-client --locked --offline --features schema --test contract
-            clippy: cargo clippy -p branchyard-client --all-targets --locked --offline --features schema -- -D warnings
-          - schema: schema/server.config.json
-            crate: branchyard-server
-            test: cargo test -p branchyard-server --locked --offline --features schema --test server_config_schema
-            clippy: cargo clippy -p branchyard-server --all-targets --locked --offline --features schema -- -D warnings
-          - schema: schema/rig.json
-            crate: branchyard-cli
-            test: cargo test -p branchyard-cli --locked --offline --features schema --bin by rig_json
-            clippy: cargo clippy -p branchyard-cli --all-targets --locked --offline --features schema -- -D warnings
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -373,42 +499,18 @@ jobs:
           python-version: '3.12'
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          shared-key: schema-${{ matrix.crate }}
+          shared-key: schemas
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fetch --locked
       - name: Compare generated files, never rewrite them
         run: test -z "${BRANCHYARD_BLESS+x}" && test -z "${BY_UPDATE_SCHEMA+x}"
-      - name: Verify ${{ matrix.schema }} is generated and fresh
-        run: ${{ matrix.test }}
-      - run: ${{ matrix.clippy }}
-  walkthrough:
-    # docs/getting-started.md run for real on the built programs.
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.12'
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          shared-key: walkthrough
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo fetch --locked
-      - run: cargo build --locked --offline -p branchyard-cli -p branchyard-runtime --bin by --bin fake-acp-agent
-      - name: Run the getting-started guide on the built programs
-        # tests/test_getting_started.py runs the guide's tested blocks and checks every `by` command the
-        # guides show against the built `by --help`. It needs target/debug/by and fake-acp-agent, which
-        # the step above built; with REQUIRE_BINARIES=1 it fails, not skips, without them.
-        run: REQUIRE_BINARIES=1 python3 tests/test_getting_started.py
-      - name: Install the artifact toolkit's libraries for the eval's generated inputs
-        # The runner generates xlsx-pivot's sales.xlsx (and other inputs) with python-docx, openpyxl,
-        # python-pptx and reportlab; without them it skips the scenario. Hash-pinned, as the artifacts job.
-        run: python -m pip install --require-hashes -r deploy/artifacts-requirements.lock
-      - name: Run the skill-discovery eval's runner against the fake agent
-        # tests/test_skill_eval.py FakeAgentEndToEnd runs three scripted scenarios through `by run`, `by log --json`
-        # and the scorer. No model is called; docs/skill-eval.md.
-        run: REQUIRE_BINARIES=1 python3 tests/test_skill_eval.py FakeAgentEndToEnd
+      - name: Verify schema/contract.json is generated and fresh
+        run: cargo test -p branchyard-client --locked --offline --features schema --test contract
+      - name: Verify schema/server.config.json is generated and fresh
+        run: cargo test -p branchyard-server --locked --offline --features schema --test server_config_schema
+      - name: Verify schema/rig.json is generated and fresh
+        run: cargo test -p branchyard-cli --locked --offline --features schema --bin by rig_json
+      - run: cargo clippy -p branchyard-client -p branchyard-server -p branchyard-cli --all-targets --locked --offline --features branchyard-client/schema,branchyard-server/schema,branchyard-cli/schema -- -D warnings
   controls:
     # Green only when every job it needs is: the one name, kept from the
     # single job these replaced, that the docs and any branch rule can name
@@ -416,7 +518,7 @@ jobs:
     # so that it fails too; skipped instead, it would count as passed for a
     # required check.
     if: ${{ !cancelled() }}
-    needs: [test-engine, test-cli, test-server, walkthrough, lint, schemas]
+    needs: [build-tests, test-engine, test-cli, test-server, walkthrough, lint, schemas]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -429,8 +531,8 @@ jobs:
             test "$result" = success || exit 1
           done
   postgres-lint:
-    # Clippy with the PostgreSQL features, every warning an error: the step
-    # the postgres job ran before its tests, now beside them.
+    # Clippy with the PostgreSQL features, every warning an error: reads the
+    # `postgres` cache bucket saved by build-postgres without writing a 7th.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -439,29 +541,28 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          shared-key: postgres-lint
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: postgres
+          save-if: 'false'
       - run: cargo fetch --locked
       - run: cargo clippy --workspace --all-targets --locked --offline --features "$FEATURES" -- -D warnings
   microsandbox:
     # The Microsandbox provider with its SDK compiled in: built, linted and
-    # unit-tested on every change. Its KVM tests stay ignored (no /dev/kvm on
-    # hosted runners); see docs/providers.md.
+    # unit-tested on every change. Reads `all-features` without writing its own.
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          shared-key: microsandbox
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: all-features
+          save-if: 'false'
       - run: sudo apt-get update && sudo apt-get install -y libcap-ng-dev
       - run: cargo fetch --locked
       - run: cargo clippy -p branchyard-microsandbox -p branchyard -p branchyard-cli --all-targets --locked --offline --features branchyard-cli/microsandbox -- -D warnings
       - run: cargo test -p branchyard-microsandbox --locked --offline --features microsandbox
   docs:
     # Rustdoc with every warning an error: broken or private intra-doc links,
-    # bad HTML in doc comments. Offline, like the build.
+    # bad HTML in doc comments. Offline, like the build, reading `lint`'s cache.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -470,8 +571,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          shared-key: docs
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: lint
+          save-if: 'false'
       - run: cargo fetch --locked
       - run: cargo doc --workspace --no-deps --locked --offline
   all-features:
@@ -518,7 +619,7 @@ jobs:
   coverage:
     # Line coverage per crate and per watched file may not fall below
     # tools/coverage_floor.json (docs/coverage.md). Two reports: the whole
-    # workspace's tests, joined from the shards above, and the unit tests
+    # workspace's tests, joined from the slices above, and the unit tests
     # alone for the files whose floor must not be carried by integration
     # tests. Doctests count toward neither, as before (llvm-cov runs them
     # only with `--doctests`). Runs after a shard failed (`!cancelled()`), so
@@ -549,7 +650,7 @@ jobs:
         # hits it, so the reports join one after another. cargo llvm-cov ends
         # a report without a newline; each gets one, or its last
         # end_of_record would run into the next report's first SF: line.
-        run: for report in lcov-1.info lcov-2.info lcov-3.info lcov-4.info lcov-5.info; do cat "$report"; echo; done > lcov.info
+        run: for report in lcov-1.info lcov-2.info lcov-3.info; do cat "$report"; echo; done > lcov.info
       - run: python tools/check_coverage.py lcov.info --unit unit.lcov
       # Even when the floor check fails: the floors are written from this artifact.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
