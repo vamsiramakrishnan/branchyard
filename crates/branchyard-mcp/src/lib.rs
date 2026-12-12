@@ -71,8 +71,7 @@ pub fn tool_names() -> Vec<&'static str> {
 
 /// What every branch is told, whatever else it holds: the core tools, the
 /// messaging tools, and how a result is reported.
-const INSTRUCTIONS_CORE: &str =
-    "Operators use by explain BRANCH for costs. inspect shows your status, \
+const INSTRUCTIONS_CORE: &str = "Use by explain BRANCH for costs. inspect shows status, \
 your remaining budget and any result_contract you must answer in; events reads your activity; \
 check runs your branch's check on your current work: run it on yourself before you finish. You \
 act only as your own branch. You can message: ask your parent (the person, if you have none) a \
