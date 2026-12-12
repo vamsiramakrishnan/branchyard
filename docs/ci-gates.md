@@ -159,3 +159,32 @@ The tests run under nextest with its `ci` profile, as in the test jobs. Coverage
 After adding tests, raise the floors with that command: floors only go up, covered files leave `uncovered`, and nothing is ever added to it. Commit the result with the tests. If a floor must go down (a module was deleted, or tests were moved), edit the JSON by hand and say why in the commit message; the diff is the review.
 
 The instrumented build is a second compile of the workspace; on 25 October 2026 the job took 13 minutes 23 seconds with a warm cache.
+
+## Branchyard and AIPlex
+
+The two `aiplex` jobs reuse the same `by` and `fake-acp-agent` binaries as the
+other tests. The CI installer checks the pinned Linux archive SHA-256 before
+extracting AIPlex. Each job starts a private local stack with mock providers.
+The standard path exercises [project setup](model-gateway.md#connect-a-repository),
+managed and external token proxies, usage, denial and outage handling. The
+federated path uses a local Branchyard server, signed turns and a wrong-audience
+control. CI keeps the scrubbed JSON records for 14 days.
+
+To reproduce on Linux x86-64 with the Rust dependencies cached, from the root:
+
+```sh
+cargo build --locked --offline -p branchyard-cli -p branchyard-runtime --bin by --bin fake-acp-agent
+python3 tools/install_ci_tool.py aiplex --dest target/debug
+for mode in standard federated; do
+  args=()
+  if [[ "$mode" == federated ]]; then args+=(--federated); fi
+  python3 tools/qualify_aiplex.py --by target/debug/by --fake-agent target/debug/fake-acp-agent \
+    --aiplex target/debug/aiplex --out "target/aiplex-$mode.json" "${args[@]}" || exit 1
+done
+```
+
+The runner identifies a built-in server from `aiplex version` and hashes the
+unified executable as one file. It checks all binary hashes again before
+writing evidence and refuses a mixed build. Older split builds require an executable sibling
+`aiplex-api`. The evidence describes local interoperability. Cloud IAM, external
+billing and sandbox network enforcement need separate tests.

@@ -35,7 +35,7 @@ check, then stopped.
 
 Exit status: 0 every check passed, 1 a check failed (the record says which), 2 the run could not be
 set up (a wrong path, a busy port, a dirty or different AIPlex build; nothing is written), 130
-interrupted. Standard library only. Not part of CI (CI has no `aiplex` binary);
+interrupted. Standard library only. CI uses a checksum-pinned AIPlex release.
 tests/test_qualify_aiplex.py covers the pure parts, with the mutations each check must catch.
 """
 
@@ -1138,10 +1138,23 @@ def token_proxy_problems(
     problems = []
     if not proxy_url or not proxy_url.startswith("http://127.0.0.1:"):
         problems.append(f"token-proxy did not report a loopback URL ({proxy_url!r})")
-    if "AIPLEX_TOKEN" in by_env:
-        problems.append("AIPLEX_TOKEN was present in `by`'s environment during token-proxy qualification")
+    problems += managed_proxy_problems(by_env, harness_env, calls, events, records)
     if not managed_validate_ok:
         problems.append("`by config validate` rejected managed `token_proxy = { access_point = ... }`")
+    return problems
+
+
+def managed_proxy_problems(
+    by_env: Mapping[str, str],
+    harness_env: Mapping[str, Any],
+    calls: Sequence[Mapping[str, Any]],
+    events: Sequence[Mapping[str, Any]],
+    records: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    """Common token isolation and reconciliation checks for both proxy lifecycles."""
+    problems = []
+    if "AIPLEX_TOKEN" in by_env:
+        problems.append("AIPLEX_TOKEN was present in `by`'s environment during token-proxy qualification")
     problems += harness_token_problems(harness_env)
     if not (harness_env.get("helpers_received") or {}).get("aiplex_port"):
         problems.append("the harness received no AIPlex port, so it could not look for AIPlex's address")
@@ -1156,6 +1169,8 @@ def token_proxy_problems(
         problems.append(f"{len(calls)} answers and {len(events)} events for {len(TOKEN_PROXY_CALLS)} token-proxy calls")
         return problems
     for (label, api, model, _flags, _kind), call, event in zip(TOKEN_PROXY_CALLS, calls, events, strict=True):
+        if (call.get("label"), call.get("api"), call.get("model")) != (label, api, model):
+            problems.append(f"{label}: unexpected proxy call")
         if call.get("status") != 200:
             problems.append(f"{label}: status {call.get('status')}, not 200")
         problems += compare_event(label, event, {**call, "model": model, "api": api}, "allowed")
@@ -1712,6 +1727,7 @@ class Run:
         self.by_env: dict[str, str] = {}
         self.checks: list[Check] = []
         self.versions: dict[str, Any] = {}
+        self.binaries: dict[Path, str] = {}
         self.observations: dict[str, Any] = {}
         self.captured_leaks = 0
         self.dev_started = False
@@ -1946,6 +1962,7 @@ class Run:
             validate_as_extended=[second.code, second.out.strip()[-120:], second.err.strip()[-200:]],
         )
         if ok:
+            self.trust_fixture(self.repo)
             self.exec(["git", "add", "."], cwd=self.repo)
             self.exec(["git", "commit", "-q", "-m", "initial"], cwd=self.repo)
         return ok
@@ -2384,6 +2401,108 @@ class Run:
                 proc.wait()
         self.token_proxy = None
 
+    def trust_fixture(self, repo: Path) -> None:
+        """Approve only a synthetic fixture, inside this run's private HOME."""
+        repo.resolve().relative_to(self.scratch.resolve())
+        trusted = self.exec([self.args.by, "config", "trust"], cwd=repo)
+        if trusted.code:
+            raise StepError(f"could not trust fixture configuration: {trusted.err[-200:]}")
+
+    def proxy_turn(
+        self, tp_repo: Path, tp_by_env: Mapping[str, str], branch: str
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+        """Exercise both wires and join each event to a single record by both IDs."""
+        self.trust_fixture(tp_repo)
+        self.exec(["git", "add", "."], cwd=tp_repo)
+        self.exec(["git", "commit", "-q", "-m", "initial"], cwd=tp_repo)
+        results = self.scratch / f"results-{branch}.json"
+        run_tp = self.exec(
+            [
+                self.args.by, "run", "--name", branch, "--harness", HARNESS_ID,
+                "--command", self.args.fake_agent, "--yes", "--",
+                self.harness_command(results, TOKEN_PROXY_CALLS),
+            ],
+            timeout=TURN_TIMEOUT,
+            cwd=tp_repo,
+            env=tp_by_env,
+        )  # fmt: skip
+        if run_tp.code != 0:
+            raise StepError(f"`by run` with token-proxy exited {run_tp.code}: {(run_tp.err or run_tp.out)[-300:]}")
+        harness = self.read_results(results)
+        log_tp = self.exec([self.args.by, "log", branch, "--json"], cwd=tp_repo, env=tp_by_env)
+        events = call_events(parse_events(log_tp.out))
+        records: list[dict[str, Any]] = []
+        for event in events:
+            plane = event.get("control_plane") or {}
+            req_id = str(plane.get("request_id") or "")
+            call_id = str(plane.get("call_id") or "")
+            if req_id and call_id:
+                by_req = wait_until(partial(self.find, "--request-id", req_id), RECORD_WAIT)
+                by_cli = self.find("--client-request-id", call_id)
+                if len(by_req) == 1 and by_req == by_cli:
+                    records.append(by_req[0])
+        return harness, events, records
+
+    def check_managed_connect(self) -> None:
+        """Use exactly the project file the default CLI creates, without hand-editing routes."""
+        repo = self.scratch / "repo-managed"
+        repo.mkdir()
+        for args in (
+            ["init", "-q", "-b", "main"],
+            ["config", "user.name", "Test"],
+            ["config", "user.email", "test@localhost"],
+        ):
+            self.exec(["git", *args], cwd=repo)
+        (repo / "a.txt").write_text("one\n")
+        path = repo / "branchyard.toml"
+        initial = "version = 1\n"
+        path.write_text(initial)
+        # Use the supplied executable even if another release is installed on PATH.
+        bindir = self.scratch / "managed-bin"
+        bindir.mkdir()
+        (bindir / "aiplex").symlink_to(self.args.aiplex)
+        env = {
+            **self.env,
+            "PATH": str(bindir) + os.pathsep + self.env["PATH"],
+            "QUALIFY_TOKEN_DIGESTS": token_digests(self.secrets[0].reveal()),
+            "QUALIFY_AIPLEX_PORT": str(self.port),
+        }
+        argv = [self.args.by, "models", "connect", "local", "--yes", "--json"]
+        preview = self.exec([*argv, "--dry-run"], cwd=repo, env=env)
+        if preview.code or path.read_text() != initial or json.loads(preview.out)["connected"] is not False:
+            raise StepError("preview failed, wrote settings or claimed a connection")
+        saved = self.exec(argv, cwd=repo, env=env)
+        if saved.code:
+            raise StepError(f"connect failed: {saved.err[-240:]}")
+        status = json.loads(saved.out)
+        if status["connected"] is not False or status["requires_config_trust"] is not True:
+            raise StepError("fresh project did not report pending trust")
+        config = path.read_bytes()
+        parsed = tomllib.loads(config.decode())
+        backends = parsed["models"]["backends"]
+        if not backends or any(
+            b.get("auth") != "token-proxy"
+            or b.get("control_plane") != "aiplex"
+            or b.get("url") != f"{self.url}/ap/local"
+            or b.get("token_proxy") != {"access_point": "local"}
+            for b in backends.values()
+        ):
+            raise StepError("expected managed local AIPlex backends")
+        if parsed["skills"]["backend"] not in backends or parsed["models"]["telemetry"]["backend"] not in backends:
+            raise StepError("missing skills or telemetry binding")
+        harness, events, records = self.proxy_turn(repo, env, "managed")
+        again = self.exec(argv, cwd=repo, env=env)
+        if again.code or path.read_bytes() != config or json.loads(again.out)["connected"] is not True:
+            raise StepError("reconnect failed, changed settings or lost trust")
+        problems = managed_proxy_problems(env, harness["env"], harness["calls"], events, records)
+        self.check(
+            "managed-connect",
+            "Preview is read-only, trust is explicit, both managed calls reconcile and reconnect is stable",
+            not problems,
+            problems=problems,
+            reconciled_records=len(records),
+        )
+
     def check_token_proxy(self) -> None:
         """`auth = "token-proxy"`: `aiplex auth token-proxy local --listen 127.0.0.1:0` and Branchyard's managed
         `token_proxy = { access_point = "local" }`, with zero static `AIPLEX_TOKEN` in `by` or the child harness."""
@@ -2447,34 +2566,7 @@ class Run:
                 f'[[models.routes]]\nmodel = "{MODEL_GEMINI}"\nbackends = ["{BACKEND_TOKEN_PROXY_GENAI}"]\n'
             )
             (tp_repo / "branchyard.toml").write_text(loopback_toml)
-            self.exec(["git", "add", "."], cwd=tp_repo)
-            self.exec(["git", "commit", "-q", "-m", "initial"], cwd=tp_repo)
-            results = self.scratch / "results-token-proxy.json"
-            run_tp = self.exec(
-                [
-                    self.args.by, "run", "--name", TOKEN_PROXY_BRANCH, "--harness", HARNESS_ID,
-                    "--command", self.args.fake_agent, "--yes", "--",
-                    self.harness_command(results, TOKEN_PROXY_CALLS),
-                ],
-                timeout=TURN_TIMEOUT,
-                cwd=tp_repo,
-                env=tp_by_env,
-            )  # fmt: skip
-            if run_tp.code != 0:
-                raise StepError(f"`by run` with token-proxy exited {run_tp.code}: {(run_tp.err or run_tp.out)[-300:]}")
-            harness = self.read_results(results)
-            log_tp = self.exec([self.args.by, "log", TOKEN_PROXY_BRANCH, "--json"], cwd=tp_repo, env=tp_by_env)
-            events = call_events(parse_events(log_tp.out))
-            records: list[dict[str, Any]] = []
-            for event in events:
-                plane = event.get("control_plane") or {}
-                req_id = str(plane.get("request_id") or "")
-                call_id = str(plane.get("call_id") or "")
-                if req_id and call_id:
-                    by_req = wait_until(partial(self.find, "--request-id", req_id), RECORD_WAIT)
-                    by_cli = self.find("--client-request-id", call_id)
-                    if by_req and by_cli and by_req[0].get("id") == by_cli[0].get("id"):
-                        records.append(by_req[0])
+            harness, events, records = self.proxy_turn(tp_repo, tp_by_env, TOKEN_PROXY_BRANCH)
             problems = token_proxy_problems(
                 proxy_url, tp_by_env, harness["env"], harness["calls"], events, records, managed_ok
             )
@@ -3024,16 +3116,41 @@ def command_output(argv: list[str], run: Run) -> list[str]:
     return out.out.strip().splitlines()
 
 
+def api_executable(cli: Path, lines: Sequence[str]) -> Path:
+    """Identify what dev starts in the clean environment, even with a stale sibling installed."""
+    if any(re.fullmatch(r"\s*api:\s*built-in \(aiplex serve\)\s*", line) for line in lines):
+        return cli
+    sibling = cli.with_name("aiplex-api")
+    if not sibling.is_file() or not os.access(sibling, os.X_OK):
+        raise SetupError("aiplex reports no built-in server and has no executable aiplex-api beside it")
+    return sibling
+
+
+def verify_binaries(binaries: Mapping[Path, str]) -> None:
+    """Reject a mixed build if cargo or an installer replaced an executable during the run."""
+    for path, expected in binaries.items():
+        try:
+            actual = sha256_file(path)
+        except OSError as exc:
+            raise SetupError(f"cannot recheck {path.name} after qualification") from exc
+        if actual != expected:
+            raise SetupError(f"{path.name} changed during qualification, rerun with a stable build")
+
+
 def record_versions(run: Run) -> None:
     """The versions and hashes of what ran; the AIPlex commit is read from the binary, not the command line."""
     args = run.args
+    for binary in (args.by, args.fake_agent, args.aiplex):
+        run.binaries[Path(binary)] = sha256_file(Path(binary))
     aiplex_version = command_output([args.aiplex, "version"], run)
     problem = aiplex_commit_problem(aiplex_version, args.aiplex_commit)
     if problem:
         raise SetupError(problem)
-    api = Path(args.aiplex).with_name("aiplex-api")
-    if not api.is_file():
-        raise SetupError(f"aiplex-api is not beside aiplex ({api.name} not found)")
+    api = api_executable(Path(args.aiplex), aiplex_version)
+    if api not in run.binaries:
+        run.binaries[api] = sha256_file(api)
+    if len({path.name for path in run.binaries}) != len(run.binaries):
+        raise SetupError("use distinct executable names to identify each binary in the evidence")
     run.versions = {
         "by": command_output([args.by, "--version"], run)[0],
         "aiplex": aiplex_version[0],
@@ -3048,9 +3165,8 @@ def record_versions(run: Run) -> None:
             "verified": False,
             "note": "stated on the command line; `by --version` prints no commit",
         },
-        "binary_sha256": {
-            Path(p).name: sha256_file(Path(p)) for p in (args.by, args.fake_agent, args.aiplex, str(api))
-        },
+        "api_executable": api.name,
+        "binary_sha256": {p.name: digest for p, digest in run.binaries.items()},
         "python": platform.python_version(),
         "platform": platform.platform(),
     }
@@ -3077,6 +3193,7 @@ def scenario_one(run: Run) -> None:
     step(run, "direct", lambda: run.check_direct(harness))
     step(run, "hidden-models", run.check_hidden_models)
     step(run, "genai", run.check_genai_gateway)
+    step(run, "managed-connect", run.check_managed_connect)
     step(run, "token-proxy", run.check_token_proxy)
     step(run, "quotaplex", run.check_quotaplex_refusal)
     step(run, "outage", run.check_outage)
@@ -3108,6 +3225,8 @@ def write_record(run: Run, path: Path, command: list[str]) -> None:
     failed = [c for c in run.checks if not c.passed]
     record = {
         "date": datetime.datetime.now(datetime.UTC).date().isoformat(),
+        "evidence": "local-mock",
+        "live": False,
         "scope": SCOPE2 if run.args.federated else SCOPE,
         "scenario": "2: a token the Branchyard server signs (contract sections 1 to 6, 7 and 8)"
         if run.args.federated
@@ -3172,7 +3291,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         epilog=EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--aiplex", required=True, help="the `aiplex` binary (`aiplex-api` must be beside it)")
+    parser.add_argument(
+        "--aiplex", required=True, help="the unified `aiplex` binary, or a legacy build beside `aiplex-api`"
+    )
     parser.add_argument("--by", required=True, help="the `by` binary")
     parser.add_argument("--fake-agent", required=True, help="the `fake-acp-agent` binary")
     parser.add_argument(
@@ -3255,6 +3376,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         command = [Path(sys.argv[0]).name, *(argv if argv is not None else sys.argv[1:])]
         command = [Path(c).name if c.startswith("/") else c for c in command]
+        verify_binaries(run.binaries)
         write_record(run, Path(args.out), command)
         failed = [c.id for c in run.checks if not c.passed]
         run.say(f"{len(run.checks) - len(failed)} of {len(run.checks)} checks passed; record {args.out}")

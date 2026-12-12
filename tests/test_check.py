@@ -250,7 +250,12 @@ class RealTable(unittest.TestCase):
         for job in controls_jobs():
             if job in ("coverage", "deny", "unused-deps"):
                 continue
-            scripts |= set(re.findall(r"\bpython3?\s+((?:tools|tests)/[\w./-]+\.py)", job_text(job)))
+            invoked = set(re.findall(r"\bpython3?\s+((?:tools|tests)/[\w./-]+\.py)", job_text(job)))
+            if job == "aiplex":
+                # This job uses a pinned external binary unavailable to the offline checks.
+                self.assertEqual(invoked, {"tools/install_ci_tool.py", "tools/qualify_aiplex.py"})
+            else:
+                scripts |= invoked
         steps = {arg for step in check.STEPS for arg in step.argv if isinstance(arg, str)}
         self.assertEqual(sorted(scripts - steps - {"tools/check.py", "tools/install_ci_tool.py"}), [])
 
@@ -334,6 +339,24 @@ class Workflow(unittest.TestCase):
         self.assertIn("if: ${{ !cancelled() }}", text)
         self.assertIn("RESULTS: ${{ join(needs.*.result, ' ') }}", text)
         self.assertIn('test "$result" = success || exit 1', text)
+
+    def test_both_aiplex_profiles_run_with_the_built_helpers_and_pinned_cli(self):
+        text = job_text("aiplex")
+        for required in (
+            "needs: [build-tests]",
+            "mode: [standard, federated]",
+            "fail-fast: false",
+            "name: helper-bins",
+            "tools/install_ci_tool.py aiplex --dest helper-bins",
+            'if [[ "$MODE" == federated ]]; then args+=(--federated); fi',
+            "tools/qualify_aiplex.py --by helper-bins/by --fake-agent helper-bins/fake-acp-agent",
+            "--aiplex helper-bins/aiplex",
+            '--out "aiplex-$MODE.json" "${args[@]}"',
+            "if-no-files-found: error",
+        ):
+            self.assertIn(required, text)
+        self.assertNotIn("continue-on-error", text)
+        self.assertNotIn("secrets.", text)
 
     def test_every_job_has_a_timeout(self):
         for name in controls_jobs():

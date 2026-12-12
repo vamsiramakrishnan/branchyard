@@ -82,6 +82,44 @@ jobs:
           name: helper-bins
           path: helper-bins.tar
           retention-days: 1
+  aiplex:
+    name: AIPlex / ${{ matrix.mode }}
+    needs: [build-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [standard, federated]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: helper-bins
+      - name: Test the built CLI against the pinned AIPlex release with mock providers
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          mkdir helper-bins
+          tar -xf helper-bins.tar -C helper-bins by fake-acp-agent
+          python3 tools/install_ci_tool.py aiplex --dest helper-bins
+          args=()
+          if [[ "$MODE" == federated ]]; then args+=(--federated); fi
+          python3 tools/qualify_aiplex.py --by helper-bins/by --fake-agent helper-bins/fake-acp-agent \
+            --aiplex helper-bins/aiplex --branchyard-commit "$GITHUB_SHA" \
+            --out "aiplex-$MODE.json" "${args[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: aiplex-${{ matrix.mode }}
+          path: aiplex-${{ matrix.mode }}.json
+          if-no-files-found: error
+          retention-days: 14
   test-engine:
     # Zero-compile replay of the engine, drivers, runtime, sandbox,
     # provisioning, workspace, setup, controls and every crate not owned by
@@ -518,7 +556,7 @@ jobs:
     # so that it fails too; skipped instead, it would count as passed for a
     # required check.
     if: ${{ !cancelled() }}
-    needs: [build-tests, test-engine, test-cli, test-server, walkthrough, lint, schemas]
+    needs: [build-tests, test-engine, test-cli, test-server, walkthrough, aiplex, lint, schemas]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

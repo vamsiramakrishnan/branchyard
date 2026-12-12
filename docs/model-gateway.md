@@ -370,6 +370,32 @@ Privacy: `contents` writes prompts, the source files and tool results a harness 
 
 ## AIPlex as the backend
 
+### Connect a repository
+
+Run these from the repository with an AIPlex context selected. For a local
+exercise, start `aiplex dev --detach --no-console` and use its `local` access
+point. Replace `local` below for an existing deployment.
+
+```sh
+by models connect local --dry-run
+by models connect local
+by config validate
+```
+
+Read the diff and the validation notes. A successful write can leave project
+backends inactive. In that case the JSON result has `connected: false` and
+`requires_config_trust: true`. Inspect the entire project configuration,
+including commands and destinations. Only if you approve the sensitive
+sections, run `by config trust`, then `by models`. Editing those sections
+invalidates the approval. Reconnecting with unchanged settings preserves it.
+The connection result describes local configuration. Confirm an actual call
+by matching the event's request ID in `by log BRANCH --json` to
+`aiplex usage records --request-id ID`. Stop a temporary stack with
+`aiplex dev stop`.
+
+See [sandbox ownership and enterprise admission](aiplex-boundary.md) for
+the separation between model access, sandbox execution and compute quotas.
+
 An AIPlex access point (`{AIPLEX}/ap/{id}`) is a control plane in front of the providers: it verifies who is calling, applies its admission and quota, forwards in the provider's own API and writes a ledger record. It can be a backend of the gateway, so a turn's calls go harness → the turn's gateway → AIPlex → provider. The harness never holds the AIPlex credential nor sees AIPlex's URL, and AIPlex's refusal, or AIPlex being unreachable, is never worked around by sending the call to a provider directly. The integration contract between the two products fixes the names below; the Branchyard side is this section.
 
 ### Configuring it
