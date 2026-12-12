@@ -1,83 +1,65 @@
 # Who owns a sandbox?
 
-**Decision proposal.** Keep the sandbox lifecycle in Branchyard. AIPlex
-owns shared model policy and accounting. An organization can eventually
-require central approval for compute without giving AIPlex access to its
-workspaces, terminal streams or cluster credentials.
+Branchyard starts and stops workers. AIPlex decides how much shared capacity a
+scheduler may occupy. This keeps Git contents, Docker credentials and terminal
+streams on the runner. You can use either system independently.
 
-## Shipped path
+| Task | Owner | Evidence |
+| --- | --- | --- |
+| Place work, check the runtime, execute and clean up | Branchyard | Provider receipt, branch events and candidate diff |
+| Limit simultaneous compute across schedulers | AIPlex SandboxPlex | Reservation, generation, runtime ID and final receipt |
+| Authorize and account for model calls sent through an access point | AIPlex | Verified principal, request ID, quota and usage ledger |
+| Decide whether to promote a change | Branchyard user or automation | Checks, review and merge |
 
-```text
-Developer / CI
-      |
-      v
-Branchyard scheduler ------> SandboxProvider ------> isolated worker
-      |                      ensure / inspect             |
-      |                      destroy / restore            | turn credential
-      |                                                   v
-      +---- turn scope ---------------------------> model gateway
-                                                          |
-                                           host proxy or signed turn
-                                                          v
-                                                   AIPlex access point
-                                                    /              \
-                                          quota + usage         model provider
-```
+## Choose what to enforce
 
-Branchyard chooses a provider, checks capabilities, binds the image and
-mounts, executes the turn and accepts or rejects its result. The
-[provider interface](../crates/branchyard-sandbox/src/provider.rs) already
-keeps these operations independent of a particular runtime. Branchyard
-also limits what a delegated child can do. AIPlex verifies the principal and
-controls shared access to models. Use signed turns for server deployments.
-Treat branch labels and tags as correlation data. Derive authorization
-from verified claims and server-side mappings.
+For a shared model budget, [connect the model gateway](model-gateway.md).
+Use signed turns for server deployments. Treat branch labels and tags as
+correlation data. Derive authorization from verified claims and server-side
+mappings. A gateway only observes calls that reach it. Control direct access
+to provider credentials and [network destinations](egress.md).
 
-A model gateway alone cannot confine an arbitrary process. For an enforced
-deployment require [network enforcement](egress.md), restrict outbound
-traffic to approved endpoints and keep provider credentials outside the
-guest. Refuse execution when the runtime cannot enforce the policy.
-Test this on the selected runtime before admitting customer work.
+For shared compute, [configure the scheduler](sandboxplex.md). A single team
+can have twelve compute slots and a separate daily token budget. One idle
+container still occupies a slot. One busy worker may issue many model calls.
+A model refusal leaves cleanup with the scheduler. Releasing a container
+never refunds model usage.
 
-## Proposed extension for centrally managed compute
+## Follow one managed turn
 
-Consider a team with 100 agents, 12 simultaneous sandbox slots and a shared
-model budget. A sleeping sandbox can consume storage without spending model
-tokens. A single sandbox can issue parallel calls. Account for those resources
-independently and join them by tenant, run, attempt and allocation.
+1. Branchyard checks the requested profile and asks AIPlex to reserve
+   capacity. AIPlex binds the authenticated scheduler to an attempt, provider,
+   image, network policy, CPU, memory and deadline. A retry with a different
+   specification under the same attempt ID fails.
+2. The [container provider](container-sandbox.md) stores the grant with its
+   ownership receipt and checks the actual Docker configuration. It activates
+   the reservation with the immutable container ID. The scheduler rechecks
+   authorization before further execution. A refusal cannot switch to host
+   execution.
+3. The container's entry process enforces the deadline using the host clock.
+   Stopping new commands and terminating running work are separate actions.
+   A cancellation recorded in AIPlex alone cannot interrupt an in-flight
+   process. Stop it on the runner if it must end immediately.
+4. Branchyard checks removal of the container and volumes, then submits the
+   receipt. AIPlex retains unconfirmed reservations, even past their deadline.
+   If the runner dies, inspect the host and compare the attempt and runtime
+   IDs before [reconciliation](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/sandboxplex.md).
 
-1. **Reserve before launch.** The trusted scheduler checks local capabilities
-   and asks AIPlex for a slot. Bind tenant, actor, parent delegation, attempt,
-   approved image digest, isolation class, resource ceiling, egress policy
-   digest and maximum lifetime. Store the request digest and idempotency key.
-   Exact retries return the same reservation. Reject a changed specification
-   under the same key. A child may narrow its parent's scope.
-2. **Launch once.** Persist the reservation, provider name, allocation name
-   and generation before calling `ensure`. It can return an existing
-   allocation without reconciling its spec. Check the receipt and generation
-   before granting access. A timeout goes to `inspect` and reconciliation.
-   Fence stale owners at the executor. Never fall back to the host.
-3. **Enforce expiry locally.** An executor outside the guest must enforce a
-   hard deadline even if the scheduler dies. Refuse new managed work and
-   extensions during a policy outage. Leave local standalone mode independent.
-   Always allow cancellation and destruction.
-4. **Settle from evidence.** Revoke access, destroy, verify termination and
-   submit an idempotent usage receipt. Count slot occupancy, CPU time and
-   retained storage according to provider evidence. Keep unknown outcomes
-   reserved for reconciliation. A missed heartbeat or expired lease cannot
-   prove the machine stopped. Model charges stay in the AIPlex usage ledger.
+Use `by explain BRANCH` for recorded branch activity and the reservation ID.
+Use `aiplex sandboxes get LEASE_ID` for its current state. If a launch
+failed before a branch recorded the ID, start with `aiplex sandboxes list`.
 
-Before shipping, test two schedulers competing for the last slot, a crash
-after launch before acknowledgement, a stale renewal after reassignment,
-a revoked parent with a running child, duplicate receipts and a provider
-that cannot confirm destruction. Require one allocation, one settlement,
-no cross-tenant access and no silent downgrade.
+## Current limits
 
-## When to extract SandboxPlex
+The managed adapter supports ephemeral gVisor containers with networking
+disabled. Use an offline harness. The model gateway is a separate integration
+for workers with an approved network path. The AIPlex API supports parent
+reservations and renewal. Branchyard's managed profile currently refuses
+delegation and uses a fixed deadline. Standalone providers retain their own
+capabilities.
 
-Extract a separate execution service only if a second scheduler needs the
-same warm pools, placement, teardown and recovery, or operators need an
-independent runtime trust boundary. Implement a remote adapter behind
-`SandboxProvider` first. Keep Git operations, harness sessions and promotion
-in Branchyard. Measure cold-start latency, orphaned allocation time,
-recovery time and accounting discrepancies before migrating another runtime.
+Keep placement, warm pools, teardown and recovery behind
+[SandboxProvider](../crates/branchyard-sandbox/src/provider.rs). Consider
+extracting a separate execution service when another scheduler needs these
+operations or when operators need a separate trust boundary for runtime
+credentials. Measure cold starts, orphan duration and recovery time first.

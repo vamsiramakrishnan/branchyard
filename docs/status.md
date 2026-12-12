@@ -1,5 +1,25 @@
 # Status
 
+## Branchyard 0.8.0 and AIPlex 1.1.0
+
+Use the [model gateway](model-gateway.md) for model requests and the
+[managed container guide](sandboxplex.md) for compute limits. These features
+have different prerequisites and different evidence.
+
+Local qualification uses real Branchyard and AIPlex processes, a disposable
+development tenant, simulated model providers and a test harness. On 13 December 2026 the local builds passed 37 of 37 standard checks and
+24 of 24 federated checks. The compute test confirmed refusal without a
+policy, reservation and settlement, and capacity retention across a failed
+cleanup until a fresh process reclaimed it. The container tests use simulated
+Docker responses. Warm-pool tests operate on
+local Git worktrees. See [CI checks](ci-gates.md) for how to repeat them.
+
+Not done: production identity, real Docker or gVisor isolation, live models,
+cloud capacity and billing reconciliation against provider invoices. Confirm
+these separately for your deployment.
+
+## Earlier release evidence
+
 Updated 3 December 2026 for [v0.6.0](https://github.com/vamsiramakrishnan/branchyard/releases/tag/v0.6.0), commit `2dd5832e`. Dates below identify the runs that support each claim. Earlier runs retain their original scope and version.
 
 ## Release and distribution

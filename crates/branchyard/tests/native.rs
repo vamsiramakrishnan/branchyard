@@ -5,6 +5,8 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // tests: a panic is the failure report
 mod common;
+#[path = "native/sandboxplex.rs"]
+mod sandboxplex;
 
 use std::fs;
 use std::path::PathBuf;

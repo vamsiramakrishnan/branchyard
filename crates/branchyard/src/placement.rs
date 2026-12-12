@@ -932,10 +932,17 @@ impl Placement {
                 false => Err(format!("{why}; {}", warnings.join("; "))),
             }
         };
-        let acquired = match acquired {
+        let mut acquired = match acquired {
             Ok(acquired) => acquired,
             Err(error) => return fail(&mut actor, &mut native_registration, error),
         };
+        if let SandboxOrigin::Fresh { reason } = &mut acquired.origin {
+            match actor.provider.provider().admission_reference(&name) {
+                Ok(Some(reference)) => *reason = Some(reference),
+                Ok(None) => {}
+                Err(error) => return fail(&mut actor, &mut native_registration, error.to_string()),
+            }
+        }
         let service = if actor.provider.destroy_only() {
             None
         } else {

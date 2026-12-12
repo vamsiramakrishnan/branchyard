@@ -188,3 +188,21 @@ unified executable as one file. It checks all binary hashes again before
 writing evidence and refuses a mixed build. Older split builds require an executable sibling
 `aiplex-api`. The evidence describes local interoperability. Cloud IAM, external
 billing and sandbox network enforcement need separate tests.
+
+### Check the compute integration locally
+
+With AIPlex 1.1.0 or later, run the following commands on Linux.
+
+```bash
+cargo build --locked --offline --bin by --bin fake-acp-agent
+python3 tools/qualify_sandboxplex.py --aiplex "$(command -v aiplex)"
+```
+
+The check starts a private AIPlex server and uses the local Branchyard CLI.
+It first attempts a run before creating any policy, then adds a one-slot
+policy and correlates the branch with a settled lease. It then interrupts cleanup,
+checks that another launch receives HTTP 429, and uses a fresh scheduler
+process to recover the slot. Docker and the ACP
+agent are test doubles. Use this to check the integration without a Docker
+daemon, model credentials or a live cloud account. Verify the isolation
+and cleanup of a real runner separately.

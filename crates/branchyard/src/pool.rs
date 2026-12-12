@@ -42,7 +42,7 @@
 
 use branchyard_support::best_effort;
 use branchyard_support::{CondvarExt as _, LockExt as _};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -205,6 +205,9 @@ pub(crate) struct Detail {
     pub produced: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill_ms: Option<u64>,
+    /// A rebuild may replace a prepared tree without changing its input key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built_ms: Option<u64>,
     /// For a claim: the branch's worktree it is being moved to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
@@ -291,16 +294,13 @@ pub(crate) fn dir(root: &Path) -> PathBuf {
 /// What identifies `spec`'s pool: a hash of what its setup builds and how
 /// a restore places it. Slots of one recipe stand in for each other.
 pub fn recipe(spec: &WorkspaceSpec) -> String {
-    let inputs: Vec<String> = match spec.inputs.is_empty() {
-        true => envs::DEFAULT_INPUTS.iter().map(|p| p.to_string()).collect(),
-        false => spec.inputs.clone(),
-    };
+    // The same setup (including variables and shell_setup) must select
+    // both the ready worktree and its prepared environment.
+    let (_, setup_recipe) = envs::key(spec, envs::HOST, &[]);
     let text = json!({
-        "version": 1,
-        "setup": spec.setup,
-        "copy": spec.copy,
+        "version": 2,
+        "setup_recipe": setup_recipe,
         "prepare": spec.prepare,
-        "inputs": inputs,
         "share": spec.share,
     })
     .to_string();
@@ -646,13 +646,19 @@ fn stale(
             pool.max_age().as_secs()
         ));
     }
-    if let Some(key) = Detail::of(row).key {
-        if envs::good(&yard.root, &key).is_none() {
+    let detail = Detail::of(row);
+    if let Some(key) = detail.key {
+        let Some(info) = envs::good(&yard.root, &key) else {
             return Some(format!(
                 "its environment {} is no longer there",
                 short(&key)
             ));
+        };
+        if Some(info.built_ms) != detail.built_ms || info.produced != detail.produced {
+            return Some(format!("its environment {} was rebuilt", short(&key)));
         }
+    } else if spec.prepare && !spec.setup.is_empty() {
+        return Some("its prepared environment record is missing".into());
     }
     let base = base?;
     behind(&yard.root, spec, pool, &row.base, base).err()
@@ -678,6 +684,42 @@ pub(crate) fn eligible(record: &Record) -> bool {
         && record.provider.is_none()
         && record.info.parent.is_none()
         && record.sandbox_seed.is_none()
+}
+
+/// Compare the slot's untracked roots (including ignored ones) with what
+/// setup placed. Avoid walking whole dependency trees on the claim path.
+/// A shared root must still be a link to this environment's exact path.
+fn prepared_paths_match(root: &Path, slot: &Path, detail: &Detail) -> bool {
+    let Ok(list) = crate::git::run(slot, &["ls-files", "-z", "--others", "--directory"]) else {
+        return false;
+    };
+    let actual: BTreeSet<_> = list
+        .split_terminator('\0')
+        .map(|p| p.trim_end_matches('/'))
+        .collect();
+    let expected: BTreeSet<_> = detail.produced.iter().map(String::as_str).collect();
+    if actual != expected {
+        return false;
+    }
+    let Some(key) = &detail.key else {
+        return actual.is_empty() && detail.shared.is_empty();
+    };
+    let tree = envs::tree(root, key);
+    actual.iter().all(|&rel| {
+        let path = slot.join(rel);
+        let source = tree.join(rel);
+        let Ok(original) = fs::symlink_metadata(&source) else {
+            return false;
+        };
+        if detail.shared.iter().any(|p| p == rel) {
+            return fs::read_link(path).is_ok_and(|target| target == source);
+        }
+        if original.is_symlink() {
+            return fs::read_link(path)
+                .is_ok_and(|target| fs::read_link(source).is_ok_and(|src| src == target));
+        }
+        fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type() == original.file_type())
+    })
 }
 
 /// Take a ready slot of `record`'s pool for it at `base`: the oldest at
@@ -743,7 +785,11 @@ pub(crate) fn take(yard: &Yard, record: &Record, base: &str) -> Result<Taken, St
         let changed = crate::git::run(path, &["status", "--porcelain", "--untracked-files=no"])
             .map(|out| !out.trim().is_empty())
             .unwrap_or(true);
-        if !path.is_dir() || head.as_deref() != Some(row.base.as_str()) || changed {
+        if !path.is_dir()
+            || head.as_deref() != Some(row.base.as_str())
+            || changed
+            || !prepared_paths_match(root, path, &detail)
+        {
             let why = "its worktree was not clean at its base".to_owned();
             discard(yard, &claimed);
             passed.push(why);
@@ -968,6 +1014,7 @@ fn environment(yard: &Yard, spec: &WorkspaceSpec, path: &Path) -> Result<Detail,
         let (method, shared) = envs::restore(root, info, path, &spec.share)?;
         Ok(Detail {
             key: Some(info.key.clone()),
+            built_ms: Some(info.built_ms),
             method: method.map(|m| m.as_str().to_owned()),
             shared,
             produced: info.produced.clone(),
@@ -1192,6 +1239,12 @@ mod tests {
             a,
             "the pool's own settings are not its identity"
         );
+        let mut other = spec.clone();
+        other.env.insert("CI".into(), "true".into());
+        assert_ne!(recipe(&other), a);
+        let mut other = spec.clone();
+        other.shell_setup = Some("export CI=true".into());
+        assert_ne!(recipe(&other), a);
         let mut other = spec.clone();
         other.setup.push("pnpm build".into());
         assert_ne!(recipe(&other), a);

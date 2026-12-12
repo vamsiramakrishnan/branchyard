@@ -377,6 +377,17 @@ fn an_aiplex_backend_is_shown_its_refusal_is_final_and_bad_ones_are_refused_by_n
         "{log}"
     );
     assert!(log.contains("aiplex request req-2, call "), "{log}");
+    let report = repo.text(&["explain", "cp", "--json"]);
+    let summary: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(summary["calls"][1]["control_plane"]["request_id"], "req-2");
+    assert_eq!(summary["models"]["refused"]["QUOTA_BUDGET_EXHAUSTED"], 1);
+    assert!(!report.contains(AIPLEX_TOKEN));
+    let plain = repo.text(&["explain", "cp"]);
+    assert!(
+        plain.contains("aiplex usage records --request-id req-2"),
+        "{plain}"
+    );
+    assert_eq!(access.requests().len(), 2);
     let json_log = repo.text(&["log", "cp", "--json"]);
     assert!(json_log.contains(r#""request_id": "req-2""#), "{json_log}");
     assert!(

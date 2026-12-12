@@ -32,7 +32,7 @@ base = "main"            # where slots are made (default: HEAD of the checkout)
 
 ## Slots
 
-A **slot** is a detached worktree under `.branchyard/pool/<id>`, at the pool's base, with the prepared environment restored into it as a branch's setup would restore it (cloned or copied, `share` directories linked). A pool is identified by its **recipe**: a hash of the setup commands, the copy and input globs, `prepare` and `share`. Change setup and the pool is a new one; the old one's slots are discarded by the next fill.
+A **slot** is a detached worktree under `.branchyard/pool/<id>` at the pool's base. It holds the prepared environment, with copies or clones of setup outputs and links for `share` directories. The pool's **recipe** combines the [host environment recipe](environments.md#the-key) with `prepare` and `share`. Editing `[workspace.env]` or `shell_setup` therefore selects a new pool. The next fill discards slots made with older recipes, including slots from before this upgrade.
 
 Each slot is a row in the store: `pool_slots` in `.branchyard/state.db`, or `by_pool_slots` in the server's PostgreSQL database. A row names its place (host name and checkout), its recipe, its state, its commit, its environment and the process making or taking it.
 
@@ -49,8 +49,8 @@ A row changes state only by compare-and-set (`UPDATE … WHERE state = 'ready'`)
 A new top-level branch created on this host (not sandboxed, not a fork, child or rewind) whose workspace has a pool tries the pool before it makes a worktree. This is part of the journaled `create` step:
 
 1. Ready slots of its recipe at this place, those at its base first, then the oldest.
-2. A slot is passed over, and taken for removal, when it is stale: its recipe differs, it is older than `max_age_minutes`, its environment is no longer there, or its commit is not an ancestor of the branch's base, or is more than `max_behind` commits behind it, or the commits between change an environment input (a new key).
-3. The first fitting slot is claimed by compare-and-set. Its worktree must be at the commit its row says, with no change to tracked files; otherwise it is removed and the next is tried.
+2. Branchyard skips slots past `max_age_minutes`, outside the allowed base history or behind a change to an environment input. A missing environment or a change in its recorded build time or output paths also makes the slot stale. This includes a successful `by env rebuild` that kept the same key.
+3. Branchyard claims a slot by compare-and-set. The worktree must still be at the recorded commit with unchanged tracked files. Untracked paths, including ignored paths such as `.env`, must match the recorded setup outputs. Branchyard checks each output root's type and link target, including the destination of every shared root. If a check fails, it removes the slot and tries the next one.
 4. `git worktree move` renames it to the branch's path, and `git switch -c by/<name> <base>` creates the branch there. A slot behind the base is brought forward by that checkout. The row is deleted.
 5. The branch's setup finds its key's environment already in the worktree and restores nothing. When the key differs (it cannot, by step 2, but a copy glob could change an input), what the slot held is cleared first and the usual restore or build runs.
 
@@ -64,6 +64,8 @@ With no fitting slot, or when the move or checkout fails, the branch's worktree 
 | `worktree_ms` | How long taking the slot, or making the worktree without one, took |
 
 `by log` adds `worktree from warm pool slot s…` or `no warm pool slot (…)` to the setup line.
+
+These checks stop at each output root. They do not hash the files inside a dependency directory. Keep shared trees read-only in your setup and use private copies for dependencies that tasks modify.
 
 A claim never fills. A stale slot it meets is marked for removal, and the next fill removes it; only a slot found dirty is removed at once.
 

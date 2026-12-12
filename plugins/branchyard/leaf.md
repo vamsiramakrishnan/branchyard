@@ -4,7 +4,7 @@ graphs and subagents follow harness permissions and limits. `by` on PATH and in
 
 `by obligations [BRANCH] --json` lists approvals, uncertain effects and blocked work. Local only.
 
-- `by inspect` shows your status, budget and last message.
+- Use `by inspect` for status and budget. Operators use `by explain BRANCH` for costs.
 - `by check` runs your configured or inherited check on your current work
   merged into your parent's branch as integration would. Run and fix a code
   task's check before finishing; failure exits 1.

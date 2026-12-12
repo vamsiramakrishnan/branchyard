@@ -90,6 +90,10 @@ impl SandboxProvider for Traced {
         self.inner.launch(name)
     }
 
+    fn admission_reference(&self, name: &str) -> Result<Option<String>, ProviderError> {
+        self.inner.admission_reference(name)
+    }
+
     fn image_receipt(&self, name: &str) -> Result<Option<String>, ProviderError> {
         self.inner.image_receipt(name)
     }

@@ -409,6 +409,8 @@ def landing_html(shelves: list[Shelf], links: dict[str, PurePosixPath], titles: 
     here = PurePosixPath("index.html")
     start = links.get("getting-started.md")
     start_href = relative(start, here) if start else "#shelves"
+    models = links.get("model-gateway.md")
+    compute = links.get("sandboxplex.md")
     cards = []
     for shelf in shelves:
         rows = []
@@ -436,7 +438,13 @@ def landing_html(shelves: list[Shelf], links: dict[str, PurePosixPath], titles: 
         + '<body class="home">\n'
         + topbar("", menu=False)
         + template("home.html").substitute(
-            start_href=start_href, install=html.escape(install), shot=shot, cards="".join(cards), repo=REPO_URL
+            start_href=start_href,
+            models_href=relative(models, here) + "#connect-a-repository" if models else "#shelves",
+            compute_href=relative(compute, here) if compute else "#shelves",
+            install=html.escape(install),
+            shot=shot,
+            cards="".join(cards),
+            repo=REPO_URL,
         )
     )
 

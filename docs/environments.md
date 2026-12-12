@@ -25,7 +25,11 @@ share = ["node_modules"]                    # linked from the environment, not c
 
 ## The key
 
-An environment's **recipe** is a hash of its setup commands, its copy globs, its input globs, its `env` variables when it has any (they change what setup builds) and where it is built (`host`, or one sandbox provider: Microsandbox, or Substrate at its endpoint, atespace and template). Its **key** is the recipe with the content (BLAKE3) of every input file, read from the new branch's worktree, so from the commit it starts at. Change a lockfile, a setup command or a copy glob and the key changes; change nothing and every branch has the same key. `share` does not change the key: it changes how a result is placed, not what setup builds, so a restore links what the branch's own `share` names now, not what the environment was built with (a directory taken out of `share` is copied again). `by env show` prints a key's inputs and their digests.
+The environment **recipe** hashes the setup commands, copy and input globs, configured `[workspace.env]` values and build location. The location is either the host or a sandbox provider with its configuration. A host recipe also includes the `shell_setup` snippet. The **key** combines the recipe with BLAKE3 digests of the input files in the new worktree. Run `by env show` to inspect the inputs and digests. Changing `share` affects how a restore places files and leaves the environment key unchanged.
+
+Host setup uses the configured variables and shell snippet whether a branch, `by env pool fill` or `by env rebuild` builds the environment. On upgrade, host configurations with variables or a shell snippet get a new key so their next build applies those settings. If the snippet fails, setup stops before any setup command runs.
+
+The recipe tracks the configuration text. If setup depends on a file, include it in `inputs`. If an external dependency changes, such as a tool installed on the host or a parent environment variable expanded at runtime, run `by env rebuild` and then `by env pool fill` to replace stale [warm slots](pools.md#taking-a-slot).
 
 ## What a branch does
 

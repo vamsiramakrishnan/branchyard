@@ -356,6 +356,12 @@ pub(crate) fn key(
     if !spec.env.is_empty() {
         recipe["env"] = json!(spec.env);
     }
+    // Older pool fills and explicit rebuilds ran without the configured
+    // environment. Never restore those artifacts under the corrected recipe.
+    if place == HOST && (!spec.env.is_empty() || spec.shell_setup.is_some()) {
+        recipe["version"] = json!(2);
+        recipe["shell_setup"] = json!(spec.shell_setup);
+    }
     let recipe = blake3::hash(recipe.to_string().as_bytes()).to_hex()[..24].to_owned();
     let keyed = json!({ "recipe": recipe, "inputs": inputs });
     let key = blake3::hash(keyed.to_string().as_bytes()).to_hex()[..24].to_owned();
@@ -1215,21 +1221,23 @@ pub(crate) fn build_in(
         report.ok = false;
         report.error = Some(copied.failure());
     } else {
-        let env = vec![
-            (crate::ENV_BRANCH.to_owned(), branch.to_owned()),
-            (crate::ENV_WORKTREE.to_owned(), work.display().to_string()),
-            (crate::ENV_ROOT.to_owned(), root.display().to_string()),
-        ];
-        crate::workspace::run_commands(
-            &mut report,
-            &spec.setup,
-            work,
-            &env,
-            None,
-            crate::workspace::SETUP_TIMEOUT,
-            &|_| Ok(()),
-            &|| None,
-        )?;
+        let vars = crate::workspace::variables(yard, branch, work, None);
+        match crate::workspace::script_env(spec, work, vars, &|| None) {
+            Ok(env) => crate::workspace::run_commands(
+                &mut report,
+                &spec.setup,
+                work,
+                &env,
+                None,
+                crate::workspace::SETUP_TIMEOUT,
+                &|_| Ok(()),
+                &|| None,
+            )?,
+            Err(why) => {
+                report.ok = false;
+                report.error = Some(why);
+            }
+        }
     }
     let environment = if report.ok {
         let produced: Vec<String> = crate::workspace::untracked(work)
@@ -1509,6 +1517,11 @@ mod tests {
         let mut other = with_env.clone();
         other.env.insert("CI".into(), "false".into());
         assert_ne!(key(&other, "host", &[]).1, env_recipe);
+        let mut shell = plain.clone();
+        shell.shell_setup = Some("export CI=true".into());
+        assert_ne!(key(&shell, HOST, &[]).1, recipe);
+        // The snippet only runs on the host.
+        assert_eq!(key(&shell, "container", &[]), key(&plain, "container", &[]));
     }
 
     #[test]

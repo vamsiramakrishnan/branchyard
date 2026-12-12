@@ -53,6 +53,12 @@ pub(crate) fn verify_identity(value: &Value, receipt: &Receipt) -> Result<String
 
 pub(crate) fn verify(value: &Value, receipt: &Receipt) -> Result<Vec<String>, ProviderError> {
     verify_identity(value, receipt)?;
+    if receipt.grant.is_some()
+        && (value["Config"]["Entrypoint"] != json!(["sh"])
+            || value["Config"]["Cmd"] != json!(["-c", receipt.init_script()]))
+    {
+        return Err(refused("container deadline command changed"));
+    }
     let host = &value["HostConfig"];
     let memory = u64::from(receipt.memory) * 1024 * 1024;
     for (path, expected) in [

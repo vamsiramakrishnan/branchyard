@@ -61,7 +61,7 @@ elif args[:2] == ["container", "create"]:
     state["container"] = {
         "Id": "c" * 64, "Name": "/" + value("--name"), "Image": "sha256:" + "b" * 64,
         "Config": {"Labels": labels, "Image": args[-3], "User": value("--user"),
-                   "WorkingDir": value("--workdir")},
+                   "WorkingDir": value("--workdir"), "Entrypoint": [value("--entrypoint")], "Cmd": args[-2:]},
         "State": {"Running": False},
         "NetworkSettings": {"Networks": {value("--network"): {}}},
         "HostConfig": {"Runtime": value("--runtime"), "NetworkMode": value("--network"),

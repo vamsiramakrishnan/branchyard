@@ -421,6 +421,12 @@ pub trait SandboxProvider: Send + Sync {
         None
     }
 
+    /// Non-secret allocation reference for the sandbox start event, if the
+    /// operator has configured a compute admission service.
+    fn admission_reference(&self, _name: &str) -> Result<Option<String>, ProviderError> {
+        Ok(None)
+    }
+
     /// The image reference (`REF@sha256:...`) the provider's own receipt
     /// records for sandbox `name`, when it keeps one. `None`: no receipt, or
     /// a provider that keeps none (the default). The engine holds a

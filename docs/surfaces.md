@@ -759,6 +759,7 @@ See [wide map](map.md), which has the full surface table for the server.
 | `OperationResult` | `branches`, `merged`, `descendants`, `inspection` | adds `map` (`MapReport`), and `merged_all` (`MergedAll`) for an integration with `with` |
 | `MapRequest`, `MapResumeRequest`, `MapList`, `MapReport` | none | in `schema/contract.json` |
 | `by ls` (text) | branches | then `maps`, when there are any; `--json` unchanged |
+| `by explain NAME [--json]` | separate logs and branch details | Show execution, model decisions, request IDs and next steps for one branch. |
 | `by show NAME` | a branch | also a map, when no branch has the name |
 | `by watch` | header with usage | adds `map NAME x of n done, ...` for running and unfinished maps, locally |
 | `judge::message`, `goal::send_options` | private | crate-visible, reused by the map |
