@@ -523,3 +523,5 @@ fn missing_or_corrupt_receipts_never_authorize_adoption() -> Result<(), Box<dyn 
     assert!(fixture.provider.destroy("test").is_err());
     Ok(())
 }
+
+mod managed;

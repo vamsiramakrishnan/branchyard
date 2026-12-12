@@ -191,11 +191,15 @@ billing and sandbox network enforcement need separate tests.
 
 ### Check the compute integration locally
 
-With AIPlex 1.1.0 or later, run the following commands on Linux.
+The standard job also runs the compute check once against AIPlex 1.1.0.
+It installs a second checksum-verified binary into a separate directory,
+so the model compatibility tests continue to exercise 1.0.1. To repeat
+the compute test from a Linux checkout, run these commands.
 
 ```bash
-cargo build --locked --offline --bin by --bin fake-acp-agent
-python3 tools/qualify_sandboxplex.py --aiplex "$(command -v aiplex)"
+cargo build --locked --offline -p branchyard-cli -p branchyard-runtime --bin by --bin fake-acp-agent
+python3 tools/install_ci_tool.py aiplex-compute --dest target/compute
+python3 tools/qualify_sandboxplex.py --aiplex target/compute/aiplex
 ```
 
 The check starts a private AIPlex server and uses the local Branchyard CLI.

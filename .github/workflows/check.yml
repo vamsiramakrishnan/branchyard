@@ -113,6 +113,12 @@ jobs:
           python3 tools/qualify_aiplex.py --by helper-bins/by --fake-agent helper-bins/fake-acp-agent \
             --aiplex helper-bins/aiplex --branchyard-commit "$GITHUB_SHA" \
             --out "aiplex-$MODE.json" "${args[@]}"
+      - name: Check managed compute, cleanup failure and restart with simulated Docker
+        if: matrix.mode == 'standard'
+        run: |
+          python3 tools/install_ci_tool.py aiplex-compute --dest helper-bins/compute
+          python3 tools/qualify_sandboxplex.py --by helper-bins/by --agent helper-bins/fake-acp-agent \
+            --aiplex helper-bins/compute/aiplex
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

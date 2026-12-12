@@ -34,7 +34,9 @@ def qualify(root: Path, api: Path, by: Path, agent: Path) -> None:
         result = subprocess.run(args, env=env, cwd=repo, text=True, capture_output=True, timeout=90)
         if (result.returncode == 0) == refuse:
             error = result.stderr + result.stdout
-            if token:
+            if args[:2] == (api, "dev"):
+                error = "See the local AIPlex development server status"
+            elif token:
                 error = error.replace(token, "[redacted]")
             raise RuntimeError(f"{args[:2]} exited {result.returncode}: {error[-1200:]}")
         return result.stderr + result.stdout if refuse else result.stdout
@@ -77,7 +79,13 @@ def qualify(root: Path, api: Path, by: Path, agent: Path) -> None:
 
         denied = task("no-policy", True)
         calls = bin_dir / "calls.jsonl"
-        if "SandboxPlex" not in denied or (calls.exists() and '"create"' in calls.read_text()):
+
+        def creation_count() -> int:
+            if not calls.exists():
+                return 0
+            return sum(json.loads(line)[2:4] == ["container", "create"] for line in calls.read_text().splitlines())
+
+        if "SandboxPlex" not in denied or "HTTP 403" not in denied or creation_count() != 0:
             raise RuntimeError("Expected a refusal before creation: " + denied.replace(token, "[redacted]")[-600:])
         print("PASS  missing policy prevented creation")
         policy = root / "policy.json"
@@ -114,13 +122,15 @@ def qualify(root: Path, api: Path, by: Path, agent: Path) -> None:
         if len(held) != 1 or held[0]["id"] == lease["id"] or not held[0]["runtime_id"]:
             raise RuntimeError("Failed cleanup must retain the new allocation")
         rejected = task("occupied", True)
-        if "429" not in rejected or calls.read_text().count('"create"') != 2:
+        if "HTTP 429" not in rejected or creation_count() != 2:
             raise RuntimeError("Another container could start despite the unresolved reservation")
         fault.unlink()
         run(by, "services", "gc")
         recovered = json.loads(run(api, "sandboxes", "get", held[0]["id"], "-o", "json"))
         if recovered["state"] != "settled" or recovered["receipt"]["outcome"] != "destroyed":
             raise RuntimeError("A fresh process did not reclaim the interrupted allocation")
+        if json.loads(run(api, "sandboxes", "list", "-o", "json"))["leases"] or creation_count() != 2:
+            raise RuntimeError("Recovery left a reservation or repeated a launch")
         print("PASS  failed cleanup kept the slot occupied until a fresh process confirmed removal")
     finally:
         run(api, "dev", "stop")

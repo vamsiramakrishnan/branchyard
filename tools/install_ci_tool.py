@@ -29,6 +29,11 @@ TOOLS = {
         "eb14a00d7cfd998ab280f65e2c12ca2ac71496392f2da0bda8d58569e9be3aa7",
         "aiplex",
     ),
+    "aiplex-compute": (
+        f"{RELEASES}/vamsiramakrishnan/aiplex/releases/download/v1.1.0/aiplex_1.1.0_linux_amd64.tar.gz",
+        "d117c4eeda4738c24efc861cd65df33f0d6b2a581027ee98d3e3227da34753fa",
+        "aiplex",
+    ),
     "cargo-deny": (
         f"{RELEASES}/EmbarkStudios/cargo-deny/releases/download/0.18.9/cargo-deny-0.18.9-x86_64-unknown-linux-musl.tar.gz",
         "491d04e4c05d7c92582e3d40ec94126c52472a546326a6d29473a5a4e73babd2",

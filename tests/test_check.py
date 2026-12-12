@@ -253,7 +253,9 @@ class RealTable(unittest.TestCase):
             invoked = set(re.findall(r"\bpython3?\s+((?:tools|tests)/[\w./-]+\.py)", job_text(job)))
             if job == "aiplex":
                 # This job uses a pinned external binary unavailable to the offline checks.
-                self.assertEqual(invoked, {"tools/install_ci_tool.py", "tools/qualify_aiplex.py"})
+                self.assertEqual(
+                    invoked, {"tools/install_ci_tool.py", "tools/qualify_aiplex.py", "tools/qualify_sandboxplex.py"}
+                )
             else:
                 scripts |= invoked
         steps = {arg for step in check.STEPS for arg in step.argv if isinstance(arg, str)}
@@ -352,6 +354,10 @@ class Workflow(unittest.TestCase):
             "tools/qualify_aiplex.py --by helper-bins/by --fake-agent helper-bins/fake-acp-agent",
             "--aiplex helper-bins/aiplex",
             '--out "aiplex-$MODE.json" "${args[@]}"',
+            "if: matrix.mode == 'standard'",
+            "tools/install_ci_tool.py aiplex-compute --dest helper-bins/compute",
+            "tools/qualify_sandboxplex.py --by helper-bins/by --agent helper-bins/fake-acp-agent",
+            "--aiplex helper-bins/compute/aiplex",
             "if-no-files-found: error",
         ):
             self.assertIn(required, text)
