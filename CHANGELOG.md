@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.9.1 - 2026-12-13
+
+- Check the fleet before changing SandboxPlex storage limits or rolling back. The [read-only preflight](https://github.com/vamsiramakrishnan/branchyard/blob/v0.9.1/tools/sandboxplex_compat/upgrade-rollback.md) runs from the source checkout. It checks versions, policy revision and outstanding reservations.
+- Upgrade all writers, API replicas and schedulers before enabling storage. Drain every hold before changing modes. Verify teardown and receipts even when cleanup exits successfully. Give Branchyard 0.8 fresh yards on rollback.
+- Run the [CI checks](https://github.com/vamsiramakrishnan/branchyard/blob/v0.9.1/docs/ci-gates.md#review-a-change) to catch scheduler contract drift and interrupted recovery. [Live isolation tests](https://github.com/vamsiramakrishnan/branchyard/blob/v0.9.1/docs/sandboxplex.md#qualify-a-disposable-worker) require a separate, explicit run.
+
+The [13 December Linux replay](https://github.com/vamsiramakrishnan/branchyard/blob/v0.9.1/tools/sandboxplex_compat/results.md) used Branchyard 0.8.0 and 0.9.0 with AIPlex 1.1.0 and 1.2.0 and simulated providers. The staged rollback passed. Five unsafe cases remain. This patch leaves runtime accounting unchanged. Not done: live isolation or a package replay with 0.9.1.
+
 ## 0.9.0 - 2026-12-13
 
 - Share CPU, memory and ephemeral storage across [Docker and GKE Agent Sandbox runners](docs/sandboxplex.md) with AIPlex 1.2.0. A failed cleanup keeps capacity reserved. Run `by services gc` on the owning runner to retry removal.

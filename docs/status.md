@@ -1,5 +1,18 @@
 # Status
 
+## SandboxPlex upgrade and rollback
+
+Branchyard 0.9.1 adds a [read-only preflight and rollback procedure](../tools/sandboxplex_compat/upgrade-rollback.md).
+On 13 December 2026 UTC the [Linux x86-64 replay](../tools/sandboxplex_compat/results.md)
+used published Branchyard 0.8.0 and 0.9.0 packages, AIPlex 1.1.0 and 1.2.0
+executables and AIPlex Python SDKs from the release commits. Docker,
+Kubernetes and the agent were simulated. The staged upgrade and rollback
+passed. Five of 14 cases showed unsafe behavior when older components
+wrote policies or yard state, scheduled work or attempted cleanup.
+Keep 0.8 writers out of managed 0.9 yards and verify each receipt.
+Not done: package replay with 0.9.1 or 1.2.1, live container isolation
+or cloud provisioning.
+
 ## Branchyard 0.9.0 and AIPlex 1.2.0
 
 On 13 December 2026 the [local compute suite](ci-gates.md#exercise-storage-kubernetes-and-delegation-together)

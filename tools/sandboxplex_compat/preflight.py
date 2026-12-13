@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only SandboxPlex change check for the pinned release pair. Never applies a policy."""
+"""Read-only SandboxPlex change check for reviewed versions. Never applies a policy."""
 
 from __future__ import annotations
 
@@ -8,6 +8,11 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+
+# These patch releases share the same policy and scheduler contracts.
+# Keep the published-package replay pinned separately in releases.json.
+AIPLEX_VERSIONS = ("1.2.0", "1.2.1")
+BRANCHYARD_VERSIONS = ("0.9.0", "0.9.1")
 
 
 class Blocked(ValueError):
@@ -40,15 +45,15 @@ def check_fleet(fleet, phase, budget):
         need(type(members) is dict and members, f"Missing inventory for {group}.")
         for name, version in members.items():
             need(
-                name and version == "1.2.0",
-                f"{group}/{name} needs AIPlex 1.2.0. An old writer can erase a storage cap.",
+                name and version in AIPLEX_VERSIONS,
+                f"{group}/{name} needs AIPlex {' or '.join(AIPLEX_VERSIONS)}. An old writer can erase a storage cap.",
             )
     schedulers = fleet.get("schedulers")
     need(type(schedulers) is dict and schedulers, "Missing scheduler inventory.")
     for name, scheduler in schedulers.items():
         need(
-            name and isinstance(scheduler, dict) and scheduler.get("version") == "0.9.0",
-            f"Upgrade scheduler {name} to 0.9.0. A 0.8 runner ignores the storage setting.",
+            name and isinstance(scheduler, dict) and scheduler.get("version") in BRANCHYARD_VERSIONS,
+            f"Set scheduler {name} to {' or '.join(BRANCHYARD_VERSIONS)}. A 0.8 runner ignores the storage setting.",
         )
         need(
             set(scheduler) <= {"version", "managed", "storage_mib"},
@@ -154,7 +159,10 @@ def inspect(cli, fleet, phase, revision, budget, candidate=None, *, env=None):
         )
         return read_json(p.stdout)
 
-    need(read("version").get("version") == "1.2.0", "Use the AIPlex 1.2.0 CLI to see storage and pins.")
+    need(
+        read("version").get("version") in AIPLEX_VERSIONS,
+        f"Use the AIPlex {' or '.join(AIPLEX_VERSIONS)} CLI to see storage and pins.",
+    )
     check_fleet(fleet, phase, budget)
     who = read("whoami")
     policy = read("sandboxes", "policy", "get")

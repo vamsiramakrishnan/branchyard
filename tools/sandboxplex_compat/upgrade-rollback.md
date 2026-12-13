@@ -1,14 +1,15 @@
 # SandboxPlex upgrade and rollback
 
-**AIPlex 1.1.0 → 1.2.0 · Branchyard 0.8.0 → 0.9.0**
-Linux x86-64 · 13 December 2026
+**AIPlex 1.1.0 → 1.2.0 or 1.2.1 · Branchyard 0.8.0 → 0.9.0 or 0.9.1**
+
+The [Linux x86-64 package replay](results.md) used 1.2.0 and 0.9.0. The read-only preflight also accepts 1.2.1 and 0.9.1 because their policy and scheduler behavior is unchanged. Enter the actual version of each component. Other versions block the check.
 
 Run these commands from `tools/sandboxplex_compat` in a Branchyard checkout. Repeat the checks for every tenant on the fleet before replacing any shared replica. Keep storage and generation-pinned delegation off until every component is upgraded. The old CLI and Python SDK can erase a cap at the correct revision. **Keep 0.8 writers out of 0.9 managed yards**, even after all reservations settle.
 
 ## Upgrade
 
 1. Pause new admissions, delegation and policy automation. Preserve a consistent registry and yard backup, full policy, active grants and receipts. Keep cleanup available at the original API origin with the same scheduler identity.
-2. Upgrade every API replica and policy writer, including CI and SDK clients, to 1.2.0. Upgrade schedulers to 0.9.0. Keep the managed URL and private token file configured. Leave `BRANCHYARD_SANDBOXPLEX_STORAGE_MIB` unset.
+2. Upgrade every API replica and policy writer, including CI and SDK clients, to 1.2.0 or 1.2.1. Upgrade schedulers to 0.9.0 or 0.9.1. Keep the managed URL and private token file configured. Leave `BRANCHYARD_SANDBOXPLEX_STORAGE_MIB` unset.
 3. As tenant admin, verify `aiplex whoami -o json`. Require an empty `leases` array from `aiplex sandboxes list -o json`. Check teardown and each receipt independently. On the owning 0.9 runner use `by services --kind sandbox --all` and `by services gc`. Neither expiry nor a successful GC exit proves removal.
 4. Copy `fleet.example.json` to `fleet.json`. Enter the tenant and every deployed version. Use the matching AIPlex release for SDKs. Confirm `managed` after checking credentials and URL. Set `quiesced` true only while traffic and other writers are paused. The read-only check trusts this inventory and takes no lock.
 5. Save `aiplex sandboxes policy get -o json` as `policy.json`. Keep its revision and restrictions. Change only `max_storage_mib` to the chosen cap, here 256. Set `REV` to the reviewed revision. Stop on any error.
@@ -35,4 +36,4 @@ aiplex sandboxes policy get -o json
 - **403 or 429** — Check mode and parent authority, then every outstanding hold. A mode switch can commit before drainage. Reconcile unknown outcomes only with verified teardown evidence.
 - **Old writer touched protected state** — Freeze affected work. Compare against the reviewed policy and reconcile unmetered executions. Restore verified yard state under 0.9 before reopening.
 
-[API and reconciliation](https://github.com/vamsiramakrishnan/aiplex/blob/v1.2.0/docs/sandboxplex.md) · [Runner settings](https://github.com/vamsiramakrishnan/branchyard/blob/v0.9.0/docs/sandboxplex.md)
+[API and reconciliation](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/sandboxplex.md) · [Runner settings](../../docs/sandboxplex.md)
