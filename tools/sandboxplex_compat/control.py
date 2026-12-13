@@ -398,7 +398,7 @@ def diagnostic(lab, db):
             require(snapshot(db) == before, "Preflight modified the pool")
 
         candidate = dict(policy, max_storage_mib=256)
-        verify("enable", 1, 256, candidate=candidate, cli=OLD, reject="1.2.0 CLI")
+        verify("enable", 1, 256, candidate=candidate, cli=OLD, reject="CLI to see storage and pins")
         verify(
             "enable",
             1,

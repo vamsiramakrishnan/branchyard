@@ -1,5 +1,6 @@
 """Fast negative controls for the read-only operator check, with no downloads."""
 
+import json
 import unittest
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -50,6 +51,39 @@ class PreflightTests(unittest.TestCase):
             candidate=None,
             fleet=dict(FLEET, schedulers={"a": {"version": "0.9.0", "managed": True, "storage_mib": 128}}),
         )
+
+    def test_patch_versions(self):
+        fleet = dict(
+            FLEET,
+            api_replicas={"one": "1.2.0", "two": "1.2.1"},
+            policy_writers={"admin": "1.2.1", "automation": "1.2.0"},
+            schedulers={"c": FLEET["schedulers"]["c"], "d": {"version": "0.9.1", "managed": True}},
+        )
+        responses = [
+            {"version": "1.2.1"},
+            {"roles": ["admin"], "tenant_id": "development"},
+            P,
+            {"leases": []},
+            P,
+        ]
+        with patch("preflight.subprocess.run", side_effect=[CompletedProcess([], 0, json.dumps(r)) for r in responses]):
+            self.assertEqual(inspect("aiplex", fleet, "enable", 1, 256, METERED)["decision"], "READY")
+        with self.assertRaisesRegex(Blocked, "outstanding"):
+            self.go(fleet=fleet, leases={"leases": [{"state": "active"}]})
+
+    def test_unreviewed_versions(self):
+        for version in ("1.1.0", "1.2.1-rc.1", "1.2.2", "1.2.10", None, []):
+            value = CompletedProcess([], 0, json.dumps({"version": version}))
+            with self.subTest(cli=version), patch("preflight.subprocess.run", return_value=value) as run:
+                with self.assertRaisesRegex(Blocked, "CLI"):
+                    inspect("aiplex", FLEET, "enable", 1, 256, METERED)
+                run.assert_called_once()
+            for group in ("api_replicas", "policy_writers"):
+                with self.subTest(group=group, version=version), self.assertRaises(Blocked):
+                    self.go(fleet={**FLEET, group: {"a": version}})
+        for version in ("0.9.1-rc.1", "0.9.2", "0.9.10", None, []):
+            with self.subTest(scheduler=version), self.assertRaises(Blocked):
+                self.go(fleet=dict(FLEET, schedulers={"c": {"version": version, "managed": True}}))
 
     def test_unknown_or_stale(self):
         for change in (
