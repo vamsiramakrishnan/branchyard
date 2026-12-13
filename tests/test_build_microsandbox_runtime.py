@@ -17,6 +17,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import build_microsandbox_runtime as runtime
 
 
+class CommittedRuntimePlan(unittest.TestCase):
+    def test_release_plan_pins_the_checked_in_patches_and_locks(self):
+        # Exercise the same digest checks as the release job before any download.
+        plan = runtime.read_plan()
+        self.assertEqual(
+            set(plan["inputs"]),
+            {
+                "patches/msb-krun-arch-memory.patch",
+                "tools/microsandbox-runtime-build.lock",
+                "tools/microsandbox-arch-tests.lock",
+            },
+        )
+
+
 class RuntimeBuild(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

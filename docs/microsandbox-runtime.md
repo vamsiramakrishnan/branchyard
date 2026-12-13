@@ -1,6 +1,10 @@
 # Build and install the patched Microsandbox runtime
 
-Prepared 2 November 2026.
+Before changing a dependency lock or patch, review its diff and record the
+new SHA-256 in the [build plan](../tools/microsandbox-runtime-build.json).
+Run `python3 tests/test_build_microsandbox_runtime.py` from the repository
+root. It verifies the committed files against the plan without downloading
+a runtime. Keep previous release evidence unchanged.
 
 Branchyard's Linux x86_64 runtime release includes a source patch that counts
 the kernel mapping inside the configured guest RAM budget. The upstream
