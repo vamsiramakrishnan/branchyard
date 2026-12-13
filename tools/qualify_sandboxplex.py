@@ -1,4 +1,4 @@
-"""Exercise Branchyard and a real local AIPlex with simulated runtimes and harness."""
+"""Exercise Branchyard with local AIPlex. Default to fixtures. Opt in to Docker/gVisor on a disposable worker."""
 
 from __future__ import annotations
 
@@ -315,11 +315,15 @@ def qualify(root: Path, api: Path, by: Path, agent: Path, *, native_test: Path |
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--aiplex", type=Path, required=True)
     parser.add_argument("--by", type=Path, default=ROOT / "target/debug/by")
-    parser.add_argument("--agent", type=Path, default=ROOT / "target/debug/fake-acp-agent")
-    parser.add_argument("--out", type=Path, help="write a new JSON record after all required scenarios pass")
+    parser.add_argument("--agent", type=Path, help="fixture agent (default target/debug/fake-acp-agent)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check-live", action="store_true", help="check prerequisites without creating a guest")
+    mode.add_argument("--live-disposable", action="store_true", help="run on a disposable local Docker/gVisor worker")
+    parser.add_argument("--image", help="preloaded offline guest pinned by registry SHA-256 (live modes only)")
+    parser.add_argument("--out", type=Path, help="new evidence path (required for live modes, including failures)")
     parser.add_argument(
         "--extended",
         action="store_true",
@@ -329,6 +333,19 @@ def main() -> None:
         "--native-test", type=Path, help="compiled native integration test for delegated runs (implies --extended)"
     )
     args = parser.parse_args()
+    if args.check_live or args.live_disposable:
+        if not args.out or args.extended or args.native_test or args.agent:
+            parser.error("live modes require --out and cannot use --agent, --extended or --native-test")
+        from sandboxplex_live.runner import qualify as qualify_live
+
+        raise SystemExit(
+            qualify_live(
+                args.aiplex.resolve(), args.by.resolve(), args.image or "", args.out, execute=args.live_disposable
+            )
+        )
+    if args.image:
+        parser.error("--image requires --check-live or --live-disposable")
+    args.agent = args.agent or ROOT / "target/debug/fake-acp-agent"
     native_test = args.native_test.resolve() if args.native_test else None
     if args.extended and native_test is None:
         native_test = build_native_test()
