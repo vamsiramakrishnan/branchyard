@@ -255,6 +255,12 @@ STEPS = (
     # The AIPlex qualification script's pure parts; the AIPlex jobs exercise the binaries.
     Step("test_qualify_aiplex", "controls", (PY, "tests/test_qualify_aiplex.py")),
     Step("test_qualify_sandboxplex", "controls", (PY, "tests/test_qualify_sandboxplex.py")),
+    # Hermetic only. The cross-binary rehearsal and live profiles stay opt-in.
+    Step("test_sandboxplex_live", "controls", (PY, "tests/test_sandboxplex_live.py")),
+    Step("test_sandboxplex_docker", "controls", (PY, "tests/test_sandboxplex_docker.py")),
+    Step("test_sandboxplex_guest", "controls", (PY, "tests/test_sandboxplex_guest.py")),
+    Step("test_sandboxplex_image", "controls", (PY, "tests/test_sandboxplex_image.py")),
+    Step("test_sandboxplex_providers", "controls", (PY, "tests/test_sandboxplex_providers.py")),
     Step("test_scion", "controls", (PY, "tools/test_scion.py", "--qualified")),
     Step("check_scion_compatibility", "controls", (PY, "tools/check_scion_compatibility.py")),
     Step("test_distribution", "controls", (PY, "tests/test_distribution.py")),

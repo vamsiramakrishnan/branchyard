@@ -133,3 +133,16 @@ Keep the original issuer and credentials available for cleanup.
 
 Use infrastructure permissions to restrict placement to approved runners.
 A user who can start arbitrary host processes can bypass a voluntary scheduler.
+
+## Qualify a disposable worker
+
+The default `tools/qualify_sandboxplex.py` run uses real schedulers and an
+AIPlex development tenant with runtime fixtures. To test Docker and gVisor
+enforcement, follow the [offline worker procedure](../tools/sandboxplex_live/README.md).
+The live profile requires a dedicated local daemon, a preloaded offline
+image by digest and an explicit `--live-disposable` invocation. It kills
+one scheduler and deliberately drives a guest past its memory limit.
+
+[Microsandbox and Agent Substrate](../tools/sandboxplex_live/PROVIDERS.md)
+have separate opt-in adapter checks. Managed admission rejects both providers.
+Their results carry no SandboxPlex capacity claim.
