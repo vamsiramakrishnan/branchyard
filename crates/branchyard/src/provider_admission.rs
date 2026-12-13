@@ -31,6 +31,21 @@ impl Yard {
         actual: Option<&Provider>,
         options: &TaskOptions,
     ) -> Result<(), Error> {
+        // The operator boundary remains in force even with an embedding policy.
+        if crate::sandboxplex::enabled() {
+            let kind = crate::providers::of(actual);
+            let compute = kind.compute();
+            if kind.name() != "container"
+                || compute.isolation != crate::providers::Isolation::Gvisor
+                || compute.network != Some("deny")
+                || options.delegation.is_some()
+            {
+                return Err(Error::Denied(
+                    "SandboxPlex requires a network-denied gVisor container without delegation"
+                        .into(),
+                ));
+            }
+        }
         let admission = projection::lock(&self.hub.provider_admission).clone();
         match admission {
             Some(admission) => admission(actual, options),

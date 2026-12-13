@@ -151,6 +151,7 @@ fn validate_env(names: &[String]) -> Result<(), Error> {
             ));
         }
         if upper == branchyard_support::MANAGER_TOKEN_ENV
+            || upper.starts_with("BRANCHYARD_SANDBOXPLEX_")
             || upper.starts_with("KUBE")
             || upper.starts_with("DOCKER_")
             || upper.starts_with("CLOUDSDK_AUTH_")
@@ -226,6 +227,7 @@ mod tests {
             ..ContainerOptions::default()
         };
         for name in [
+            "BRANCHYARD_SANDBOXPLEX_TOKEN_FILE",
             "KUBECONFIG",
             "DOCKER_AUTH_CONFIG",
             "GOOGLE_OAUTH_ACCESS_TOKEN",

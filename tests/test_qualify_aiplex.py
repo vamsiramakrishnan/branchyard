@@ -598,10 +598,43 @@ class Versions(unittest.TestCase):
         self.assertIn("6466058", q.aiplex_commit_problem(self.LINES, "6466058") or "")
         self.assertIn("no `commit:`", q.aiplex_commit_problem(["aiplex version dev"], None) or "")
 
+    def test_unified_server_wins_even_with_a_stale_sibling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = Path(tmp) / "aiplex"
+            lines = [*self.LINES, "  api:      built-in (aiplex serve)"]
+            self.assertEqual(q.api_executable(cli, lines), cli)
+            (cli.parent / "aiplex-api").touch(mode=0o755)
+            self.assertEqual(q.api_executable(cli, lines), cli)
+
+    def test_legacy_build_requires_executable_sibling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = Path(tmp) / "aiplex"
+            api = cli.parent / "aiplex-api"
+            with self.assertRaises(q.SetupError):
+                q.api_executable(cli, self.LINES)
+            api.touch(mode=0o600)
+            with self.assertRaises(q.SetupError):
+                q.api_executable(cli, self.LINES)
+            api.chmod(0o755)
+            self.assertEqual(q.api_executable(cli, self.LINES), api)
+
     def test_paths_are_replaced_longest_first(self):
         text = "/s/home/x /s/home/x/y /bin/by"
         out = q.sanitize(text, {"/s/home": "<h>", "/s/home/x": "<hx>", "/bin": "<b>"})
         self.assertEqual(out, "<hx> <hx>/y <b>/by")
+
+    def test_evidence_refuses_replaced_or_missing_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "by"
+            path.write_bytes(b"initial")
+            binaries = {path: q.sha256_file(path)}
+            q.verify_binaries(binaries)
+            path.write_bytes(b"rebuilt")
+            with self.assertRaisesRegex(q.SetupError, "changed during qualification"):
+                q.verify_binaries(binaries)
+            path.unlink()
+            with self.assertRaisesRegex(q.SetupError, "cannot recheck"):
+                q.verify_binaries(binaries)
 
     def test_file_hash_is_sha256(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -628,6 +661,8 @@ class Recording(unittest.TestCase):
                 q.write_record(run, out, ["qualify_aiplex.py"])
             text = out.read_text()
             self.assertIn("<scratch>/home", text)
+            self.assertEqual(json.loads(text)["evidence"], "local-mock")
+            self.assertIs(json.loads(text)["live"], False)
             self.assertIn("<aiplex-bin>/aiplex-api", text)
             self.assertNotIn(tmp, text)
             self.assertIn('"result": "fail"', text)
@@ -1068,6 +1103,9 @@ class EnterprisePurityAndQuotaChecks(unittest.TestCase):
                 "http_status": 200,
             },
         ]
+        self.assertFalse(q.managed_proxy_problems({}, harness_env, calls, events, records))
+        self.assertTrue(q.managed_proxy_problems({}, harness_env, list(reversed(calls)), events, records))
+        self.assertTrue(q.managed_proxy_problems({}, harness_env, calls, events, records[:1]))
         proxy_url = "http://127.0.0.1:43123/ap/local"
         self.assertEqual(
             q.token_proxy_problems(proxy_url, {"PATH": "/usr/bin"}, harness_env, calls, events, records, True),

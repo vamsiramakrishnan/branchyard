@@ -17,7 +17,7 @@ pub(crate) struct Docker {
 
 impl Docker {
     pub fn command(&self) -> Command {
-        let mut command = Command::new(&self.binary);
+        let mut command = branchyard_support::child::command(&self.binary);
         // Bind to the worker's local daemon, never the caller's current context.
         command.args(["--host", "unix:///var/run/docker.sock"]);
         for name in [

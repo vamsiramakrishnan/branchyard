@@ -173,6 +173,7 @@ pub mod registry;
 pub mod reported;
 mod review;
 mod run;
+mod sandboxplex;
 #[cfg(test)]
 mod schema_parity;
 pub mod scope;

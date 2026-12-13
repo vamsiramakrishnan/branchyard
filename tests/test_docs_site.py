@@ -118,6 +118,21 @@ class Site(unittest.TestCase):
         self.assertIn("Read these first.", landing)
         self.assertIn("How do I start?", landing, "inline Markdown is stripped from the answer")
 
+    def test_team_setup_links_to_distinct_model_and_sandbox_guides(self):
+        docs = self.root / "docs"
+        index = INDEX.replace(
+            "| [Start]",
+            "| [Models](model-gateway.md) | Configure routes. |\n"
+            "| [Compute](sandboxplex.md) | Limit sandboxes. |\n| [Start]",
+        )
+        (docs / "README.md").write_text(index)
+        (docs / "model-gateway.md").write_text("# Models\n\n## Connect a repository\n")
+        (docs / "sandboxplex.md").write_text("# SandboxPlex\n")
+        self.assertEqual(build.build(self.root, self.out), [])
+        team = (self.out / "index.html").read_text().split('class="team-setup"', 1)[1].split("</nav>", 1)[0]
+        self.assertIn('href="model-gateway.html#connect-a-repository"', team)
+        self.assertIn('href="sandboxplex.html"', team)
+
     def test_the_search_index_has_each_page_and_its_sections(self):
         index = json.loads((self.out / "search.json").read_text())
         by_url = {page["u"]: page for page in index}

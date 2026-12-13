@@ -445,6 +445,131 @@ fn slots_go_stale_when_setup_changes_the_base_moves_or_they_age() {
 }
 
 #[test]
+fn fills_and_rebuilds_use_the_configured_environment_and_shell() {
+    let f = fixture("v1");
+    let mut spec = spec(1);
+    spec.env.insert("POOL_PROFILE".into(), "one".into());
+    spec.shell_setup = Some("export BUILD_FLAVOR=$POOL_PROFILE-first".into());
+    spec.setup = vec![r#"mkdir -p deps && printf '%s' "$BUILD_FLAVOR" > deps/lib.txt"#.into()];
+    let first = f.yard.fill_pool(&spec).unwrap().made.remove(0);
+    assert_eq!(
+        fs::read_to_string(first.path.join("deps/lib.txt")).unwrap(),
+        "one-first"
+    );
+
+    spec.env.insert("POOL_PROFILE".into(), "two".into());
+    let second = f.yard.fill_pool(&spec).unwrap().made.remove(0);
+    assert_ne!(first.environment, second.environment);
+    assert_eq!(
+        fs::read_to_string(second.path.join("deps/lib.txt")).unwrap(),
+        "two-first"
+    );
+
+    spec.shell_setup = Some("export BUILD_FLAVOR=$POOL_PROFILE-next".into());
+    let built = f
+        .yard
+        .rebuild_environment(&spec)
+        .unwrap()
+        .environment
+        .unwrap();
+    let third = f.yard.fill_pool(&spec).unwrap().made.remove(0);
+    assert_ne!(second.environment, third.environment);
+    assert_eq!(third.environment.as_deref(), Some(built.key.as_str()));
+    assert_eq!(
+        fs::read_to_string(third.path.join("deps/lib.txt")).unwrap(),
+        "two-next"
+    );
+
+    spec.shell_setup = Some("exit 3".into());
+    let failed = f.yard.fill_pool(&spec).unwrap();
+    assert!(
+        failed.made.is_empty() && failed.error.is_some(),
+        "{failed:?}"
+    );
+}
+
+#[test]
+fn rebuilding_the_same_key_replaces_ready_copies() {
+    let f = fixture("v1");
+    let mut spec = spec(1);
+    spec.setup = vec![r#"mkdir -p deps && cat "$BRANCHYARD_ROOT/flavor" > deps/lib.txt"#.into()];
+    fs::write(f.root.join("flavor"), "before").unwrap();
+    let first = f.yard.fill_pool(&spec).unwrap().made.remove(0);
+    fs::write(f.root.join("flavor"), "after").unwrap();
+    let built = f
+        .yard
+        .rebuild_environment(&spec)
+        .unwrap()
+        .environment
+        .unwrap();
+    assert_eq!(first.environment.as_deref(), Some(built.key.as_str()));
+    let a = f
+        .yard
+        .task("SH cat deps/lib.txt")
+        .options(with(&f, spec))
+        .name("a")
+        .run()
+        .unwrap();
+    assert!(finished(&a), "{:?}", a.info().status);
+    let used = pool_use(&a);
+    assert!(used.slot.is_none() && used.reason.unwrap().contains("rebuilt"));
+    assert_eq!(
+        fs::read_to_string(a.info().worktree.join("deps/lib.txt")).unwrap(),
+        "after"
+    );
+}
+
+#[test]
+fn untracked_and_ignored_files_outside_setup_outputs_disqualify_a_slot() {
+    let f = fixture("v1");
+    let spec = spec(1);
+    for (branch, leftover) in [("a", ".env"), ("b", "scratch.txt")] {
+        let slot = f.yard.fill_pool(&spec).unwrap().made.remove(0);
+        fs::write(slot.path.join(leftover), "left in pool").unwrap();
+        let a = f
+            .yard
+            .task("SH cat deps/lib.txt")
+            .options(with(&f, spec.clone()))
+            .name(branch)
+            .run()
+            .unwrap();
+        assert!(finished(&a), "{:?}", a.info().status);
+        let used = pool_use(&a);
+        assert!(used.slot.is_none() && used.reason.unwrap().contains("not clean"));
+        assert!(!a.info().worktree.join(leftover).exists());
+        assert!(!slot.path.exists());
+    }
+}
+
+#[test]
+fn a_redirected_shared_link_disqualifies_a_slot() {
+    let f = fixture("v1");
+    let mut spec = spec(1);
+    spec.share = vec!["deps".into()];
+    let slot = f.yard.fill_pool(&spec).unwrap().made.remove(0);
+    let other = f.dir.join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("lib.txt"), "wrong").unwrap();
+    fs::remove_file(slot.path.join("deps")).unwrap();
+    std::os::unix::fs::symlink(&other, slot.path.join("deps")).unwrap();
+    let a = f
+        .yard
+        .task("SH cat deps/lib.txt")
+        .options(with(&f, spec))
+        .name("a")
+        .run()
+        .unwrap();
+    assert!(finished(&a), "{:?}", a.info().status);
+    let used = pool_use(&a);
+    assert!(used.slot.is_none() && used.reason.unwrap().contains("not clean"));
+    assert_eq!(
+        fs::read_to_string(a.info().worktree.join("deps/lib.txt")).unwrap(),
+        "lib-v1"
+    );
+    assert_eq!(fs::read_to_string(other.join("lib.txt")).unwrap(), "wrong");
+}
+
+#[test]
 fn a_dirty_slot_is_never_handed_out() {
     let f = fixture("v1");
     let spec = spec(1);

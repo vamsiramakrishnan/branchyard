@@ -46,6 +46,7 @@ pub struct ContainerProvider {
     config: Config,
     state_dir: PathBuf,
     docker: Docker,
+    admission: Option<Arc<dyn crate::Admission>>,
 }
 
 impl ContainerProvider {
@@ -59,6 +60,7 @@ impl ContainerProvider {
         Ok(Self {
             config,
             state_dir,
+            admission: None,
             docker: Docker {
                 binary: "docker".into(),
             },
@@ -70,6 +72,19 @@ impl ContainerProvider {
     pub fn with_binary(mut self, binary: impl Into<PathBuf>) -> Self {
         self.docker.binary = binary.into();
         self
+    }
+
+    /// Require online admission for new allocations. Managed receipts cannot
+    /// resume standalone if a worker loses its configuration during recovery.
+    pub fn with_admission(mut self, admission: Arc<dyn crate::Admission>) -> Self {
+        self.admission = Some(admission);
+        self
+    }
+
+    fn admission(&self) -> Result<&dyn crate::Admission, ProviderError> {
+        self.admission
+            .as_deref()
+            .ok_or_else(|| refused("managed allocation requires its original admission service"))
     }
 
     fn daemon(&self) -> Result<String, ProviderError> {
@@ -179,6 +194,7 @@ impl ContainerProvider {
             config: self.config.clone(),
             id: None,
             volumes: Vec::new(),
+            grant: None,
         })
     }
 
@@ -235,7 +251,7 @@ impl ContainerProvider {
             "sh",
             &receipt.image,
             "-c",
-            "exec tail -f /dev/null",
+            &receipt.init_script(),
         ])?;
         Ok(())
     }
@@ -289,10 +305,22 @@ impl SandboxProvider for ContainerProvider {
 
     fn ensure(&self, spec: &SandboxSpec) -> Result<SandboxInfo, ProviderError> {
         validate_spec(spec)?;
+        if self.admission.is_some() && self.config != Config::default() {
+            return Err(refused(
+                "managed containers require gVisor with networking disabled",
+            ));
+        }
         let locked = Locked::open(&self.state_dir, &spec.name)?;
         let daemon = self.daemon()?;
         let mut receipt = match self.receipt(&locked, &spec.name, &daemon)? {
             Some(receipt) => {
+                // Never replay an uncertain dispatch or restart an expired
+                // allocation. Recovery uses inspect and destroy exclusively.
+                if self.admission.is_some() || receipt.grant.is_some() {
+                    return Err(refused(
+                        "existing managed allocation must be recovered before reuse",
+                    ));
+                }
                 if receipt.image != spec.image.as_deref().unwrap_or_default()
                     || receipt.cpus != spec.resources.cpus.unwrap_or(1)
                     || receipt.memory != spec.resources.memory_mib.unwrap_or(1024)
@@ -302,11 +330,19 @@ impl SandboxProvider for ContainerProvider {
                 receipt
             }
             None => {
-                let receipt = self.intent(spec, daemon)?;
+                let mut receipt = self.intent(spec, daemon)?;
                 locked.write(&receipt)?;
+                if let Some(policy) = &self.admission {
+                    let grant = policy.reserve(&receipt.owner, spec)?;
+                    receipt.grant = Some(grant);
+                    locked.write(&receipt)?;
+                }
                 receipt
             }
         };
+        if let Some(grant) = &receipt.grant {
+            grant.current()?;
+        }
         let found = match self.lookup(&receipt)? {
             Some(found) => found,
             None if receipt.id.is_some() => {
@@ -327,6 +363,11 @@ impl SandboxProvider for ContainerProvider {
             .id
             .as_deref()
             .ok_or_else(|| refused("missing receipt ID"))?;
+        if let Some(grant) = &receipt.grant {
+            grant.current()?;
+            self.admission()?.activate(grant, id)?;
+            grant.current()?;
+        }
         if found["State"]["Running"] != true {
             self.docker.run(&["container", "start", id])?;
         }
@@ -336,6 +377,9 @@ impl SandboxProvider for ContainerProvider {
         verify(&running, &receipt)?;
         if running["State"]["Running"] != true {
             return Err(refused("container did not remain running"));
+        }
+        if let Some(grant) = &receipt.grant {
+            grant.current()?;
         }
         self.ready(&receipt)?;
         Ok(info(&spec.name, &running))
@@ -352,6 +396,20 @@ impl SandboxProvider for ContainerProvider {
                 Ok(info(name, &value))
             })
             .transpose()
+    }
+
+    fn admission_reference(&self, name: &str) -> Result<Option<String>, ProviderError> {
+        if self.admission.is_none() {
+            return Ok(None);
+        }
+        let grant = Locked::open(&self.state_dir, name)?
+            .read()?
+            .and_then(|receipt| receipt.grant)
+            .ok_or_else(|| refused("managed allocation lost its admission receipt"))?;
+        Ok(Some(format!(
+            "SandboxPlex lease={} generation={}",
+            grant.id, grant.generation
+        )))
     }
 
     fn image_receipt(&self, name: &str) -> Result<Option<String>, ProviderError> {
@@ -376,6 +434,15 @@ impl SandboxProvider for ContainerProvider {
         let id = receipt
             .id
             .ok_or_else(|| refused("creation receipt has not been committed"))?;
+        if let Some(grant) = &receipt.grant {
+            grant.current()?;
+            self.admission()?.check(grant, &id)?;
+            grant.current()?;
+        } else if self.admission.is_some() {
+            return Err(refused(
+                "unmanaged container cannot receive managed commands",
+            ));
+        }
         let target = Arc::new(Target {
             docker: self.docker.clone(),
             id,
@@ -422,6 +489,9 @@ impl SandboxProvider for ContainerProvider {
             }
         }
         self.volumes_gone(&receipt)?;
+        if let Some(grant) = &receipt.grant {
+            self.admission()?.settle(grant, receipt.id.as_deref())?;
+        }
         locked.remove()
     }
 }

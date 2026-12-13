@@ -724,6 +724,7 @@ fn dispatch(env: &Env, target: &Target, command: Command) -> commands::Outcome {
                 startup_cmd::report(env, target, provider, since, json)
             }
         },
+        Command::Explain { branch, json } => commands::explain(target, &branch, json),
         Command::Show {
             branch,
             json,

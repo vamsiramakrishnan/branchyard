@@ -17,7 +17,7 @@ One agent in one checkout works. Two agents in one checkout overwrite each other
 
 Branchyard fixes that:
 
-- **Each task gets its own branch and worktree.** Agents never touch each other's files, or yours.
+- **Each task gets its own branch and worktree.** You can compare and test each change independently.
 - **Your agent runs as it is.** Antigravity, Claude Code, Codex and others keep their own login and tools.
 - **You see everything in one place.** The terminal or the browser shows what each agent said, changed and spent, and which files two branches both touched.
 - **Nothing lands until it passes.** `by merge` runs your check on the merged result first.
@@ -32,6 +32,8 @@ curl -fsSL https://github.com/vamsiramakrishnan/branchyard/releases/latest/downl
 
 Setup finds the agents you have and connects them. It lists any login or trust step left for you. `by up --plan` checks readiness and changes nothing. [Install options](docs/distribution.md#install-by) covers pinned versions and headless machines.
 
+If your team uses AIPlex, [connect your repository](#use-a-team-access-point) before the first agent run. To try Branchyard without a provider account, [run the fake agent](docs/getting-started.md#5-try-it-without-a-model) from a source checkout.
+
 ## Run a task
 
 ```sh
@@ -39,11 +41,12 @@ by run "Make the flaky parser test deterministic. Add a regression test." \
   --name parser-fix --harness antigravity \
   --check "cargo test" --yes --allow-unapproved-tools
 by status
+by explain parser-fix
 by diff parser-fix --stat
 by merge parser-fix
 ```
 
-The agent works on `by/parser-fix`. `by status` shows active branches and spend. `by diff` shows its changes. `by merge` runs `cargo test` on the merged result and merges only if it passes. Use your own test command.
+The agent works on `by/parser-fix`. `by status` shows active branches and spend. `by explain` summarizes the recorded activity, cost and next step for one branch. `by diff` shows its changes. `by merge` runs `cargo test` on the merged result and merges only if it passes. Use your own test command.
 
 `--yes` approves the requests that reach Branchyard. `--allow-unapproved-tools` lets Antigravity apply its own tool rules. A local agent runs as you and can read your files. [Execution modes](docs/modes.md) lists the stronger isolation options.
 
@@ -103,7 +106,22 @@ by memory review
 
 Turns mount built-in skills, trusted repository skills in `.agents/skills/`, your own skills in `~/.config/branchyard/skills/`, and shared skills pulled from an [AIPlex](docs/model-gateway.md#aiplex-as-the-backend) access point (`by skills pull`, `publish`, `share`, `fork`), gated by digest and earned trust tier (`[skills]` in `branchyard.toml`; [skill registry](docs/skill-registry.md)). At the end of each turn, Branchyard derives scrubbed observations; `by memory consolidate` clusters repeated corrections and failed checks into proposed memories that `by memory review` approves into reviewed skill bundles ([memory](docs/memory.md)).
 
-Point `[models]` in `branchyard.toml` (or your user config) at an AIPlex access point with `by models connect <ap>` (`--scope user` to make it your default across repositories; equivalent to `aiplex connect <ap> --client branchyard --write`). When an AIPlex backend (`control_plane = "aiplex"`) is configured and `[models] allow` is omitted, new branches route through the gateway automatically—bringing multi-window rolling and calendar [budgets](docs/model-gateway.md#budgets), WIF/STS `token-proxy` or signed `turn-token` credentials, OpenTelemetry turn and tool spans, `[skills]` trust gates, `by agents` (`AgentPlex`), and outcome feedback. For multi-tenant servers, `aiplex org render-branchyard` generates per-tenant `server.json` model and skill policies directly.
+## Use a team access point
+
+With `by` and `aiplex` on your path, sign in to the AIPlex deployment your team uses. Replace `ide` with the access point your administrator gave you. Run these commands in the repository.
+
+```sh
+by models connect ide --dry-run
+by models connect ide
+by config validate
+```
+
+The preview shows what will change in `branchyard.toml`. The write configures model routes, a local token proxy, shared skills and telemetry. Use `--no-skills` or `--no-telemetry` on both connect commands to opt out of either feature.
+
+If validation reports ignored project settings, review the file. Run `by config trust` only if you approve all sensitive settings. Then check `by models`. Changing a trusted destination requires another review.
+
+- **Track a model call.** Run `by explain parser-fix`. When a model call has an AIPlex request ID, the Ledger line gives you the `aiplex usage records` command to look it up. See [model routing and budgets](docs/model-gateway.md#aiplex-as-the-backend).
+- **Limit concurrent sandboxes.** [Set up SandboxPlex](docs/sandboxplex.md) separately on a supported host. AIPlex controls the allocation. Branchyard starts and stops the sandbox. Connecting models alone leaves your execution environment unchanged.
 
 ## Work with documents and data
 

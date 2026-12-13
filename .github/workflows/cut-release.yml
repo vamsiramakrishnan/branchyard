@@ -1,0 +1,51 @@
+name: Cut release
+
+# Tag only a tested main commit. A GITHUB_TOKEN push cannot start the
+# release workflow by itself, so explicitly dispatch it at the new tag.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'New release tag matching the workspace version (vX.Y.Z or prerelease)'
+        type: string
+        required: true
+      commit:
+        description: 'Full tested commit SHA on main'
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  tag:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Verify the commit, tag it once and start the draft build
+        env:
+          TAG: ${{ inputs.tag }}
+          COMMIT: ${{ inputs.commit }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$COMMIT" = "$GITHUB_SHA"
+          test "$COMMIT" = "$(git rev-parse HEAD)"
+          python3 tools/release_version.py --tag "$TAG"
+          result=$(gh run list --workflow check.yml --branch main --event push --commit "$COMMIT" \
+            --limit 1 --json conclusion --jq '.[0].conclusion')
+          test "$result" = success || { echo "Verify foundation must pass for $COMMIT first"; exit 1; }
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            tag -a "$TAG" "$COMMIT" -m "$TAG"
+          git push origin "refs/tags/$TAG"
+          gh workflow run release.yml --ref "$TAG" -f draft=true

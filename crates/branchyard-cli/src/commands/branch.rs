@@ -2,6 +2,141 @@
 
 use super::*;
 
+/// Explain one recorded branch without re-running its harness or contacting a provider.
+pub fn explain(target: &Target, name: &str, as_json: bool) -> Outcome {
+    use branchyard::{models::ModelActivity, SandboxEvent, SandboxOrigin};
+    use serde_json::json;
+
+    let (info, events) = match target {
+        Target::Local => {
+            let yard = open()?;
+            let branch = yard.branch(name)?;
+            (branch.info().clone(), branch.events()?)
+        }
+        Target::Remote(remote) => (
+            remote.repo.branch(name)?,
+            remote.repo.events(name, 0)?.events,
+        ),
+    };
+    let mut calls = Vec::new();
+    let mut launches = Vec::new();
+    for event in &events {
+        match &event.activity {
+            Activity::Model(activity) => {
+                if let ModelActivity::Call(call) = activity.as_ref() {
+                    calls.push(json!({
+                        "at_ms": event.at_ms, "model": call.model, "backend": call.backend,
+                        "decision": call.decision, "status": call.status, "cost_usd": call.cost_usd,
+                        "control_plane": call.control_plane, "retry_after": call.retry_after,
+                        "failed_over": call.failed_over,
+                    }));
+                }
+            }
+            Activity::Sandbox(event) => {
+                if let SandboxEvent::Started {
+                    provider,
+                    sandbox,
+                    origin,
+                    ..
+                } = event.as_ref()
+                {
+                    let lease = match origin {
+                        SandboxOrigin::Fresh {
+                            reason: Some(reason),
+                        } => reason
+                            .strip_prefix("SandboxPlex lease=")
+                            .and_then(|s| s.split_once(" generation="))
+                            .and_then(|(id, generation)| {
+                                Some(json!({"id":id,"generation": generation.parse::<u64>().ok()?}))
+                            }),
+                        _ => None,
+                    };
+                    launches.push(json!({"provider":provider,"sandbox":sandbox,"lease":lease}));
+                }
+            }
+            _ => {}
+        }
+    }
+    let usage = crate::models_cmd::summary(&events);
+    let network = egress_summary(&events);
+    let state = status_state_name(&info.status);
+    let refusal = calls
+        .iter()
+        .rev()
+        .find(|call| call["decision"] == "refused");
+    let next = match &info.status {
+        BranchStatus::Ready => format!("Review the candidate with `by diff {name}`"),
+        BranchStatus::Failed { .. } | BranchStatus::Blocked { .. } | BranchStatus::Interrupted => {
+            format!("Inspect the failure with `by log {name}`")
+        }
+        BranchStatus::BudgetExceeded { .. } => {
+            format!("Check remaining budget with `by show {name}`")
+        }
+        _ => format!("Inspect branch details with `by show {name}`"),
+    };
+    if as_json {
+        return print(&json::text(&json!({
+            "branch": info.name, "state": state, "parent":info.parent, "children": info.children,
+            "harness":info.harness, "turns":info.turns,"provider":info.provider, "candidate":info.candidate,
+            "reported_cost_usd":info.cost_usd, "usage_gaps":info.usage_gaps, "launches":launches,
+            "network":network.map(|v| v.0), "models":usage.map(|v| v.0), "calls":calls, "next":next,
+        })));
+    }
+    let mut lines = vec![
+        format!("{}  {state}", info.name),
+        format!(
+            "Execution  {} on {} · {} turns · {} children",
+            info.harness,
+            info.provider,
+            info.turns,
+            info.children.len()
+        ),
+    ];
+    if let Some(parent) = info.parent {
+        lines.push(format!("Parent     {parent}"));
+    }
+    for launch in &launches {
+        if let Some(id) = launch["lease"]["id"].as_str() {
+            lines.push(format!("Compute    aiplex sandboxes get {id}"));
+        }
+    }
+    if let Some((_, text)) = network {
+        lines.push(format!("Network    {text}"));
+    }
+    if let Some((_, text)) = usage {
+        lines.push(format!("Models     {text}"));
+    }
+    let cost = info
+        .cost_usd
+        .map_or_else(|| "unknown".to_owned(), |usd| format!("USD {usd:.6}"));
+    lines.push(format!(
+        "Reported   {cost} · {} usage gaps",
+        info.usage_gaps
+    ));
+    if let Some(c) = info.candidate {
+        lines.push(format!(
+            "Candidate  {} · {} files",
+            c.commit, c.files_changed
+        ));
+    }
+    if let Some(call) = refusal {
+        lines.push(format!(
+            "Refusal    {}",
+            call["control_plane"]["error_code"]
+                .as_str()
+                .unwrap_or("see branch log")
+        ));
+    }
+    if let Some(id) = refusal
+        .or_else(|| calls.last())
+        .and_then(|v| v["control_plane"]["request_id"].as_str())
+    {
+        lines.push(format!("Ledger     aiplex usage records --request-id {id}"));
+    }
+    lines.push(format!("Next       {next}\n"));
+    print(&lines.join("\n"))
+}
+
 pub fn ls(env: &Env, target: &Target, as_json: bool, active: bool, statuses: &[String]) -> Outcome {
     let parsed_statuses = parse_status_filters(statuses)?;
     let mut infos = match target {

@@ -2229,6 +2229,19 @@ by status [OPTIONS]
 |---|---|
 | `--json` | Print JSON |
 
+## `by explain`
+
+Explain execution, compute leases, model calls, refusals and the next step
+
+```text
+by explain [OPTIONS] <BRANCH>
+```
+
+| Option | What it does |
+|---|---|
+| `<BRANCH>` | Recorded branch to inspect |
+| `--json` | Include individual calls and control-plane request IDs |
+
 ## `by show`
 
 Show one branch

@@ -23,9 +23,23 @@ pub(crate) struct Receipt {
     pub config: Config,
     pub id: Option<String>,
     pub volumes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<crate::Grant>,
 }
 
 impl Receipt {
+    // A managed PID 1 exits at the absolute deadline even after the worker
+    // crashes. The operator-approved pinned image must supply date and sleep.
+    pub fn init_script(&self) -> String {
+        match &self.grant {
+            None => "exec tail -f /dev/null".into(),
+            Some(grant) => format!(
+                "now=$(date +%s) || exit 1; left=$(({} - now)); [ \"$left\" -gt 0 ] && exec sleep \"$left\"",
+                (grant.expires_ms / 1000).saturating_sub(1)
+            ),
+        }
+    }
+
     pub fn container_name(&self) -> String {
         format!("branchyard-{}", self.owner.to_ascii_lowercase())
     }

@@ -562,6 +562,15 @@ pub enum Command {
         #[arg(long, value_name = "URL")]
         endpoint: Option<String>,
     },
+    /// Explain execution, compute leases, model calls, refusals and the next step
+    #[command(display_order = 201)]
+    Explain {
+        /// Recorded branch to inspect
+        branch: String,
+        /// Include individual calls and control-plane request IDs
+        #[arg(long)]
+        json: bool,
+    },
     /// Show one branch
     #[command(display_order = 201)]
     Show {

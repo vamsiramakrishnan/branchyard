@@ -188,6 +188,18 @@ pub fn connect(
             .next("verify your AIPlex login with `aiplex status` (or start a local stack with `aiplex dev --detach`)")
             .into());
     }
+    // A successful file merge does not authorize commands in a project.
+    // Read exactly the same trust decision as the next turn, without granting it.
+    let needs_trust = if !opts.dry_run && project_file.is_some() {
+        let effective = crate::setup_io::load_trusted(&std::env::current_dir()?, None)
+            .map_err(|e| crate::errors::config(&e.to_string()))?;
+        !effective.project_trusted
+    } else {
+        false
+    };
+    let next = needs_trust.then_some(
+        "Review branchyard.toml with `by config validate`. If you approve its sensitive settings, run `by config trust`.",
+    );
     if as_json {
         let target_path = if let Some(path) = &project_file {
             path.display().to_string()
@@ -195,7 +207,9 @@ pub fn connect(
             branchyard_setup::config::user_file().display().to_string()
         };
         let value = json!({
-            "connected": !opts.dry_run,
+            "connected": !opts.dry_run && !needs_trust,
+            "requires_config_trust": needs_trust,
+            "next": next,
             "dry_run": opts.dry_run,
             "access_point": opts.access_point,
             "scope": opts.scope,
@@ -205,6 +219,9 @@ pub fn connect(
             "stdout": String::from_utf8_lossy(&output.stdout),
         });
         return print(&crate::json::text(&value));
+    }
+    if let Some(hint) = next {
+        return print(&format!("Project settings saved but inactive. {hint}\n"));
     }
     Ok(())
 }

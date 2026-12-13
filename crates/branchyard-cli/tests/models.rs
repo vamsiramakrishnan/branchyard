@@ -377,6 +377,17 @@ fn an_aiplex_backend_is_shown_its_refusal_is_final_and_bad_ones_are_refused_by_n
         "{log}"
     );
     assert!(log.contains("aiplex request req-2, call "), "{log}");
+    let report = repo.text(&["explain", "cp", "--json"]);
+    let summary: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(summary["calls"][1]["control_plane"]["request_id"], "req-2");
+    assert_eq!(summary["models"]["refused"]["QUOTA_BUDGET_EXHAUSTED"], 1);
+    assert!(!report.contains(AIPLEX_TOKEN));
+    let plain = repo.text(&["explain", "cp"]);
+    assert!(
+        plain.contains("aiplex usage records --request-id req-2"),
+        "{plain}"
+    );
+    assert_eq!(access.requests().len(), 2);
     let json_log = repo.text(&["log", "cp", "--json"]);
     assert!(json_log.contains(r#""request_id": "req-2""#), "{json_log}");
     assert!(
@@ -720,4 +731,40 @@ fn untrusted_project_config_cannot_redirect_user_backend_or_read_secret_until_tr
     legit.finish();
     attacker.finish();
     attacker2.finish();
+}
+
+#[test]
+fn connect_reports_inactive_project_until_review_and_after_changes() {
+    let repo = branchyard_testkit::repo!();
+    let file = repo.root.join("branchyard.toml");
+    let config = r#"version = 1
+[models.backends.local]
+api = "anthropic"
+url = "https://example.invalid/ap/local"
+auth = "token-proxy"
+control_plane = "aiplex"
+token_proxy = { access_point = "local" }
+"#;
+    // Stand in for a successful idempotent merge. Never execute the helper.
+    fs::write(&file, config).unwrap();
+    let connect = |extra: &[&str]| {
+        let out = repo
+            .command(repo.by_path())
+            .env("AIPLEX_BIN", "/bin/true")
+            .args(["models", "connect", "local", "--yes", "--json"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(connect(&["--dry-run"])["connected"], false);
+    let saved = connect(&[]);
+    assert_eq!(saved["connected"], false);
+    assert_eq!(saved["requires_config_trust"], true);
+    assert!(saved["next"].as_str().unwrap().contains("by config trust"));
+    repo.ok(&["config", "trust"]);
+    assert_eq!(connect(&[])["connected"], true);
+    fs::write(&file, config.replace("example.invalid", "other.invalid")).unwrap();
+    assert_eq!(connect(&[])["requires_config_trust"], true);
 }

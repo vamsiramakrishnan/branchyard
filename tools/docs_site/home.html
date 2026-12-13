@@ -2,7 +2,7 @@
 <section class="hero">
   <div class="hero-text">
     <h1>Run several coding agents at once. Merge what passes.</h1>
-    <p class="lede">Each task gets its own branch and worktree. Agents never touch each other's files, or yours.
+    <p class="lede">Each task gets its own branch and worktree. Compare changes side by side.
     You read the diff. <code>by merge</code> runs your tests on the result before anything lands.</p>
     <div class="cta">
       <a class="button primary" href="$start_href">Get started</a>
@@ -12,12 +12,26 @@
   <div class="steps" aria-label="Three commands">
     <div class="code"><div class="code-head"><span class="lang">Install</span><button type="button" class="copy" data-copy>Copy</button></div><pre><code>$install</code></pre></div>
     <ol>
-      <li><code>by run "Fix the flaky test" --check "cargo test"</code><span>Start a task on its own branch.</span></li>
+      <li><code>by run "Fix the flaky test" --name fix-flaky-test --check "cargo test"</code><span>Start a task on its own branch.</span></li>
       <li><code>by diff fix-flaky-test</code><span>Read what the agent changed.</span></li>
       <li><code>by merge fix-flaky-test</code><span>Merge it if the check passes.</span></li>
     </ol>
   </div>
 </section>
+<nav class="team-setup" aria-label="Using Branchyard with AIPlex">
+  <header>
+    <h2>Using AIPlex?</h2>
+    <p>Set up model access and compute limits independently.</p>
+  </header>
+  <a href="$models_href">
+    <span>Developers</span>Connect a repository <b aria-hidden="true">→</b>
+    <small>Preview model routes, review trust and trace a request.</small>
+  </a>
+  <a href="$compute_href">
+    <span>Operators</span>Limit sandbox capacity <b aria-hidden="true">→</b>
+    <small>Check host requirements and manage SandboxPlex allocations.</small>
+  </a>
+</nav>
 <figure class="shot">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="$shot-dark.png">

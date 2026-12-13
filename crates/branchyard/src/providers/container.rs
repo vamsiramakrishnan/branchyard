@@ -71,6 +71,14 @@ impl ProviderKind for ContainerOptions {
         fence: &Fence,
         plan: &SandboxPlan,
     ) -> Result<Placement, String> {
+        if crate::sandboxplex::enabled() {
+            if record.grant.is_some() || record.info.parent.is_some() {
+                return Err("SandboxPlex does not accept delegated branches".into());
+            }
+            crate::sandboxplex::Host(yard.root.clone())
+                .prepare()
+                .map_err(|error| error.to_string())?;
+        }
         let spec = self.spec(&sandbox_name(&record.info.name)?);
         Placement::exec_copied(
             yard,
@@ -90,9 +98,16 @@ impl ProviderKind for ContainerOptions {
             runtime: self.runtime,
             network: self.network,
         };
-        branchyard_container::ContainerProvider::new(config, native::state_dir(yard, &self.key()))
-            .map(|provider| Arc::new(provider) as Arc<dyn SandboxProvider>)
-            .map_err(|error| error.to_string())
+        let mut provider = branchyard_container::ContainerProvider::new(
+            config,
+            native::state_dir(yard, &self.key()),
+        )
+        .map_err(|error| error.to_string())?;
+        if crate::sandboxplex::enabled() {
+            provider =
+                provider.with_admission(Arc::new(crate::sandboxplex::Host(yard.root.clone())));
+        }
+        Ok(Arc::new(provider))
     }
     fn destroy(&self, yard: &Yard, sandbox: &str) -> Result<String, String> {
         native::destroy(self, yard, sandbox)

@@ -117,6 +117,8 @@ Architecture notes and internal specifications. Some pages describe target desig
 | [Native identity](identity.md) | How Google ADC, verified server callers, and connector accounts preserve native IAM and upstream permissions. |
 | [Atomic knowledge validation, 29 October 2026](atomic-knowledge-validation-2026-10-29.md) | Validation record for document skills, source-free harnesses, Workload Identity Federation, IAM, and protected MCP checks. |
 | [Model gateway](model-gateway.md) | How harness model requests route through Branchyard using per-turn tokens, weighted backends, fallbacks, budgets, and cost tracking. |
+| [SandboxPlex compute limits](sandboxplex.md) | Check host requirements, configure compute admission and investigate outstanding allocations. |
+| [Branchyard and AIPlex](aiplex-boundary.md) | Who owns sandbox execution, model access, compute limits and recovery. |
 | [Egress policy](egress.md) | How network allowlists and tool permission presets restrict which hosts and tools a branch can access. |
 | [Agent Substrate](substrate.md) | How Branchyard runs harnesses inside Agent Substrate actors using the bridge protocol, per-attempt credentials, and Git transfers. |
 | [Desktop console design](superpowers/specs/2026-10-29-desktop-console-design.md) | Design spec for the three-pane desktop console, branch lanes, primary actions, and message composer behavior. |

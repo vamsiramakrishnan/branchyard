@@ -70,6 +70,15 @@ pub fn hidden() -> Vec<String> {
 /// variable whose value holds a guarded value ([`guard`]): one this process
 /// has, which the child would inherit, and one the command was given.
 pub fn scrub(command: &mut Command) -> &mut Command {
+    // Scheduler settings are host-only, including the path to the operator
+    // credential. Never inherit them through Git, Docker or repository hooks.
+    for name in [
+        "BRANCHYARD_SANDBOXPLEX_URL",
+        "BRANCHYARD_SANDBOXPLEX_TOKEN_FILE",
+        "BRANCHYARD_SANDBOXPLEX_LIFETIME_SECONDS",
+    ] {
+        command.env_remove(name);
+    }
     for name in HIDDEN.read_recovering("hidden variables").iter() {
         command.env_remove(name);
     }

@@ -803,6 +803,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_actions_are_pinned_and_generated_configuration_is_reproducible(self):
         for path in [
+            "cut-release.yml",
             "release.yml",
             "release-smoke.yml",
             "release-extras.yml",
@@ -844,6 +845,82 @@ class ReleaseWorkflowTests(unittest.TestCase):
         downgraded = self.text.replace('python-version: "3.12"', 'python-version: "3.10"', 1)
         with self.assertRaisesRegex(ValueError, "require Python 3.12"):
             module.python_runtime(downgraded)
+
+    def test_manual_cut_only_tags_the_tested_main_commit_and_dispatches_a_draft(self):
+        workflow = (ROOT / ".github/workflows/cut-release.yml").read_text()
+        header = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual(re.findall(r"^  (\w+):", header, re.M), ["workflow_dispatch"])
+        self.assertIn("if: github.ref == 'refs/heads/main'", workflow)
+        self.assertIn("permissions: {}", workflow)
+        self.assertIn("      contents: write\n      actions: write", workflow)
+        script = workflow.split("        run: |\n", 1)[1]
+        self.assertNotIn("${{", script)
+        self.assertIn('gh run list --workflow check.yml --branch main --event push --commit "$COMMIT"', script)
+        self.assertIn('python3 tools/release_version.py --tag "$TAG"', script)
+        self.assertNotIn("--force", script)
+
+        # Exercise the workflow body with the real version checker and no remote writes.
+        stubs = """
+        git() {
+          case "$1" in
+            rev-parse) echo "$HEAD_SHA" ;;
+            -c) echo "tag $*"; return "$TAG_STATUS" ;;
+            push) echo "push $*"; return "$PUSH_STATUS" ;;
+            *) return 1 ;;
+          esac
+        }
+        gh() {
+          case "$1" in
+            run) echo "$CONCLUSION" ;;
+            workflow) echo "dispatch $*" ;;
+            *) return 1 ;;
+          esac
+        }
+        """
+        sha = "a" * 40
+        tag = f"v{release_version.workspace_version()}"
+        env = dict(
+            os.environ,
+            TAG=tag,
+            COMMIT=sha,
+            GITHUB_SHA=sha,
+            HEAD_SHA=sha,
+            CONCLUSION="success",
+            TAG_STATUS="0",
+            PUSH_STATUS="0",
+        )
+        for changes in [
+            {"COMMIT": "b" * 40},
+            {"HEAD_SHA": "c" * 40},
+            {"GITHUB_SHA": "d" * 40},
+            {"TAG": "v0.0.0-invalid"},
+            {"CONCLUSION": ""},
+            {"CONCLUSION": "failure"},
+            {"TAG_STATUS": "1"},
+            {"PUSH_STATUS": "1"},
+            {},
+        ]:
+            with self.subTest(changes=changes):
+                run = subprocess.run(
+                    ["bash", "-c", stubs + script], cwd=ROOT, env={**env, **changes}, text=True, capture_output=True
+                )
+                if changes:
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertNotIn("dispatch ", run.stdout)
+                    if "PUSH_STATUS" not in changes:
+                        self.assertNotIn("push ", run.stdout)
+                    if not changes.keys() & {"TAG_STATUS", "PUSH_STATUS"}:
+                        self.assertNotIn("tag ", run.stdout)
+                else:
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertIn(f"tag -a {tag} {sha} -m {tag}", run.stdout)
+                    self.assertEqual(
+                        run.stdout.splitlines()[-2:],
+                        [
+                            f"push push origin refs/tags/{tag}",
+                            f"dispatch workflow run release.yml --ref {tag} -f draft=true",
+                        ],
+                    )
 
     def test_tag_releases_require_a_green_push_run_of_check_yml(self):
         plan = self.text.split("\n  plan:\n", 1)[1].split("\n  build-local-artifacts:\n", 1)[0]

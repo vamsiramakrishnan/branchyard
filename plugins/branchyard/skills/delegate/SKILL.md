@@ -12,7 +12,7 @@ graph or replace your current lead.
 - **Existing native lead:** when `BRANCHYARD_BRANCH` is unset, use operator
   commands such as `by run`, `by fan`, and `by handoff` from the yard. They
   create or coordinate coworkers without adopting or restarting your session.
-  Branchyard does not wake this lead: use explicit waits or status commands.
+  Wait explicitly. Use `by explain BRANCH` for cost, refusals and next steps.
 - **Managed lead:** when `BRANCHYARD_BRANCH` is set, `by` acts as that branch.
   It can create Branchyard children only within its envelope and budget, and
   acts on its own descendants. These limits count Branchyard branches, not

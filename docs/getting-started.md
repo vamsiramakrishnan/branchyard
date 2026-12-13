@@ -115,6 +115,12 @@ Next: by setup
 All commands: by --help
 ```
 
+### If your team uses AIPlex
+
+Before starting a real agent, [preview the model routes](model-gateway.md#connect-a-repository). Check that your chosen model appears in `by models`. Settings that validation lists as ignored need review before they take effect.
+
+For a shared execution host, [check the SandboxPlex requirements](sandboxplex.md) separately. Model access controls which requests reach a provider. Compute admission controls whether a supported sandbox can start.
+
 ## 4. Run a task
 
 Once a harness is installed and logged in, run a task in your repository:
@@ -199,6 +205,7 @@ checkpoints
 - `by ls` lists all branches in the repository in a compact table.
 - `by show hello` displays full metadata for the branch, including its prompt, base commit, candidate commit, cost, session ID, worktree path, and per-turn checkpoints.
 - `by diff hello` shows the diff between the base commit and the branch's latest checkpoint.
+- `by explain hello` summarizes the state, cost and next step from recorded events. When available, the Ledger and Compute lines give you commands to inspect a model request or sandbox reservation in AIPlex.
 - `by log hello` prints the timestamped event log for the branch.
 
 ## 7. Merge it

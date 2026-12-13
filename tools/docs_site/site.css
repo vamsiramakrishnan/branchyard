@@ -177,6 +177,7 @@ mark { background: none; color: inherit; font-weight: 650; text-decoration: unde
 .toc li a.active { color: var(--green-text); border-left-color: var(--green); }
 
 /* Prose */
+.prose :is(p, li, h1, h2, h3, h4) { overflow-wrap: anywhere; }
 .prose > :first-child { margin-top: 0; }
 .prose h1 { font-size: 2.1rem; line-height: 1.2; letter-spacing: -.022em; font-weight: 700; margin: 0 0 20px; text-wrap: balance; }
 .prose h2 { font-size: 1.45rem; line-height: 1.3; letter-spacing: -.015em; font-weight: 650; margin: 48px 0 12px; padding-top: 16px; border-top: 1px solid var(--line-soft); text-wrap: balance; }
@@ -265,6 +266,18 @@ tbody tr:hover td { background: color-mix(in srgb, var(--sunk) 55%, transparent)
 }
 .steps li code { padding: 0; background: none; border: 0; display: block; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
 .steps li span { display: block; font-size: 13.5px; color: var(--ink-3); margin-top: 2px; }
+.team-setup {
+  display: grid; grid-template-columns: .85fr 1fr 1fr; gap: 8px;
+  margin: 0 0 36px; padding: 12px; border-block: 1px solid var(--line);
+}
+.team-setup > * { padding: 12px 16px; }
+.team-setup h2, .team-setup p { margin: 0; }
+.team-setup h2 { font-size: 1.1rem; }
+.team-setup p, .team-setup small { display: block; font-size: 14px; font-weight: 400; color: var(--ink-2); }
+.team-setup a { color: var(--ink); text-decoration: none; font-weight: 650; border-radius: var(--r-2); }
+.team-setup a:hover, .team-setup a:focus-visible { background: var(--green-tint); }
+.team-setup span { display: block; font-size: 13px; color: var(--green-text); }
+.team-setup b { color: var(--green-text); }
 .shot { margin: 8px 0 72px; }
 .shot img { display: block; width: 100%; height: auto; border-radius: var(--r-3); border: 1px solid var(--line); box-shadow: var(--shadow-3); }
 .shot figcaption { margin-top: 14px; font-size: 13.5px; color: var(--ink-3); text-align: center; }
@@ -274,7 +287,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--sunk) 55%, transparent)
 .shelf-card h2 { margin: 0 0 4px; font-size: 1.2rem; letter-spacing: -.01em; }
 .shelf-intro { margin: 0 0 12px; color: var(--ink-3); font-size: 14px; }
 .shelf-card ul { list-style: none; margin: 0 -12px; padding: 0; }
-.shelf-card:first-child ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+.shelf-card:first-child ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); }
 .shelf-card li a { display: block; padding: 10px 12px; border-radius: var(--r-2); text-decoration: none; transition: background-color 120ms; }
 .shelf-card li a:hover { background: var(--sunk); }
 .shelf-card .t { display: block; color: var(--ink); font-weight: 600; font-size: 15px; }
@@ -302,7 +315,9 @@ tbody tr:hover td { background: color-mix(in srgb, var(--sunk) 55%, transparent)
   .doc { padding: 28px 16px 64px; }
   .prose h1 { font-size: 1.75rem; }
   .hero { grid-template-columns: 1fr; gap: 32px; padding: 44px 0 32px; }
-  .shelves { grid-template-columns: 1fr; }
+  .shelves, .team-setup { grid-template-columns: 1fr; }
+  .team-setup { padding: 10px 0; gap: 0; }
+  .team-setup > * { padding: 10px 8px; }
   .home main { padding: 0 16px; }
   .brand span { display: none; }
   .top { padding: 0 16px; }

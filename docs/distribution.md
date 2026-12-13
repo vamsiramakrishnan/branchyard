@@ -21,8 +21,8 @@ additional tools before creating resources.
 To install a particular version or prepare a headless machine:
 
 ```sh
-sh install.sh --version 0.7.1 --prefix "$HOME/.local" --no-setup
-sh install.sh --version 0.7.1 --setup --yes
+sh install.sh --version 0.8.0 --prefix "$HOME/.local" --no-setup
+sh install.sh --version 0.8.0 --setup --yes
 ```
 
 `--yes` follows the existing noninteractive setup defaults and readiness checks;
@@ -267,6 +267,21 @@ gh workflow run release.yml --ref BRANCH                   # rehearse the build 
 python3 tools/release_version.py --tag vVERSION            # the tag names the workspace version
 git tag vVERSION && git push origin vVERSION               # verifies green check.yml push run, builds, smoke-tests, drafts release
 ```
+
+Alternatively, skip the local tag and push. Run [Cut release](../.github/workflows/cut-release.yml)
+from `main` in GitHub Actions or pass the full commit SHA you verified on `main`.
+
+```sh
+gh workflow run cut-release.yml --ref main -f tag=vVERSION -f commit=FULL_TESTED_SHA
+```
+
+Cut release checks the workspace version, compares the commit with the run's
+`main` checkout and requires a successful Verify foundation push run on that
+commit. It creates an annotated tag once, then starts Release on the tag with
+`draft=true`. The job needs permission to write tags and dispatch workflows.
+If dispatch fails after the tag was pushed, confirm the tag points at the
+tested commit and retry only the draft build with
+`gh workflow run release.yml --ref vVERSION -f draft=true`. Never move the tag.
 
 On a version tag (or a manual `workflow_dispatch` with `draft=true` on a tag),
 the `plan` job queries `gh run list --repo "$GITHUB_REPOSITORY" --workflow check.yml --commit "$GITHUB_SHA" --json conclusion,event`
