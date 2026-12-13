@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "parent": {
+    "attempt_id": "parent-attempt",
+    "provider": "container",
+    "image_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "egress_digest": "sha256:140bedbf9c3f6d56a9846d2ba7088798683f4da0c248231336e6a05679e4fdfe",
+    "cpu_millis": 1000,
+    "memory_mib": 1024,
+    "storage_mib": 128,
+    "lifetime_seconds": 900
+  },
+  "child": {
+    "attempt_id": "child-attempt",
+    "provider": "container",
+    "image_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "egress_digest": "sha256:140bedbf9c3f6d56a9846d2ba7088798683f4da0c248231336e6a05679e4fdfe",
+    "cpu_millis": 1000,
+    "memory_mib": 1024,
+    "storage_mib": 128,
+    "lifetime_seconds": 700,
+    "parent_id": "sbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "parent_generation": 5
+  }
+}

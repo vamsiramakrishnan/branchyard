@@ -17,9 +17,18 @@ class NativeGuest:
             path.mkdir()
 
     def translate(self, command: list[str]) -> list[str]:
-        return [
-            re.sub(r"(?<![\w.\-/])/tools(?![\w.\-])", str(self.root / "tools"), arg)
-            .replace("/branchyard/home", str(self.root / "home"))
-            .replace("/workspace", str(self.root / "workspace"))
-            for arg in command
-        ]
+        # A host scratch directory can itself live under /workspace. Preserve
+        # the injected host paths (agent and Pod UID) and map guest roots once.
+        host = [re.escape(str(self.root)) + r"(?=/|$)"]
+        agent = self.root / "host-agent"
+        if agent.is_file():
+            host.append(re.escape(agent.read_text()) + r"(?![\w.\-/])")
+        guest = r"(?<![\w.\-/])/(?P<guest>tools|branchyard/home|workspace)(?![\w.\-])"
+        paths = re.compile("|".join([*host, guest]))
+
+        def translate_root(match: re.Match[str]) -> str:
+            if not match["guest"]:
+                return match[0]
+            return str(self.root / Path(match[0]).name)
+
+        return [paths.sub(translate_root, arg) for arg in command]

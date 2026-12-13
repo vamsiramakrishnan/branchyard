@@ -68,6 +68,21 @@ jobs:
             test -x "target/debug/$bin"
           done
           tar -cf helper-bins.tar -C target/debug by fake-acp-agent branchyard-bridge branchyard-mcp branchyard-server branchyard-herdr
+      - name: Select the native test from this workspace build
+        # A restored Cargo cache can contain several native-* binaries. Only
+        # the nextest manifest identifies the one built for this commit.
+        run: |
+          native=$(tar --occurrence=1 -xOf workspace-tests.tar.zst target/nextest/binaries-metadata.json |
+            jq -er '."rust-binaries"."branchyard::native" | select(.kind == "test") | ."binary-path"')
+          [[ "$native" == "$PWD"/target/debug/deps/native-* ]]
+          test -x "$native"
+          cp "$native" native-test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sandboxplex-native
+          path: native-test
+          if-no-files-found: error
+          retention-days: 1
       - run: cargo test --doc --workspace --locked --offline
         env:
           BY_TEST_PREBUILT_BINS: '1'
@@ -118,7 +133,42 @@ jobs:
         run: |
           python3 tools/install_ci_tool.py aiplex-compute --dest helper-bins/compute
           python3 tools/qualify_sandboxplex.py --by helper-bins/by --agent helper-bins/fake-acp-agent \
-            --aiplex helper-bins/compute/aiplex
+            --aiplex helper-bins/compute/aiplex --out sandboxplex-compatibility.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: matrix.mode == 'standard'
+        with:
+          name: sandboxplex-native
+          path: helper-bins
+      - name: Review Rust source and replay sandbox regressions
+        if: matrix.mode == 'standard'
+        env:
+          BY_TEST_PREBUILT_BINS: '1'
+          BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/helper-bins
+        run: |
+          chmod +x helper-bins/native-test
+          python3 tools/analyze.py --native-test helper-bins/native-test --github --report-dir "$RUNNER_TEMP/review"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && matrix.mode == 'standard'
+        with:
+          name: branchyard-analysis
+          path: ${{ runner.temp }}/review
+          if-no-files-found: error
+          retention-days: 14
+      - name: Check shared storage, Kubernetes recovery and delegated reservations
+        if: matrix.mode == 'standard'
+        run: |
+          python3 tools/install_ci_tool.py aiplex-extended --dest helper-bins/extended
+          python3 tools/qualify_sandboxplex.py --by helper-bins/by --agent helper-bins/fake-acp-agent \
+            --aiplex helper-bins/extended/aiplex --native-test helper-bins/native-test --out sandboxplex-extended.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: matrix.mode == 'standard'
+        with:
+          name: sandboxplex
+          path: |
+            sandboxplex-compatibility.json
+            sandboxplex-extended.json
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

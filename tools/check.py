@@ -174,6 +174,9 @@ STEPS = (
             *TARGETS,
         ),
     ),
+    Step("test_analysis", "fast", (PY, "tests/test_analysis.py")),
+    Step("test_analysis_feedback", "fast", (PY, "tests/test_analysis_feedback.py")),
+    Step("test_project_checks", "fast", (PY, "tests/test_project_checks.py")),
     Step("test_install_ci_tool", "fast", (PY, "tests/test_install_ci_tool.py")),
     Step("test_substrate_gke", "fast", (PY, "tests/test_substrate_gke.py")),
     Step("test_agent_sandbox_gke", "fast", (PY, "tests/test_agent_sandbox_gke.py")),
@@ -249,7 +252,7 @@ STEPS = (
     Step("test_check_workspace_deps", "controls", (PY, "tests/test_check_workspace_deps.py")),
     # The delegation battery's evaluator.
     Step("test_qualify_score", "controls", (PY, "tests/test_qualify_score.py")),
-    # The AIPlex qualification script's pure parts; the run itself needs both real binaries and is not in CI.
+    # The AIPlex qualification script's pure parts; the AIPlex jobs exercise the binaries.
     Step("test_qualify_aiplex", "controls", (PY, "tests/test_qualify_aiplex.py")),
     Step("test_qualify_sandboxplex", "controls", (PY, "tests/test_qualify_sandboxplex.py")),
     Step("test_scion", "controls", (PY, "tools/test_scion.py", "--qualified")),

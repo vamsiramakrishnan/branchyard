@@ -2,6 +2,70 @@
 
 Besides the build, the tests and Clippy (see [validation](validation.md)), `.github/workflows/check.yml` runs gates that keep the workspace's health from decaying quietly. Each is a job of its own, so a failure names what broke, and none of the network ones touches the offline cargo jobs (each resolves crates once with `cargo fetch --locked` and builds with `--offline --locked`).
 
+## Review a change
+
+Run this from the repository root with Git and Python 3.11 or newer.
+The default run checks source. Add `--extended` to run the behavioral
+tests too. Include `--peer` only when both repositories are checked out. It checks
+that the two copies of the sandbox request fixture match byte for byte.
+
+```bash
+python3 tools/analyze.py
+python3 tools/analyze.py --extended --report-dir /tmp/before
+python3 tools/analyze.py --extended --peer ../aiplex --json
+```
+
+The default run checks HTTP framing, lost read errors, lock recovery and
+duplicate implementations. Where an allowance only records a count, review
+the candidate sites in the file. The count cannot tell which site is new.
+
+On Linux, `--extended` uses Cargo's offline test build. It compares the
+scheduler's outgoing requests with the shared fixture and exercises a
+worker crash after a guest edit. Recovery must copy the edit back under
+the original storage grant before removing the runtime. The agent, Docker
+and issuer in these two tests are local doubles. The separate integration
+job below also checks the scheduler against the released AIPlex binaries.
+
+Exit 0 means every selected check passed. Exit 1 means findings. Exit 2
+means analysis was incomplete, even if another check produced findings.
+Use a separate `--report-dir` for each run you want to keep. Reusing a
+directory clears its previous JSON and SARIF files before analysis.
+If Git cannot identify the commit or either report fails to write,
+the command exits 2. Use `--debug` locally to see analyzer exceptions.
+
+The JSON report names the checkout's HEAD, so uncommitted edits can give
+two reports the same revision. The reports contain locations, rules, guidance and timings.
+CI annotates the affected files and retains `analysis.json` and
+`analysis.sarif` in `branchyard-analysis` for 14 days.
+
+### Compare results and record feedback
+
+After changing the code, run the same checks again. The comparison counts
+new, persistent and cleared occurrences. A line moving within a file keeps
+its fingerprint. Editing the line or moving it to another file can change
+the fingerprint. A cleared finding alone cannot prove a fix.
+
+```bash
+python3 tools/analyze.py --extended --report-dir /tmp/after
+python3 tools/analysis_feedback.py /tmp/before/analysis.json /tmp/after/analysis.json
+```
+
+For a local vote, append `--votes /tmp/review-votes --vote FINGERPRINT useful caught-bug`
+to the comparison command. Replace `FINGERPRINT` with the hash from either
+report. Use `--help` for other reason codes. Run with `--votes /tmp/review-votes`
+to include saved votes. Each fingerprint gets one vote per project. Votes
+measure reviewer opinion and never suppress diagnostics. Failed scans or
+different sets of checks cannot be compared.
+
+### Use the checks with a coding agent
+
+With Branchyard already configured, pass
+`--check "python3 tools/analyze.py --extended"` and
+`--goal "Resolve the reported issue and pass analysis" --goal-rounds 1`
+to `by run` for at most one follow-up turn. Use the normal budget and
+approval settings for the harness. Running the analyzer on its own makes
+no model calls. Keep the full CI suite and review the proposed diff.
+
 ## Lanes
 
 A change gets one run. `check.yml` runs on a push to `main` and on a pull request (on every commit pushed to the pull request's branch); a push to a branch with a pull request open is the pull request's run, not a second one. A newer commit cancels the run it replaces.
@@ -191,10 +255,11 @@ billing and sandbox network enforcement need separate tests.
 
 ### Check the compute integration locally
 
-The standard job also runs the compute check once against AIPlex 1.1.0.
-It installs a second checksum-verified binary into a separate directory,
-so the model compatibility tests continue to exercise 1.0.1. To repeat
-the compute test from a Linux checkout, run these commands.
+The standard job runs the managed Docker scenarios against AIPlex 1.1.0
+and repeats them with storage, Kubernetes and delegation against 1.2.0.
+Each version has its own pinned archive digest and install directory.
+The model compatibility tests still exercise 1.0.1. To repeat the original
+compute checks from a Linux checkout, run these commands.
 
 ```bash
 cargo build --locked --offline -p branchyard-cli -p branchyard-runtime --bin by --bin fake-acp-agent
@@ -213,10 +278,23 @@ and cleanup of a real runner separately.
 
 ### Exercise storage, Kubernetes and delegation together
 
-Use paired source checkouts for these changes. Keep the default check above
-for compatibility with the older pinned release. Build the two Branchyard
-binaries as above. From the Branchyard root run the following commands
-with the updated AIPlex checkout next to it and dependencies already cached.
+After building the Branchyard binaries above, repeat the extended CI
+checks against the released AIPlex 1.2.0 binary.
+
+```bash
+python3 tools/install_ci_tool.py aiplex-extended --dest target/extended
+python3 tools/qualify_sandboxplex.py --aiplex target/extended/aiplex --extended
+```
+
+CI reads the exact Rust test path from the workspace archive manifest and
+passes it with `--native-test` so the replay job never needs Cargo. Both
+profiles reject missing or repeated scenarios. The `sandboxplex` artifact
+keeps the scenario IDs, simulated components and SHA-256 digests of the
+executables for 14 days. To save a record locally, add `--out FILE` with a
+new filename. A binary change during the run invalidates the record.
+
+For changes spanning both repositories, test the neighboring AIPlex
+checkout instead. Cache both repositories' dependencies first.
 
 ```bash
 mkdir -p target/paired

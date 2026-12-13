@@ -37,6 +37,13 @@ fn fixture(kind: Native) -> (MutexGuard<'static, ()>, Fixture, PathBuf, TaskOpti
     let f = Fixture::new();
     let bin = f.dir.join("native-cli");
     fs::create_dir(&bin).unwrap();
+    // The fixtures translate /workspace paths inside shell commands. The
+    // prebuilt agent can have a host path under that same prefix.
+    fs::write(
+        bin.join("host-agent"),
+        common::fake_agent().to_str().unwrap(),
+    )
+    .unwrap();
     for (command, source) in [("docker", "native-docker"), ("kubectl", "native-kubectl")] {
         std::os::unix::fs::symlink(
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))

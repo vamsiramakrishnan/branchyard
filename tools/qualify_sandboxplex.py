@@ -13,9 +13,18 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from qualify_aiplex import hermetic_env, parse_dev_env
+from qualify_aiplex import hermetic_env, parse_dev_env, sha256_file
 
 ROOT = Path(__file__).resolve().parents[1]
+COMPATIBILITY = ("deny-without-policy", "managed-turn", "cleanup-recovery")
+EXTENDED = (*COMPATIBILITY, "kubernetes", "shared-storage", "delegation")
+
+
+def verify_cases(completed: list[str], *, extended: bool) -> None:
+    """An early return, duplicate check or skipped case must fail the selected profile."""
+    expected = EXTENDED if extended else COMPATIBILITY
+    if tuple(completed) != expected:
+        raise RuntimeError(f"Expected SandboxPlex scenarios {expected}, got {completed}")
 
 
 def build_native_test() -> Path:
@@ -83,7 +92,13 @@ def check_pair(parent: dict[str, Any], child: dict[str, Any]) -> None:
         raise RuntimeError("Delegated reservations lost their parent, shared budget or destruction evidence")
 
 
-def qualify(root: Path, api: Path, by: Path, agent: Path, *, native_test: Path | None = None) -> None:
+def qualify(root: Path, api: Path, by: Path, agent: Path, *, native_test: Path | None = None) -> list[str]:
+    completed: list[str] = []
+
+    def passed(case: str, description: str) -> None:
+        completed.append(case)
+        print(f"PASS  {description}")
+
     home, repo, bin_dir = root / "home", root / "repo", root / "bin"
     for directory in (home, repo, bin_dir):
         directory.mkdir()
@@ -165,7 +180,7 @@ def qualify(root: Path, api: Path, by: Path, agent: Path, *, native_test: Path |
 
         if "SandboxPlex" not in denied or "HTTP 403" not in denied or creation_count() != 0:
             raise RuntimeError("Expected a refusal before creation: " + denied.replace(token, "[redacted]")[-600:])
-        print("PASS  missing policy prevented creation")
+        passed("deny-without-policy", "missing policy prevented creation")
         policy = root / "policy.json"
         policy.write_text(
             json.dumps(
@@ -191,7 +206,9 @@ def qualify(root: Path, api: Path, by: Path, agent: Path, *, native_test: Path |
             raise RuntimeError("Slot not returned")
         if token in calls.read_text() + json.dumps(result):
             raise RuntimeError("Credential appeared in runtime arguments or branch explanation")
-        print("PASS  simulated Docker launch, activation, branch lookup, verified removal and capacity return")
+        passed(
+            "managed-turn", "simulated Docker launch, activation, branch lookup, verified removal and capacity return"
+        )
 
         fault = bin_dir / "fail-destroy"
         fault.touch()
@@ -209,9 +226,9 @@ def qualify(root: Path, api: Path, by: Path, agent: Path, *, native_test: Path |
             raise RuntimeError("A fresh process did not reclaim the interrupted allocation")
         if json.loads(run(api, "sandboxes", "list", "-o", "json"))["leases"] or creation_count() != 2:
             raise RuntimeError("Recovery left a reservation or repeated a launch")
-        print("PASS  failed cleanup kept the slot occupied until a fresh process confirmed removal")
+        passed("cleanup-recovery", "failed cleanup kept the slot occupied until a fresh process confirmed removal")
         if native_test is None:
-            return
+            return completed
 
         # Four slots and ample CPU/memory isolate the storage refusal below.
         limits = json.loads(policy.read_text())
@@ -249,7 +266,7 @@ def qualify(root: Path, api: Path, by: Path, agent: Path, *, native_test: Path |
             or token in calls.read_text() + json.dumps(branch)
         ):
             raise RuntimeError("Pod limits, lifetime or scheduler credential boundary failed")
-        print("PASS  simulated Kubernetes Pod UID, storage request and limit, deadline and retained hold")
+        passed("kubernetes", "simulated Kubernetes Pod UID, storage request and limit, deadline and retained hold")
 
         env["BRANCHYARD_SANDBOXPLEX_STORAGE_MIB"] = "129"
         if "HTTP 429" not in task("over-storage", True) or creation_count() != 2:
@@ -269,8 +286,9 @@ def qualify(root: Path, api: Path, by: Path, agent: Path, *, native_test: Path |
         settled = json.loads(run(api, "sandboxes", "get", reference["id"], "-o", "json"))
         if settled["storage_mib"] != 129 or settled["state"] != "settled" or creation_count() != 3:
             raise RuntimeError("The rejected container could not run after the storage hold was released")
-        print(
-            "PASS  missing storage denied, shared cap enforced across providers, capacity recovered by a fresh process"
+        passed(
+            "shared-storage",
+            "missing storage denied, shared cap enforced across providers, capacity recovered by a fresh process",
         )
 
         env.update(
@@ -285,9 +303,13 @@ def qualify(root: Path, api: Path, by: Path, agent: Path, *, native_test: Path |
             raise RuntimeError("Native delegation did not return two distinct reservation IDs")
         parent, child = [json.loads(run(api, "sandboxes", "get", key, "-o", "json")) for key in pair.groups()]
         check_pair(parent, child)
-        print("PASS  real scheduler parent and child reservations, two simulated containers and two verified receipts")
         if json.loads(run(api, "sandboxes", "list", "-o", "json"))["leases"] or token in calls.read_text():
             raise RuntimeError("Unexpected outstanding reservation or credential exposure after recovery")
+        passed(
+            "delegation",
+            "real scheduler parent and child reservations, two simulated containers and two verified receipts",
+        )
+        return completed
     finally:
         run(api, "dev", "stop")
 
@@ -297,6 +319,7 @@ def main() -> None:
     parser.add_argument("--aiplex", type=Path, required=True)
     parser.add_argument("--by", type=Path, default=ROOT / "target/debug/by")
     parser.add_argument("--agent", type=Path, default=ROOT / "target/debug/fake-acp-agent")
+    parser.add_argument("--out", type=Path, help="write a new JSON record after all required scenarios pass")
     parser.add_argument(
         "--extended",
         action="store_true",
@@ -309,14 +332,28 @@ def main() -> None:
     native_test = args.native_test.resolve() if args.native_test else None
     if args.extended and native_test is None:
         native_test = build_native_test()
+    extended = args.extended or args.native_test is not None
+    binaries = {"aiplex": args.aiplex.resolve(), "by": args.by.resolve(), "agent": args.agent.resolve()}
+    if native_test is not None:
+        binaries["native_test"] = native_test
+    hashes = {name: sha256_file(path) for name, path in binaries.items()} if args.out else {}
     with TemporaryDirectory(prefix="sandboxplex-") as tmp:
-        qualify(
-            Path(tmp),
-            args.aiplex.resolve(),
-            args.by.resolve(),
-            args.agent.resolve(),
-            native_test=native_test,
-        )
+        completed = qualify(Path(tmp), binaries["aiplex"], binaries["by"], binaries["agent"], native_test=native_test)
+    verify_cases(completed, extended=extended)
+    if args.out:
+        if any(sha256_file(binaries[name]) != digest for name, digest in hashes.items()):
+            raise RuntimeError("A binary changed during qualification")
+        record = {
+            "profile": "extended" if extended else "compatibility",
+            "evidence": "local-mock",
+            "live": False,
+            "simulated": ["agent", "docker", "kubectl"] if extended else ["agent", "docker"],
+            "binary_sha256": hashes,
+            "passed": completed,
+        }
+        with args.out.open("x") as out:
+            json.dump(record, out, indent=2)
+            out.write("\n")
 
 
 if __name__ == "__main__":

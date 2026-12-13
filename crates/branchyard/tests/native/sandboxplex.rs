@@ -141,13 +141,11 @@ fn refuses_host_fallback_and_invalid_or_denied_reservations_before_create() {
     server.finish();
 }
 
-#[test]
-fn verifies_lease_before_start_and_commands_and_retries_only_settlement_after_restart() {
-    let (_serial, f, bin, options) = fixture(Native::Container);
+fn container_issuer(bin: &std::path::Path, fail_first_settlement: bool) -> MockHttp {
     let lease = Mutex::new(Value::Null);
-    let destroyed = bin.clone();
-    let unavailable = AtomicBool::new(true);
-    let server = MockHttp::start(move |request| {
+    let destroyed = bin.to_owned();
+    let unavailable = AtomicBool::new(fail_first_settlement);
+    MockHttp::start(move |request| {
         assert_eq!(
             request.header("authorization"),
             Some("Bearer test-scheduler")
@@ -201,7 +199,13 @@ fn verifies_lease_before_start_and_commands_and_retries_only_settlement_after_re
             }
         }
         Response::json(200, &lease)
-    });
+    })
+}
+
+#[test]
+fn verifies_lease_before_start_and_commands_and_retries_only_settlement_after_restart() {
+    let (_serial, f, bin, options) = fixture(Native::Container);
+    let server = container_issuer(&bin, true);
     let _settings = Settings::for_url(&f, &server.url());
     let branch = f
         .yard
@@ -273,6 +277,100 @@ fn verifies_lease_before_start_and_commands_and_retries_only_settlement_after_re
         .collect();
     assert_eq!(settlements.len(), 2);
     assert_eq!(settlements[0].body, settlements[1].body);
+    server.finish();
+}
+
+#[test]
+#[ignore = "child process of the managed storage crash test"]
+fn storage_turn_child() {
+    let Some(root) = env::var_os("BY_STORAGE_ROOT") else {
+        return;
+    };
+    let provider = serde_json::from_str(&env::var("BY_STORAGE_PROVIDER").unwrap()).unwrap();
+    let completed = Yard::open(root)
+        .unwrap()
+        .task("WRITE guest.txt=unsaved")
+        .name("crashed")
+        .provider(provider)
+        .harness("gemini-cli")
+        .command(["storage-agent"])
+        .unapproved_tools(true)
+        .policy(Policy::allow_all())
+        .on_event(|event| {
+            // The agent has written to the guest. Exit without running
+            // destructors, before the engine can copy the work back.
+            if matches!(&event.activity, Activity::Harness(Event::MessageDelta { text, .. })
+                if text.contains("wrote guest.txt"))
+            {
+                std::process::exit(86);
+            }
+        })
+        .run()
+        .unwrap();
+    panic!(
+        "expected exit after guest write, got {:?}",
+        completed.info().status
+    );
+}
+
+#[test]
+fn crashed_storage_turn_recovers_guest_edits_before_cleanup() {
+    let (_serial, f, bin, options) = fixture(Native::Container);
+    let server = container_issuer(&bin, false);
+    let settings = Settings::for_url(&f, &server.url());
+    settings.with_storage("128");
+    std::os::unix::fs::symlink(common::fake_agent(), bin.join("storage-agent")).unwrap();
+    let mut command = std::process::Command::new(env::current_exe().unwrap());
+    branchyard_testkit::hermetic(&mut command);
+    for name in [URL, TOKEN, LIFETIME, STORAGE, "BRANCHYARD_REGISTRY"] {
+        command.env(name, env::var_os(name).unwrap());
+    }
+    let mut child = command
+        .args(["--ignored", "--exact"])
+        .arg(common::child_test_name(
+            module_path!(),
+            "storage_turn_child",
+        ))
+        .env("BY_STORAGE_ROOT", &f.root)
+        .env(
+            "BY_STORAGE_PROVIDER",
+            serde_json::to_string(&options.provider).unwrap(),
+        )
+        .spawn()
+        .unwrap();
+    let Ok(status) = wait::try_until_for(wait::DEFAULT_TIMEOUT, || child.try_wait().unwrap())
+    else {
+        child.kill().unwrap();
+        child.wait().unwrap();
+        panic!("the engine did not reach the guest write");
+    };
+    assert_eq!(status.code(), Some(86));
+    let guest = bin.join("workspace/guest.txt");
+    let worktree = f.yard.branch("crashed").unwrap().info().worktree.clone();
+    assert_eq!(fs::read_to_string(guest).unwrap(), "unsaved\n");
+    assert!(!worktree.join("guest.txt").exists());
+    let before = server.requests();
+    assert_eq!(before[0].json()["storage_mib"], 128);
+
+    // A new worker's defaults must not replace the original receipt.
+    settings.with_storage("256");
+    let fresh = Yard::open(&f.root).unwrap();
+    let branch = fresh.branch("crashed").unwrap();
+    assert_eq!(branch.info().status, BranchStatus::Interrupted);
+    assert_eq!(
+        fs::read_to_string(worktree.join("guest.txt"))
+            .as_deref()
+            .ok(),
+        Some("unsaved\n"),
+        "managed recovery must preserve guest edits before destruction"
+    );
+    assert_deleted(&bin, Native::Container);
+    assert!(fresh.recover().unwrap().is_empty());
+    let requests = server.requests();
+    let recovered = &requests[before.len()..];
+    assert!(recovered.iter().any(|r| r.method == "GET"));
+    assert_eq!(recovered.iter().filter(|r| r.method == "POST").count(), 1);
+    assert!(recovered.last().unwrap().path.ends_with("/settle"));
     server.finish();
 }
 
