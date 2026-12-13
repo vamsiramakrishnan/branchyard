@@ -1,0 +1,32 @@
+#!/usr/bin/python3
+"""A single canned local ACP v1 turn for the release scheduler probes."""
+import json
+import sys
+from pathlib import Path
+
+
+def send(**body):
+    print(json.dumps({"jsonrpc": "2.0", **body}), flush=True)
+
+
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request:
+        continue
+    method = request["method"]
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {}}
+    elif method == "session/new":
+        result = {"sessionId": "offline"}
+        if "--approval-mode" in sys.argv:
+            mode = sys.argv[sys.argv.index("--approval-mode") + 1]
+            result["modes"] = {"currentModeId": mode, "availableModes": [{"id": mode, "name": mode}]}
+    elif method == "session/prompt":
+        Path("result.txt").write_text("ok\n")
+        update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "wrote result.txt"}}
+        send(method="session/update", params={"sessionId": "offline", "update": update})
+        result = {"stopReason": "end_turn"}
+    else:
+        send(id=request["id"], error={"code": -32601, "message": "Unsupported fixture method"})
+        continue
+    send(id=request["id"], result=result)

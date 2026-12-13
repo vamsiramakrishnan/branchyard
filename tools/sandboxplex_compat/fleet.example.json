@@ -1,0 +1,8 @@
+{
+  "tenant": "REPLACE_WITH_TENANT",
+  "quiesced": false,
+  "api_replicas": {"api-a": "1.2.0", "api-b": "1.2.0"},
+  "policy_writers": {"admin-cli": "1.2.0", "policy-pipeline": "1.2.0"},
+  "schedulers": {"worker-a": {"version": "0.9.0", "managed": true}},
+  "fresh_rollback_yards": false
+}

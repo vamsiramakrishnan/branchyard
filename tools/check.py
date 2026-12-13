@@ -254,6 +254,11 @@ STEPS = (
     Step("test_qualify_score", "controls", (PY, "tests/test_qualify_score.py")),
     # The AIPlex qualification script's pure parts; the AIPlex jobs exercise the binaries.
     Step("test_qualify_aiplex", "controls", (PY, "tests/test_qualify_aiplex.py")),
+    Step(
+        "test_sandboxplex_compat",
+        "controls",
+        (PY, "-B", "-m", "unittest", "discover", "-s", "tools/sandboxplex_compat"),
+    ),
     Step("test_qualify_sandboxplex", "controls", (PY, "tests/test_qualify_sandboxplex.py")),
     # Hermetic only. The cross-binary rehearsal and live profiles stay opt-in.
     Step("test_sandboxplex_live", "controls", (PY, "tests/test_sandboxplex_live.py")),

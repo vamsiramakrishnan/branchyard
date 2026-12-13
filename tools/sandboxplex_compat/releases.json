@@ -1,0 +1,74 @@
+{
+  "1.1.0": {
+    "repo": "aiplex",
+    "published_at": "2026-12-12T23:58:21Z",
+    "assets": {
+      "aiplex_1.1.0_linux_amd64.tar.gz": {
+        "sha256": "d117c4eeda4738c24efc861cd65df33f0d6b2a581027ee98d3e3227da34753fa",
+        "bytes": 23865758,
+        "binary": "aiplex",
+        "binary_sha256": "9facb0685bcb8ae01ff0770152e9c82ff4435b9f812a00aac14afc11b3939b96"
+      }
+    },
+    "commit": "1c844a323a83541115654e50239e268246ceee8e"
+  },
+  "1.2.0": {
+    "repo": "aiplex",
+    "published_at": "2026-12-13T03:35:06Z",
+    "assets": {
+      "aiplex_1.2.0_linux_amd64.tar.gz": {
+        "sha256": "d52cca9e566afda6fd0b19e58ce5465997af7203049782b6974279a8751891c3",
+        "bytes": 23871697,
+        "binary": "aiplex",
+        "binary_sha256": "35f884dfe35aeb57fdfea3bedca4637993548289880d19a94f3bafc7d473b00e"
+      }
+    },
+    "commit": "e298c1e271656887ab5bbf2b4b2c5006458417e1"
+  },
+  "0.8.0": {
+    "repo": "branchyard",
+    "published_at": "2026-12-13T01:18:55Z",
+    "assets": {
+      "branchyard-0.8.0-py3-none-any.whl": {
+        "sha256": "27f3f92088e3fc35c499c84615dfd2cc0554e3b807ee6f04b915237ce2311940",
+        "bytes": 146418
+      },
+      "branchyard-cli-x86_64-unknown-linux-musl.tar.gz": {
+        "sha256": "7293614f0872bd89231a91f5e751f0c99296da72d838e4e7dc5b3b70c7eae1a4",
+        "bytes": 35037489,
+        "binary": "by",
+        "binary_sha256": "006b3300ad4e6a17f30d7ea43472daee6ad827f3b8d8e462d46c942161d08cee"
+      },
+      "branchyard-server-x86_64-unknown-linux-musl.tar.gz": {
+        "sha256": "26aaded63805247f5829049e56094207b9cd5e8d699ea591e7a6daf8634a4d83",
+        "bytes": 24970691,
+        "binary": "branchyard-server",
+        "binary_sha256": "089e654333cc91c4f8ee505b6904519b9dae1b84667cac67943ab03cf23de2d8"
+      }
+    },
+    "commit": "2fe38a07602b8a35116b4146129ddc26cde3a2d9"
+  },
+  "0.9.0": {
+    "repo": "branchyard",
+    "published_at": "2026-12-13T04:00:55Z",
+    "assets": {
+      "branchyard-0.9.0-py3-none-any.whl": {
+        "sha256": "2cd2696a7556e379511591de244c8bc5df0c9e682d0337ba63911d1eab29a7bc",
+        "bytes": 146420
+      },
+      "branchyard-cli-x86_64-unknown-linux-musl.tar.gz": {
+        "sha256": "07a753d2b9677bf5e89cb65683c63f3cbbc923879733991ad8e1c4fc5dd75d23",
+        "bytes": 35062926,
+        "binary": "by",
+        "binary_sha256": "77d4124cc4f19b33369a0d9cdcca18e16a8c4de80253a13454c28a45f42ffa80"
+      },
+      "branchyard-server-x86_64-unknown-linux-musl.tar.gz": {
+        "sha256": "0b0ec7f6355cef36898823f85e95940753d403f570a34b6ed78a3edb748d8841",
+        "bytes": 24976455,
+        "binary": "branchyard-server",
+        "binary_sha256": "1d73af74df5314e107d3df51f0a88fa19ae9b493464b0bd95a1053f347b962da"
+      }
+    },
+    "commit": "bd678934f88f49448aa7128fdb6be3629a4b67c8"
+  }
+}
