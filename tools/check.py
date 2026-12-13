@@ -254,6 +254,11 @@ STEPS = (
     Step("test_qualify_score", "controls", (PY, "tests/test_qualify_score.py")),
     # The AIPlex qualification script's pure parts; the AIPlex jobs exercise the binaries.
     Step("test_qualify_aiplex", "controls", (PY, "tests/test_qualify_aiplex.py")),
+    Step(
+        "test_sandboxplex_compat",
+        "controls",
+        (PY, "-B", "-m", "unittest", "discover", "-s", "tools/sandboxplex_compat"),
+    ),
     Step("test_qualify_sandboxplex", "controls", (PY, "tests/test_qualify_sandboxplex.py")),
     Step("test_scion", "controls", (PY, "tools/test_scion.py", "--qualified")),
     Step("check_scion_compatibility", "controls", (PY, "tools/check_scion_compatibility.py")),

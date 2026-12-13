@@ -1,0 +1,19 @@
+test_delegation_evidence (test_evidence.EvidenceTests.test_delegation_evidence) ... ok
+test_digest_drift (test_evidence.EvidenceTests.test_digest_drift) ... ok
+test_expected_artifacts (test_evidence.EvidenceTests.test_expected_artifacts) ... ok
+test_storage_mismatch (test_evidence.EvidenceTests.test_storage_mismatch) ... ok
+test_wheel_cache (test_evidence.EvidenceTests.test_wheel_cache) ... ok
+test_all_hold_states_block (test_preflight.PreflightTests.test_all_hold_states_block) ... ok
+test_ambiguous_observation (test_preflight.PreflightTests.test_ambiguous_observation) ... ok
+test_bad_storage (test_preflight.PreflightTests.test_bad_storage) ... ok
+test_inventory (test_preflight.PreflightTests.test_inventory) ... ok
+test_old_projection_cannot_disable (test_preflight.PreflightTests.test_old_projection_cannot_disable) ... ok
+test_parse (test_preflight.PreflightTests.test_parse) ... ok
+test_rollback_barriers (test_preflight.PreflightTests.test_rollback_barriers) ... ok
+test_unknown_or_stale (test_preflight.PreflightTests.test_unknown_or_stale) ... ok
+test_valid (test_preflight.PreflightTests.test_valid) ... ok
+
+----------------------------------------------------------------------
+Ran 14 tests in 0.006s
+
+OK

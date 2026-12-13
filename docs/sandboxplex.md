@@ -18,10 +18,28 @@ harness and a digest-pinned image. A refusal stops the launch.
 
 Use Branchyard 0.9.0 with AIPlex 1.2.0 for storage budgets, managed
 Kubernetes and delegated reservations.
-AIPlex 1.1.0 supports the original Docker profile without storage budgets or delegation.
-Upgrade policy writers, API replicas and schedulers before enabling storage.
-Drain old reservations before switching modes. Keep managed runners separate
-from standalone hosts.
+Branchyard 0.8.0 with AIPlex 1.1.0 supports the original Docker profile
+without storage budgets or generation-pinned delegation.
+Keep managed runners separate from standalone hosts.
+
+## Upgrade or roll back a managed fleet
+
+Use the [upgrade and rollback procedure](../tools/sandboxplex_compat/upgrade-rollback.md)
+and its read-only preflight for each affected tenant. The
+[published-package tests](../tools/sandboxplex_compat/README.md) use local
+provider fixtures. They exercise accounting and recovery independently
+of container isolation.
+
+- Upgrade all AIPlex writers and API replicas to 1.2.0 and schedulers to
+  0.9.0 before enabling storage. A 1.1 writer can erase a cap by editing
+  another limit. Branchyard 0.8 ignores the new storage setting.
+- Drain all holds before changing modes. Use the original API origin
+  and operator identity for cleanup. Verify each receipt after
+  `by services gc`. Branchyard 0.8 can exit successfully while a
+  0.9 reservation remains active.
+- Before downgrading, remove the storage cap using the 1.2 writer.
+  Keep 0.8 writers out of existing 0.9 managed yards. A legacy write
+  can erase the requirement for managed execution. Give 0.8 fresh state.
 
 ## Configure a team budget
 
@@ -63,9 +81,9 @@ export BRANCHYARD_SANDBOXPLEX_STORAGE_MIB=256
 
 The storage value applies to each allocation. To keep the original Docker
 volumes, omit both the storage variable and the policy's storage limit. If
-only one side asks for storage accounting, the request fails. Storage here
-means reserved space. AIPlex leaves measured usage and charges unknown
-unless it receives separate evidence.
+only one side asks for storage accounting with Branchyard 0.9.0, the
+request fails. Storage here means reserved space. AIPlex leaves measured
+usage and charges unknown unless it receives separate evidence.
 
 Synchronize clocks across AIPlex, the scheduler and the execution hosts.
 Provide a shell, `date +%s` and `sleep` in the approved image. The entry
