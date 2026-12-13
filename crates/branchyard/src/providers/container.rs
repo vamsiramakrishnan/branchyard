@@ -112,7 +112,11 @@ impl ContainerOptions {
             if let Some(mib) = host.storage_mib {
                 provider = provider.with_storage_mib(mib);
             }
-            provider = provider.with_admission(Arc::new(host));
+            provider = if turn.is_none() {
+                provider.with_recovery_admission(Arc::new(host))
+            } else {
+                provider.with_admission(Arc::new(host))
+            };
         }
         Ok(Arc::new(provider))
     }

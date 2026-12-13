@@ -49,6 +49,7 @@ pub struct ContainerProvider {
     docker: Docker,
     admission: Option<Arc<dyn crate::Admission>>,
     storage_mib: Option<u32>,
+    recovering: bool,
 }
 
 impl ContainerProvider {
@@ -64,6 +65,7 @@ impl ContainerProvider {
             state_dir,
             admission: None,
             storage_mib: None,
+            recovering: false,
             docker: Docker {
                 binary: "docker".into(),
             },
@@ -82,6 +84,14 @@ impl ContainerProvider {
     pub fn with_admission(mut self, admission: Arc<dyn crate::Admission>) -> Self {
         self.admission = Some(admission);
         self
+    }
+
+    /// Reopen existing managed containers for copy-back and teardown only.
+    /// Use each locked receipt's storage budget when no budget was supplied.
+    /// The admission service must still confirm the live grant before exec.
+    pub fn with_recovery_admission(mut self, admission: Arc<dyn crate::Admission>) -> Self {
+        self.recovering = true;
+        self.with_admission(admission)
     }
 
     /// Limit total writable scratch and shared memory for a managed allocation.
@@ -344,6 +354,9 @@ impl SandboxProvider for ContainerProvider {
     }
 
     fn ensure(&self, spec: &SandboxSpec) -> Result<SandboxInfo, ProviderError> {
+        if self.recovering {
+            return Err(refused("recovery cannot allocate a new container"));
+        }
         validate_spec(spec)?;
         if let Some(mib) = self.storage_mib {
             self.admission()?;
@@ -471,7 +484,8 @@ impl SandboxProvider for ContainerProvider {
         let Some(receipt) = self.receipt(&locked, name, &self.daemon()?)? else {
             return Err(ProviderError::NotFound(name.into()));
         };
-        if self.storage_mib != receipt.storage_mib {
+        let from_receipt = self.recovering && self.storage_mib.is_none();
+        if !from_receipt && self.storage_mib != receipt.storage_mib {
             return Err(refused(
                 "configured storage differs from the active allocation",
             ));

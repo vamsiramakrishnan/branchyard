@@ -367,9 +367,30 @@ fn storage_caps_all_writable_trees_and_recovers_from_its_original_receipt() -> T
     assert!(managed.exec("test", &command(&f)).is_err());
     assert_eq!(control.checks.load(Ordering::SeqCst), 1);
     f.mode("")?;
-    let recovered = open(&f, Config::default())?.with_admission(control.clone());
-    assert!(recovered.exec("test", &command(&f)).is_err());
+    let fresh = open(&f, Config::default())?.with_admission(control.clone());
+    assert!(fresh.exec("test", &command(&f)).is_err());
+    let mismatch = open(&f, Config::default())?
+        .with_storage_mib(18)
+        .with_recovery_admission(control.clone());
+    assert!(mismatch.exec("test", &command(&f)).is_err());
+    let recovered = open(&f, Config::default())?.with_recovery_admission(control.clone());
+    assert!(recovered.ensure(&spec()).is_err());
     assert!(recovered.inspect("test")?.is_some());
+    fs::write(f.scratch.path().join("guest-work"), b"unsaved changes")?;
+    let mut read = command(&f);
+    read.argv = vec!["cat".into(), "guest-work".into()];
+    let mut copy = recovered.exec("test", &read)?;
+    let mut bytes = Vec::new();
+    copy.take_stdout()
+        .ok_or("missing stdout")?
+        .read_to_end(&mut bytes)?;
+    assert!(copy.wait()?.success());
+    copy.teardown();
+    assert_eq!(bytes, b"unsaved changes");
+    assert_eq!(control.checks.load(Ordering::SeqCst), 2);
+    f.mode("ignored-tmpfs")?;
+    assert!(recovered.exec("test", &read).is_err());
+    f.mode("")?;
     recovered.destroy("test")?;
     assert_eq!(control.settlements.load(Ordering::SeqCst), 1);
     assert!(!f.receipt_path().exists());

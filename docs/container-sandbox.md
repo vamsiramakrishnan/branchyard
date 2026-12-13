@@ -49,6 +49,12 @@ For a 256 MiB budget, `/workspace` receives 128 MiB and the home, `/tools`,
 borrow from another one. This limit excludes images, Docker logs and host
 staging files.
 
+After a worker crash, Branchyard reads the original storage budget from
+the container's receipt. It rechecks the live reservation, container ID
+and mount sizes before copying changes back. A recovery handle cannot
+create another container. If the lease has expired or the mounts have
+changed, copy-back can fail and cleanup still runs.
+
 The image needs `sh`, `tar`, `setsid`, `tail`, the utilities used by the shared
 process transport, and the selected harness. The entrypoint keeps the allocation
 alive independently of a harness exec. The engine copies the worktree and private
