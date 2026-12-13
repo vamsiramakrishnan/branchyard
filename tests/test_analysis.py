@@ -77,6 +77,48 @@ class Analysis(unittest.TestCase):
         peer.unlink()
         self.assertEqual(core.status(core.analyze("branchyard", {"peer": check}, self.root)), 2)
 
+    def run_review(self):
+        args = core.parser().parse_args(["--json", "--report-dir", str(self.root)])
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as errors:
+            result = core.review("branchyard", args, {"fixture": list})
+        self.assertNotIn("private-line", errors.getvalue())
+        return result
+
+    def test_failed_revision_invalidates_previous_reports(self):
+        for revision in (OSError("private-line"), core.subprocess.TimeoutExpired("git", 10), "HEAD"):
+            with self.subTest(revision=revision):
+                self.assertEqual(self.run_review(), 0)
+                with patch.object(core.subprocess, "check_output", side_effect=[revision]):
+                    self.assertEqual(self.run_review(), 2)
+                self.assertEqual(list(self.root.glob("analysis.*")), [])
+                self.assertEqual(self.path.read_text(), "private-line\n")
+
+    def test_second_write_failure_does_not_publish_partial_results(self):
+        self.assertEqual(self.run_review(), 0)
+        write = Path.write_text
+
+        def write_or_fail(path, *args, **kwargs):
+            if path.name == "analysis.sarif":
+                raise OSError("private-line")
+            return write(path, *args, **kwargs)
+
+        with patch.object(Path, "write_text", write_or_fail):
+            self.assertEqual(self.run_review(), 2)
+        self.assertEqual(list(self.root.glob("analysis.*")), [])
+        self.assertEqual(self.run_review(), 0)
+
+    def test_failed_json_publication_clears_sarif(self):
+        replace = Path.replace
+
+        def publish_or_fail(path, target):
+            if path.name == "analysis.json":
+                raise PermissionError("private-line")
+            return replace(path, target)
+
+        with patch.object(Path, "replace", publish_or_fail):
+            self.assertEqual(self.run_review(), 2)
+        self.assertEqual(list(self.root.iterdir()), [self.path])
+
     def test_reports_are_machine_readable(self):
         args = core.parser().parse_args(["--json", "--report-dir", str(self.root)])
         with contextlib.redirect_stdout(io.StringIO()) as output:

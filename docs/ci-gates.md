@@ -28,9 +28,13 @@ job below also checks the scheduler against the released AIPlex binaries.
 
 Exit 0 means every selected check passed. Exit 1 means findings. Exit 2
 means analysis was incomplete, even if another check produced findings.
-Use `--debug` locally to see analyzer exceptions. The JSON report names
-the checkout's HEAD, so uncommitted edits can give two reports the same
-revision. The reports contain locations, rules, guidance and timings.
+Use a separate `--report-dir` for each run you want to keep. Reusing a
+directory clears its previous JSON and SARIF files before analysis.
+If Git cannot identify the commit or either report fails to write,
+the command exits 2. Use `--debug` locally to see analyzer exceptions.
+
+The JSON report names the checkout's HEAD, so uncommitted edits can give
+two reports the same revision. The reports contain locations, rules, guidance and timings.
 CI annotates the affected files and retains `analysis.json` and
 `analysis.sarif` in `branchyard-analysis` for 14 days.
 

@@ -7,11 +7,13 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 import time
 import traceback
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import quote
 
@@ -53,7 +55,11 @@ def record(root: Path, name: str, issue: Finding, sources: dict[str, list[bytes]
 def analyze(project: str, checks: dict[str, Check], root: Path = ROOT, *, debug: bool = False) -> Report:
     if not checks:
         raise ValueError("no checks selected")
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, timeout=10).strip()
+    revision = subprocess.check_output(
+        ["git", "rev-parse", "--verify", "HEAD"], cwd=root, text=True, stderr=subprocess.PIPE, timeout=10
+    ).strip()
+    if not re.fullmatch("[a-f0-9]{40}", revision):
+        raise ValueError("invalid commit ID")
     details: list[Report] = []
     results: list[Report] = []
     sources: dict[str, list[bytes]] = {}
@@ -176,16 +182,41 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
+def write_reports(directory: Path, report: Report) -> None:
+    """Stage both files before publishing. Comparisons use the JSON file, so publish it last."""
+    with TemporaryDirectory(dir=directory) as scratch:
+        staged = Path(scratch)
+        for name, data in (("analysis.json", report), ("analysis.sarif", sarif(report))):
+            (staged / name).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        (staged / "analysis.sarif").replace(directory / "analysis.sarif")
+        try:
+            (staged / "analysis.json").replace(directory / "analysis.json")
+        except OSError:
+            (directory / "analysis.sarif").unlink(missing_ok=True)
+            raise
+
+
 def review(project: str, args: argparse.Namespace, checks: dict[str, Check]) -> int:
     if args.peer:
         paths = ("tools/qualification/sandbox_contract.json", "tools/sandbox_contract.json")
         local, peer = paths if project == "aiplex" else paths[::-1]
         checks["fixture"] = lambda: parity(ROOT, local, args.peer, peer)
-    report = analyze(project, checks, debug=args.debug)
-    if args.report_dir:
-        args.report_dir.mkdir(parents=True, exist_ok=True)
-        for filename, data in (("analysis.json", report), ("analysis.sarif", sarif(report))):
-            (args.report_dir / filename).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    directory = args.report_dir
+    try:
+        if directory:
+            directory.mkdir(parents=True, exist_ok=True)
+            # A failed rerun must not leave the previous successful result at the same path.
+            for name in ("analysis.json", "analysis.sarif"):
+                (directory / name).unlink(missing_ok=True)
+        report = analyze(project, checks, debug=args.debug)
+        if directory:
+            write_reports(directory, report)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        if args.debug:
+            traceback.print_exc()
+        message = f"Analysis incomplete ({type(exc).__name__}). Check Git HEAD and the report directory."
+        print(("::error::" if args.github else "") + message, file=sys.stderr)
+        return 2
     if args.json:
         print(json.dumps(report))
     else:
