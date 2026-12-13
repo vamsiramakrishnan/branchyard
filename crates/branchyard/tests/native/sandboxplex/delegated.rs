@@ -152,6 +152,27 @@ fn successful_pair(parent: &Branch, child: &Branch) -> (String, String) {
     ids
 }
 
+// AIPlex replays the same fixture through its HTTP handler in
+// TestSandboxSchedulerContract. Compare the actual POST before the mock
+// adds response fields. Attempt IDs and the remaining child TTL vary per run.
+fn check_reservation(body: &Value, is_parent: bool) {
+    let pair: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/sandbox_contract.json"
+    )))
+    .unwrap();
+    assert_eq!(pair["version"], 1);
+    let mut expected = pair[if is_parent { "parent" } else { "child" }].clone();
+    assert!(body["attempt_id"].as_str().is_some_and(|id| !id.is_empty()));
+    expected["attempt_id"] = body["attempt_id"].clone();
+    if !is_parent {
+        let seconds = body["lifetime_seconds"].as_u64().unwrap();
+        assert!((1..800).contains(&seconds));
+        expected["lifetime_seconds"] = json!(seconds);
+    }
+    assert_eq!(body, &expected, "SandboxPlex reservation wire contract");
+}
+
 #[test]
 fn child_needs_a_live_parent_and_exact_binding() {
     for stale in [false, true] {
@@ -161,7 +182,9 @@ fn child_needs_a_live_parent_and_exact_binding() {
             let mut leases = leases.lock_recovering("delegated leases");
             let route = request.path.strip_prefix("/api/v1/sandboxes/").unwrap();
             if route == "reserve" {
-                let mut result = reservation(request.json());
+                let body = request.json();
+                check_reservation(&body, leases.is_empty());
+                let mut result = reservation(body);
                 assert_eq!(result["storage_mib"], 128);
                 if leases.is_empty() {
                     assert!(result["parent_id"].is_null());
@@ -171,7 +194,6 @@ fn child_needs_a_live_parent_and_exact_binding() {
                     assert_eq!(parent["state"], "active");
                     assert_eq!(result["parent_id"], parent["id"]);
                     assert_eq!(result["parent_generation"], parent["generation"]);
-                    assert!(result["lifetime_seconds"].as_u64().unwrap() < 800);
                     result["id"] = json!(format!("sbx-{}", "b".repeat(64)));
                     result["expires_at"] = json!(rfc3339(now_ms() + 700_000));
                     if stale {

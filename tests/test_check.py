@@ -254,7 +254,13 @@ class RealTable(unittest.TestCase):
             if job == "aiplex":
                 # This job uses a pinned external binary unavailable to the offline checks.
                 self.assertEqual(
-                    invoked, {"tools/install_ci_tool.py", "tools/qualify_aiplex.py", "tools/qualify_sandboxplex.py"}
+                    invoked,
+                    {
+                        "tools/install_ci_tool.py",
+                        "tools/qualify_aiplex.py",
+                        "tools/qualify_sandboxplex.py",
+                        "tools/analyze.py",
+                    },
                 )
             else:
                 scripts |= invoked
@@ -363,6 +369,25 @@ class Workflow(unittest.TestCase):
             self.assertIn(required, text)
         self.assertNotIn("continue-on-error", text)
         self.assertNotIn("secrets.", text)
+
+    def test_sandboxplex_extended_uses_current_archive(self):
+        build = job_text("build-tests")
+        for required in (
+            "workspace-tests.tar.zst target/nextest/binaries-metadata.json",
+            '"branchyard::native" | select(.kind == "test")',
+            'cp "$native" native-test',
+            "name: sandboxplex-native",
+            "path: native-test",
+        ):
+            self.assertIn(required, build)
+        text = job_text("aiplex")
+        self.assertIn("name: sandboxplex-native", text)
+        self.assertIn("chmod +x helper-bins/native-test", text)
+        self.assertIn("tools/install_ci_tool.py aiplex-extended --dest helper-bins/extended", text)
+        self.assertIn("--aiplex helper-bins/extended/aiplex --native-test helper-bins/native-test", text)
+        self.assertIn("--out sandboxplex-extended.json", text)
+        self.assertIn("--out sandboxplex-compatibility.json", text)
+        self.assertNotIn("cargo ", text)
 
     def test_every_job_has_a_timeout(self):
         for name in controls_jobs():

@@ -24,6 +24,16 @@ def tarball(member: str, data: bytes) -> bytes:
 
 
 class InstallCiTool(unittest.TestCase):
+    def test_sandboxplex_pins_cover_legacy_and_extended_contracts(self):
+        for name, version in (("aiplex-compute", "1.1.0"), ("aiplex-extended", "1.2.0")):
+            url, _, member = install_ci_tool.TOOLS[name]
+            self.assertEqual(
+                url,
+                f"https://github.com/vamsiramakrishnan/aiplex/releases/download/v{version}/aiplex_{version}_linux_amd64.tar.gz",
+            )
+            self.assertEqual(member, "aiplex")
+        self.assertNotEqual(install_ci_tool.TOOLS["aiplex-compute"][1], install_ci_tool.TOOLS["aiplex-extended"][1])
+
     def test_every_pin_is_a_well_formed_digest_and_url(self):
         for name, (url, digest, member) in install_ci_tool.TOOLS.items():
             self.assertRegex(digest, r"^[0-9a-f]{64}$", name)
