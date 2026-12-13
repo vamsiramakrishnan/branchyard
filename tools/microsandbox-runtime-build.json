@@ -12,7 +12,7 @@
   "agentd_sha256": "8d16ab03cccccbd182666c3f1ddac848c20a02a9eecd370deb62475379a87b30",
   "inputs": {
     "patches/msb-krun-arch-memory.patch": "c2bad7f5f57e22f1ef423b0e9b4d7c54832c7d78a81c277e7c74d35a105b6f57",
-    "tools/microsandbox-runtime-build.lock": "1282088bb51b5e7c63d4e15859e48bca10a743876666e5dc3dbe18960b427c2e",
+    "tools/microsandbox-runtime-build.lock": "ea814f948f16b52d84f9fc2fae6d72249ffdbecae4fe9007bbcb930f2fa03a87",
     "tools/microsandbox-arch-tests.lock": "9a03e05e648ce2b8bfabfca0f7d7063988ff189b4458f1ab96ec99055b195589"
   },
   "zstd_tree_sha256": "cc020eba2a53780de8fbb838808ed39d863d8fc41b41c4aba79d1b286adb4c08"

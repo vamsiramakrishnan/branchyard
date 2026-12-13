@@ -20,7 +20,7 @@ from typing import Any
 VERSION = "0.7.3"
 REVISION = "branchyard-memory1"
 PLATFORM = "x86_64-unknown-linux-gnu"
-BUILD_PLAN_SHA256 = "ff0508bfcc78f5a7d4e44eef5ed899b6bdcd07f20c609b63ae199521b14c5c74"
+BUILD_PLAN_SHA256 = "047a8b7cf9249f43a5acc27fc973ed3e9d9b252d5f17e32f4f7931e136ed5a99"
 MANIFEST = "microsandbox-runtime.json"
 FIRMWARE = "libkrunfw.so.5.6.1"
 ENV_HEADER = "# Branchyard Microsandbox runtime environment\n"
