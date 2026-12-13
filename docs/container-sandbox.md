@@ -29,12 +29,31 @@ omitted from errors. Guest stderr after acknowledgement remains byte-exact.
 Containers run as UID/GID `1000:1000`, with a read-only root filesystem, all Linux
 capabilities dropped, no-new-privileges, private PID/IPC/cgroup namespaces and a
 process-count limit. There are no host binds or Docker socket mounts. `/tmp` is
-a bounded, non-executable tmpfs. Three anonymous local volumes supply `/workspace`,
+a bounded, non-executable tmpfs. By default three anonymous local volumes supply `/workspace`,
 `/branchyard/home` and `/tools`, the last filled by the engine with the turn's tool
 tree after the home ([tools model](tools-model.md#3-context-a-mounted-tool-tree-searched-not-pasted));
 Docker initializes their ownership and content from the
 image. Both directories must already be writable by UID 1000 in the image. The
 provider does not repair ownership using a privileged exec.
+
+For [SandboxPlex](sandboxplex.md) with a storage budget, use an image without
+`VOLUME` declarations. It must supply `stat -f -c '%t %S %b'` in `/usr/bin`
+or `/bin`. The worker verifies the mount settings and actual tmpfs sizes.
+The three directories start empty. Install the harness and required tools
+elsewhere in the image. Memory-backed data competes with the workload for
+RAM, so allow headroom in the memory limit.
+
+For a 256 MiB budget, `/workspace` receives 128 MiB and the home, `/tools`,
+`/tmp` and `/dev/shm` receive 32 MiB each. The last two stop growing at
+64 MiB apiece. The workspace receives the remainder. A full mount cannot
+borrow from another one. This limit excludes images, Docker logs and host
+staging files.
+
+After a worker crash, Branchyard reads the original storage budget from
+the container's receipt. It rechecks the live reservation, container ID
+and mount sizes before copying changes back. A recovery handle cannot
+create another container. If the lease has expired or the mounts have
+changed, copy-back can fail and cleanup still runs.
 
 The image needs `sh`, `tar`, `setsid`, `tail`, the utilities used by the shared
 process transport, and the selected harness. The entrypoint keeps the allocation

@@ -131,6 +131,15 @@ fn the_trajectory_page_shows_what_an_agent_did_step_by_step() {
         },
     );
     assert_eq!(lead.state, OperationState::Succeeded, "{lead:?}");
+    // Preserve the broker's failure reason before a follow-up replaces it.
+    let status = repo.branch("lead").unwrap().status;
+    assert!(
+        matches!(
+            status,
+            branchyard::BranchStatus::NoChanges | branchyard::BranchStatus::Ready
+        ),
+        "delegating lead could not start: {status:?}"
+    );
     // Turn 2: two helpers, one of which fails.
     let delegated = await_operation(&client, &send("lead", DELEGATE));
     assert_eq!(delegated.state, OperationState::Succeeded, "{delegated:?}");

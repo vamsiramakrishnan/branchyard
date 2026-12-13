@@ -72,7 +72,7 @@
     // The deck: cards sent to the back, the one brought to the front, the
     // answers held for their undo window, and the evidence fetched for a
     // card (a branch's last turn and its diff).
-    deck: { later: [], front: null, holding: [], evidence: new Map() },
+    deck: emptyDeck(),
     pending: new Map(),
     merged: new Set(),
     route: { name: 'home' },
@@ -286,6 +286,7 @@
 
   // A response as JSON, or its error envelope as an ApiError.
   async function call(path, init) {
+    const token = state.token;
     let response;
     try {
       response = await authFetch(path, init);
@@ -297,7 +298,7 @@
     try { json = text ? JSON.parse(text) : null; } catch (_) { json = null; }
     if (!response.ok) {
       const err = (json && json.error) || {};
-      if (response.status === 401 && state.me) {
+      if (response.status === 401 && state.me && token === state.token) {
         signOut('This token is no longer accepted (expired or revoked). Pair again.');
       }
       throw new ApiError(response.status, err.code || 'error', err.message || `HTTP ${response.status}`, err.detail);
@@ -557,23 +558,49 @@
   // ---------------------------------------------------------------
   // Signing in and pairing
 
+  function emptyDeck() {
+    return { later: [], front: null, holding: [], evidence: new Map() };
+  }
+
+  // A held approval and the evidence for deciding it belong to one visit
+  // to one repository. A new deck also invalidates late reads, even when
+  // the next operator opens the very same repository.
+  function leaveRepository() {
+    if (state.stream) state.stream.abort();
+    state.stream = null;
+    clearTimeout(decisionsTimer);
+    clearTimeout(approvalsTimer);
+    for (const { timer } of refreshing.values()) clearTimeout(timer);
+    refreshing.clear();
+    for (const { timer } of state.deck.holding) clearTimeout(timer);
+    Object.assign(state, {
+      deck: emptyDeck(), decisions: [], ground: null, cursor: null, steering: null,
+      permissions: [], inbox: [], approvals: [], answered: [], effects: [],
+      branches: new Map(), lastActive: new Map(), loaded: false, branchError: null,
+      tracks: new Map(), pending: new Map(), merged: new Set(), seen: new Set(), statusSeen: new Map(),
+    });
+  }
+
   function signOut(message) {
     state.token = null;
     state.me = null;
     save(TOKEN_KEY, null);
-    if (state.stream) state.stream.abort();
-    state.stream = null;
+    leaveRepository();
     closePreview();
+    closeTrajectory();
+    closeChanges();
     closeWorkspace();
     clearTimeout(workspacesTimer);
     Object.assign(state, {
       repos: [], repo: null, source: { kind: 'none' }, projects: null,
       workspaces: { project: null, list: [], loaded: false, error: null },
-      branches: new Map(), lastActive: new Map(), loaded: false, branchError: null,
-      permissions: [], inbox: [], approvals: [], answered: [], effects: [], decisions: [], tracks: new Map(),
+      problems: [], filter: '', pushInfo: null, pushOn: false,
       projectDecisions: { project: null, list: [] }, projectSessions: { project: null, list: [] },
     });
     $('sidebar').hidden = true;
+    $('branch-filter').value = '';
+    fill($('branch-list'));
+    fill($('toasts'));
     document.title = 'Branchyard';
     setLive('off', 'signed out');
     renderSignIn(message);
@@ -595,9 +622,11 @@
       state.token = token;
       try {
         await start();
-        save(TOKEN_KEY, token);
+        if (token === state.token) save(TOKEN_KEY, token);
       } catch (e) {
+        if (token !== state.token) return;
         state.token = null;
+        state.me = null;
         error.textContent = e.status === 401 ? 'That token is not accepted.' : e.message;
         connect.disabled = false;
         connect.textContent = 'Connect to server';
@@ -629,18 +658,24 @@
     return os ? `${browser} on ${os}` : browser;
   }
 
+  // Opening another link supersedes both success and failure of the old one.
+  let latestPair = 0;
   async function pair(code) {
+    const attempt = ++latestPair;
     // Take the code out of the address bar and history first.
     history.replaceState(null, '', location.pathname + location.search);
+    if (state.token) signOut();
     document.body.dataset.view = 'signin';
     main(h('div', { class: 'signin' }, h('h1', { text: 'Pairing…' })));
     try {
       const paired = await api('POST', '/app/pair', { code, device: deviceLabel() });
+      if (attempt !== latestPair) return false;
       state.token = paired.token;
       save(TOKEN_KEY, paired.token);
       toast(`Paired as ${paired.me.name}.`);
       return true;
     } catch (e) {
+      if (attempt !== latestPair) return false;
       renderSignIn(e.code === 'rate_limited' ? e.message : `Pairing failed: ${e.message}`);
       return false;
     }
@@ -652,8 +687,13 @@
   // A token that reaches no repository still has a console when this
   // server has projects: knowledge work needs none.
   async function start() {
-    state.me = await api('GET', '/v1/app/me');
+    // A pairing link can replace an in-flight manual sign-in in this tab.
+    const token = state.token;
+    const me = await api('GET', '/v1/app/me');
+    if (token !== state.token) return;
+    state.me = me;
     const [{ repos }, projects] = await Promise.all([api('GET', '/v1/repos'), loadProjects()]);
+    if (token !== state.token) return;
     state.repos = repos.map((r) => r.name);
     state.projects = projects instanceof ApiError ? null : projects;
     if (!state.repos.length && !state.projects) {
@@ -824,26 +864,19 @@
   }
 
   async function switchRepo(repo) {
+    if (state.repo && state.repo !== repo) {
+      main(h('p', { role: 'status', text: 'Loading branches…' }));
+      if (state.deck.holding.length) toast('Unsent approvals cancelled. Return to the repository to decide.');
+    }
+    leaveRepository();
     state.repo = repo;
     save(REPO_KEY, repo);
-    state.branches = new Map();
-    state.lastActive = new Map();
-    state.tracks = new Map();
-    state.answered = [];
-    state.cursor = null;
-    state.loaded = false;
-    state.branchError = null;
-    state.permissions = [];
-    state.inbox = [];
-    state.approvals = [];
-    state.effects = [];
-    if (state.stream) state.stream.abort();
     openStream();
     await loadBranches();
   }
 
   async function loadBranches() {
-    const repo = state.repo;
+    const deck = state.deck;
     state.branchError = null;
     renderLanes();
     let branches;
@@ -851,12 +884,12 @@
       ({ branches } = await api('GET', `${repoPath()}/branches`));
     } catch (e) {
       if (e.status === 401) throw e;
-      if (repo !== state.repo) return;
+      if (deck !== state.deck) return;
       state.branchError = e.message;
       branchesChanged();
       return;
     }
-    if (repo !== state.repo) return;
+    if (deck !== state.deck) return;
     state.branches = new Map(branches.map((b) => [b.name, b]));
     state.loaded = true;
     refreshDecisions();
@@ -878,12 +911,15 @@
     const pending = refreshing.get(name);
     if (pending && pending.due <= Date.now() + delay) return;
     if (pending) clearTimeout(pending.timer);
+    const deck = state.deck;
     const timer = setTimeout(async () => {
       refreshing.delete(name);
       try {
         const info = await api('GET', branchPath(name));
+        if (deck !== state.deck) return;
         state.branches.set(name, info);
       } catch (e) {
+        if (deck !== state.deck) return;
         if (e.status === 404) state.branches.delete(name);
       }
       branchesChanged();
@@ -907,6 +943,7 @@
       } catch (_) {
         return retry(controller);
       }
+      if (controller !== state.stream) return;
       if (response.status === 401) { signOut('This token is no longer accepted (expired or revoked). Pair again.'); return; }
       if (response.status === 400) {
         // A cursor past the feed's end (a reset store): start again from now.
@@ -5636,11 +5673,14 @@
   // also give a lane row its words.
   async function loadDecisions() {
     let decisions;
+    const deck = state.deck;
     if (!state.repo) return;
     try { ({ decisions } = await api('GET', `${repoPath()}/decisions`)); } catch (_) { return; }
+    if (deck !== state.deck) return;
     // The ground costs the server a diff per open branch: read it only for
     // a page that shows it, a merge card or a branch.
     if (decisions.some((d) => d.kind === 'merge') || state.route.name === 'branch') await loadGround();
+    if (deck !== state.deck) return;
     state.decisions = decisions;
     state.inbox = decisions.filter((d) => d.kind === 'question').map((d) => d.question);
     branchesChanged();
@@ -5649,11 +5689,12 @@
   // Which files are in whose hands: every path an open branch changed,
   // with the branches that changed it. A failed read keeps the last one.
   async function loadGround() {
+    const deck = state.deck;
     const repo = state.repo;
     if (!repo) return;
     let ground;
     try { ground = await api('GET', `${repoPath()}/ground`); } catch (_) { return; }
-    if (repo === state.repo) state.ground = { repo, files: ground.files || [], skipped: ground.skipped || [] };
+    if (deck === state.deck) state.ground = { repo, files: ground.files || [], skipped: ground.skipped || [] };
   }
 
   // `name`'s changed files with the other open branches holding each:
@@ -5672,6 +5713,7 @@
   }
 
   async function loadApprovals() {
+    const deck = state.deck;
     loadProblems();
     try {
       // Every approval, so the deck can say what was answered today; the
@@ -5680,6 +5722,7 @@
         api('GET', `${repoPath()}/approvals?all=true`),
         api('GET', `${repoPath()}/effects`),
       ]);
+      if (deck !== state.deck) return;
       state.approvals = approvals.filter((x) => !x.answer);
       state.answered = approvals.filter((x) => x.answer).sort((x, y) => y.answer.at_ms - x.answer.at_ms).slice(0, 50);
       state.effects = effects.slice(-50).reverse();
@@ -5690,8 +5733,10 @@
   // Read at start-up and again with the approvals, so on the repository's
   // activity. A failed read keeps the last list.
   async function loadProblems() {
+    const token = state.token;
     let problems;
     try { ({ problems } = await api('GET', '/v1/problems')); } catch (_) { return; }
+    if (token !== state.token) return;
     state.problems = problems;
     if (state.route.name === 'home' && state.source.kind === 'repo') redraw(homeSignature(), renderHome);
     const slot = $('project-problems');
@@ -5851,7 +5896,7 @@
   // Hold an answer for its undo window, then send it. Undo within the
   // window and nothing was sent.
   function holdAnswer(d, allow, reason) {
-    const entry = { key: decisionKey(d), decision: d, allow, reason, until: Date.now() + UNDO_MS, timer: null };
+    const entry = { key: decisionKey(d), decision: d, repo: state.repo, allow, reason, until: Date.now() + UNDO_MS, timer: null };
     entry.timer = setTimeout(() => sendAnswer(entry), UNDO_MS);
     state.deck.holding.push(entry);
     branchesChanged();
@@ -5859,13 +5904,17 @@
   }
 
   async function sendAnswer(entry) {
-    state.deck.holding = state.deck.holding.filter((x) => x !== entry);
+    const deck = state.deck;
+    if (!deck.holding.includes(entry)) return;
+    deck.holding = deck.holding.filter((x) => x !== entry);
     const a = entry.decision.approval;
     try {
-      await api('POST', `${repoPath()}/approvals/${enc(a.id)}/${entry.allow ? 'allow' : 'deny'}`,
+      await api('POST', `${repoPath(entry.repo)}/approvals/${enc(a.id)}/${entry.allow ? 'allow' : 'deny'}`,
         { surface: 'companion', ...(entry.reason ? { reason: entry.reason } : {}) });
+      if (deck !== state.deck) return;
       toast(`${entry.allow ? 'Allowed' : 'Denied'}: ${a.branch} may${entry.allow ? '' : ' not'} ${aboutText(a.about)}.`);
     } catch (e) {
+      if (deck !== state.deck) return;
       toast(`Could not answer the approval: ${e.message}`);
     }
     loadApprovals();
@@ -6507,10 +6556,14 @@
       for (const t of document.querySelectorAll('time[data-at]')) t.textContent = since(Number(t.dataset.at)) + t.dataset.suffix;
       for (const u of document.querySelectorAll('.undo-left[data-until]')) u.textContent = `${Math.max(0, Math.ceil((Number(u.dataset.until) - Date.now()) / 1000))} s`;
     }, 15000);
-    window.addEventListener('hashchange', () => {
+    window.addEventListener('hashchange', async () => {
       const m = /^#pair=([0-9a-zA-Z]+)$/.exec(location.hash);
-      if (m) { pair(m[1]).then((ok) => ok && start().catch((e) => renderSignIn(e.message))); return; }
-      route();
+      if (!m) { route(); return; }
+      if (!(await pair(m[1]))) return;
+      const token = state.token;
+      try { await start(); } catch (e) {
+        if (token === state.token) renderSignIn(e.message);
+      }
     });
     if ('serviceWorker' in navigator && window.isSecureContext) {
       navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => {});
@@ -6519,9 +6572,11 @@
     if (paired && !(await pair(paired[1]))) return;
     state.token = state.token || load(TOKEN_KEY);
     if (!state.token) { setLive('off', 'signed out'); renderSignIn(); return; }
+    const token = state.token;
     try {
       await start();
     } catch (e) {
+      if (token !== state.token) return;
       if (e.status === 401) { signOut('This token is no longer accepted (expired or revoked). Pair again.'); return; }
       setLive('off', 'offline');
       document.body.dataset.view = 'signin';

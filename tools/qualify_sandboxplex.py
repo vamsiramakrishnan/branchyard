@@ -1,21 +1,89 @@
-"""Exercise Branchyard and a real local AIPlex with a simulated container and harness."""
+"""Exercise Branchyard and a real local AIPlex with simulated runtimes and harness."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 from qualify_aiplex import hermetic_env, parse_dev_env
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def qualify(root: Path, api: Path, by: Path, agent: Path) -> None:
+def build_native_test() -> Path:
+    """Use Cargo's artifact report so a stale test binary can never be selected."""
+    result = subprocess.run(
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "--offline",
+            "-p",
+            "branchyard",
+            "--test",
+            "native",
+            "--no-run",
+            "--message-format=json-render-diagnostics",
+        ],
+        cwd=ROOT,
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+        timeout=1800,
+    )
+    for line in result.stdout.splitlines():
+        artifact = json.loads(line)
+        target = artifact.get("target", {})
+        if (
+            artifact["reason"] == "compiler-artifact"
+            and target.get("name") == "native"
+            and target.get("kind") == ["test"]
+            and artifact.get("executable")
+        ):
+            return Path(artifact["executable"])
+    raise RuntimeError("Cargo did not produce the native integration test")
+
+
+def check_pair(parent: dict[str, Any], child: dict[str, Any]) -> None:
+    """Require both runtime identities, the exact grant and independent teardown evidence."""
+
+    def instant(text: str) -> datetime:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+    inherited = ("actor", "provider", "image_digest", "egress_digest", "cpu_millis", "memory_mib")
+    if (
+        child["id"] == parent["id"]
+        or child["attempt_id"] == parent["attempt_id"]
+        or any(not parent[field] or parent[field] != child[field] for field in inherited)
+        or child["parent_id"] != parent["id"]
+        or child["parent_generation"] != parent["generation"]
+        or child["runtime_id"] == parent["runtime_id"]
+        or child["lifetime_seconds"] >= parent["lifetime_seconds"]
+        or instant(child["expires_at"]) > instant(parent["expires_at"])
+        or instant(child["reserved_at"]) < instant(parent["activated_at"])
+        or instant(child["settled_at"]) > instant(parent["settled_at"])
+        or any(
+            lease["state"] != "settled"
+            or not lease["activated_at"]
+            or not instant(lease["reserved_at"]) <= instant(lease["activated_at"]) <= instant(lease["settled_at"])
+            or lease["storage_mib"] != 128
+            # These fixtures never measure storage or CPU usage.
+            or lease["receipt"] != {"id": lease["id"], "outcome": "destroyed", "runtime_id": lease["runtime_id"]}
+            for lease in (parent, child)
+        )
+    ):
+        raise RuntimeError("Delegated reservations lost their parent, shared budget or destruction evidence")
+
+
+def qualify(root: Path, api: Path, by: Path, agent: Path, *, native_test: Path | None = None) -> None:
     home, repo, bin_dir = root / "home", root / "repo", root / "bin"
     for directory in (home, repo, bin_dir):
         directory.mkdir()
@@ -25,13 +93,17 @@ def qualify(root: Path, api: Path, by: Path, agent: Path) -> None:
     env["PATH"] = f"{bin_dir}:{os.defpath}"
     if shutil.which("docker", path=env["PATH"]) != str(docker):
         raise RuntimeError("Docker fixture unavailable")
+    kubectl = bin_dir / "kubectl"
+    kubectl.symlink_to(ROOT / "crates/branchyard/tests/fixtures/native-kubectl")
+    if shutil.which("kubectl", path=env["PATH"]) != str(kubectl):
+        raise RuntimeError("Kubernetes fixture unavailable")
     harness = bin_dir / "fake-acp-agent"
     shutil.copyfile(agent, harness)
     harness.chmod(0o700)
     token = ""
 
     def run(*args: str | Path, refuse: bool = False) -> str:
-        result = subprocess.run(args, env=env, cwd=repo, text=True, capture_output=True, timeout=90)
+        result = subprocess.run(args, env=env, cwd=repo, text=True, capture_output=True, timeout=180)
         if (result.returncode == 0) == refuse:
             error = result.stderr + result.stdout
             if args[:2] == (api, "dev"):
@@ -57,12 +129,17 @@ def qualify(root: Path, api: Path, by: Path, agent: Path) -> None:
         )
         image = "example.test/runtime@sha256:" + "a" * 64
 
-        def task(name: str, refuse: bool) -> str:
+        def task(name: str, refuse: bool, *, kube: bool = False) -> str:
+            provider = (
+                ["agent-sandbox", "--kube-context", "test-context", "--kube-namespace", "branchyard-gvisor"]
+                if kube
+                else ["container"]
+            )
             return run(
                 by,
                 "run",
                 "--provider",
-                "container",
+                *provider,
                 "--image",
                 image,
                 "--harness",
@@ -83,7 +160,8 @@ def qualify(root: Path, api: Path, by: Path, agent: Path) -> None:
         def creation_count() -> int:
             if not calls.exists():
                 return 0
-            return sum(json.loads(line)[2:4] == ["container", "create"] for line in calls.read_text().splitlines())
+            commands = (json.loads(line) for line in calls.read_text().splitlines())
+            return sum(isinstance(args, list) and args[2:4] == ["container", "create"] for args in commands)
 
         if "SandboxPlex" not in denied or "HTTP 403" not in denied or creation_count() != 0:
             raise RuntimeError("Expected a refusal before creation: " + denied.replace(token, "[redacted]")[-600:])
@@ -132,6 +210,84 @@ def qualify(root: Path, api: Path, by: Path, agent: Path) -> None:
         if json.loads(run(api, "sandboxes", "list", "-o", "json"))["leases"] or creation_count() != 2:
             raise RuntimeError("Recovery left a reservation or repeated a launch")
         print("PASS  failed cleanup kept the slot occupied until a fresh process confirmed removal")
+        if native_test is None:
+            return
+
+        # Four slots and ample CPU/memory isolate the storage refusal below.
+        limits = json.loads(policy.read_text())
+        limits.update(providers=["container", "agent-sandbox"], max_concurrent=4, max_storage_mib=256)
+        policy.write_text(json.dumps(limits))
+        run(api, "sandboxes", "policy", "apply", "-f", policy, "--expected-revision", "1")
+        if "HTTP 403" not in task("missing-storage", True) or creation_count() != 2:
+            raise RuntimeError("An uncapped worker could launch under a capped policy")
+        env["BRANCHYARD_SANDBOXPLEX_STORAGE_MIB"] = "128"
+        fault.touch()
+        task("kube", False, kube=True)
+        branch = json.loads(run(by, "explain", "kube", "--json"))
+        reference = branch["launches"][0]["lease"]
+        held = json.loads(run(api, "sandboxes", "list", "-o", "json"))["leases"]
+        if (
+            len(held) != 1
+            or held[0]["id"] != reference["id"]
+            or held[0]["generation"] != reference["generation"]
+            or held[0]["provider"] != "agent-sandbox"
+            or held[0]["storage_mib"] != 128
+            or held[0]["runtime_id"] != "pod-uid"
+            or held[0]["state"] != "active"
+        ):
+            raise RuntimeError("Lost the Kubernetes storage hold or Pod identity during failed teardown")
+        pod = next(
+            obj
+            for key, obj in json.loads((bin_dir / "state.json").read_text())["objects"].items()
+            if key.startswith("pod/")
+        )
+        spec = pod["spec"]
+        resources = spec["containers"][0]["resources"]
+        if (
+            not 0 < spec["activeDeadlineSeconds"] <= 900
+            or any(resources[side]["ephemeral-storage"] != "128Mi" for side in ("requests", "limits"))
+            or token in calls.read_text() + json.dumps(branch)
+        ):
+            raise RuntimeError("Pod limits, lifetime or scheduler credential boundary failed")
+        print("PASS  simulated Kubernetes Pod UID, storage request and limit, deadline and retained hold")
+
+        env["BRANCHYARD_SANDBOXPLEX_STORAGE_MIB"] = "129"
+        if "HTTP 429" not in task("over-storage", True) or creation_count() != 2:
+            raise RuntimeError("A container could exceed the shared storage budget by one MiB")
+        fault.unlink()
+        run(by, "services", "gc")
+        recovered = json.loads(run(api, "sandboxes", "get", reference["id"], "-o", "json"))
+        if (
+            recovered["state"] != "settled"
+            or recovered["receipt"]["runtime_id"] != "pod-uid"
+            or recovered["receipt"]["outcome"] != "destroyed"
+            or json.loads((bin_dir / "state.json").read_text())["objects"]
+        ):
+            raise RuntimeError("Kubernetes recovery did not remove the original runtime and settle its hold")
+        task("after-recovery", False)
+        reference = json.loads(run(by, "explain", "after-recovery", "--json"))["launches"][0]["lease"]
+        settled = json.loads(run(api, "sandboxes", "get", reference["id"], "-o", "json"))
+        if settled["storage_mib"] != 129 or settled["state"] != "settled" or creation_count() != 3:
+            raise RuntimeError("The rejected container could not run after the storage hold was released")
+        print(
+            "PASS  missing storage denied, shared cap enforced across providers, capacity recovered by a fresh process"
+        )
+
+        env.update(
+            BY_TEST_PREBUILT_BINS="1",
+            BY_TEST_PREBUILT_BIN_DIR=str(bin_dir),
+            BRANCHYARD_TEST_SANDBOXPLEX="1",
+            BRANCHYARD_SANDBOXPLEX_STORAGE_MIB="128",
+        )
+        output = run(native_test, "--ignored", "--exact", "sandboxplex::delegated::local_aiplex", "--nocapture")
+        pair = re.search(r"SANDBOXPLEX_LEASES (sbx-[0-9a-f]{64}) (sbx-[0-9a-f]{64})", output)
+        if not pair or pair[1] == pair[2]:
+            raise RuntimeError("Native delegation did not return two distinct reservation IDs")
+        parent, child = [json.loads(run(api, "sandboxes", "get", key, "-o", "json")) for key in pair.groups()]
+        check_pair(parent, child)
+        print("PASS  real scheduler parent and child reservations, two simulated containers and two verified receipts")
+        if json.loads(run(api, "sandboxes", "list", "-o", "json"))["leases"] or token in calls.read_text():
+            raise RuntimeError("Unexpected outstanding reservation or credential exposure after recovery")
     finally:
         run(api, "dev", "stop")
 
@@ -141,9 +297,26 @@ def main() -> None:
     parser.add_argument("--aiplex", type=Path, required=True)
     parser.add_argument("--by", type=Path, default=ROOT / "target/debug/by")
     parser.add_argument("--agent", type=Path, default=ROOT / "target/debug/fake-acp-agent")
+    parser.add_argument(
+        "--extended",
+        action="store_true",
+        help="build and test cross-provider storage and delegation with a compatible AIPlex",
+    )
+    parser.add_argument(
+        "--native-test", type=Path, help="compiled native integration test for delegated runs (implies --extended)"
+    )
     args = parser.parse_args()
+    native_test = args.native_test.resolve() if args.native_test else None
+    if args.extended and native_test is None:
+        native_test = build_native_test()
     with TemporaryDirectory(prefix="sandboxplex-") as tmp:
-        qualify(Path(tmp), args.aiplex.resolve(), args.by.resolve(), args.agent.resolve())
+        qualify(
+            Path(tmp),
+            args.aiplex.resolve(),
+            args.by.resolve(),
+            args.agent.resolve(),
+            native_test=native_test,
+        )
 
 
 if __name__ == "__main__":

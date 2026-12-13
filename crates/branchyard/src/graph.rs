@@ -762,7 +762,8 @@ pub(crate) fn settled(yard: &Yard, name: &str, options: Option<&TaskOptions>) {
 /// its explicit base or its parent's git branch as it is now. `None` if
 /// another engine claimed it first.
 fn start(yard: &Yard, mut record: Record, options: &TaskOptions) -> Result<Option<Record>, Error> {
-    yard.admit_provider(record.provider.as_ref(), options)?;
+    yard.admit_turn(&record, options)?;
+    record.managed_sandbox |= crate::sandboxplex::enabled();
     let store = yard.store();
     let profile = profiles::by_id(&record.info.profile)
         .ok_or_else(|| Error::UnknownHarness(record.info.profile.clone()))?;

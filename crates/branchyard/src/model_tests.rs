@@ -400,6 +400,7 @@ fn build_record_b1(
         cost_session: None,
         session_costs: BTreeMap::new(),
         provider: None,
+        managed_sandbox: false,
         grant: None,
         provision: Some(Provisioning {
             connectors: vec![GrantEntry::parse("flaky:write").expect("grant")],

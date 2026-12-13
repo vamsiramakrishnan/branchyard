@@ -177,7 +177,11 @@ fn lexical(path: &Path) -> std::path::PathBuf {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !out.pop() {
+                // Only an ordinary component cancels a parent. Keep every
+                // unresolved parent on a relative path and stop at a root.
+                if out.file_name().is_some() {
+                    out.pop();
+                } else if !out.has_root() {
                     out.push("..");
                 }
             }
@@ -190,21 +194,74 @@ fn lexical(path: &Path) -> std::path::PathBuf {
 /// A glob: `*` matches any run of characters (within one `/`-separated
 /// component when `paths`), `**` any run across them.
 fn glob(pattern: &str, text: &str, paths: bool) -> bool {
-    fn go(p: &[u8], t: &[u8], paths: bool) -> bool {
-        match p.split_first() {
-            None => t.is_empty(),
-            Some((b'*', rest)) => {
-                let (crosses, rest) = match rest.split_first() {
-                    Some((b'*', after)) => (true, after.strip_prefix(b"/").unwrap_or(after)),
-                    _ => (!paths, rest),
-                };
-                (0..=t.len())
-                    .any(|i| (crosses || !t[..i].contains(&b'/')) && go(rest, &t[i..], paths))
+    let Some((prefix, mut rest)) = pattern.split_once('*') else {
+        return pattern == text;
+    };
+    let Some(text) = text.strip_prefix(prefix) else {
+        return false;
+    };
+
+    // Each star is followed by a run of literal bytes. Fold the slash
+    // after ** into the star, so **/ also matches zero directories.
+    let mut crosses = !paths;
+    let mut runs = Vec::new();
+    loop {
+        if let Some(after) = rest.strip_prefix('*') {
+            crosses = true;
+            rest = after.strip_prefix('/').unwrap_or(after);
+        }
+        let Some((literal, tail)) = rest.split_once('*') else {
+            // The last literal is anchored. A single wildcard (including
+            // the usual src/** and git *) needs no scratch space.
+            let Some(middle) = text.strip_suffix(rest) else {
+                return false;
+            };
+            if runs.is_empty() {
+                return crosses || !middle.contains('/');
             }
-            Some((c, rest)) => t.first() == Some(c) && go(rest, &t[1..], paths),
+            // With unrestricted stars, the earliest occurrence of each
+            // literal always leaves the most room for the next one.
+            if !middle.contains('/') || (crosses && runs.iter().all(|&(wide, _)| wide)) {
+                let mut remaining = middle;
+                for (_, literal) in runs {
+                    let Some((_, tail)) = remaining.split_once(literal) else {
+                        return false;
+                    };
+                    remaining = tail;
+                }
+                return true;
+            }
+            runs.push((crosses, ""));
+            return match_runs(&runs, middle.as_bytes());
+        };
+        // Adjacent stars are a single run with the wider of the two scopes.
+        if !literal.is_empty() {
+            runs.push((crosses, literal));
+            crosses = !paths;
+        }
+        rest = tail;
+    }
+}
+
+/// After each run, reached[i] says whether the glob so far matches the
+/// first i bytes. Extend a star left to right, then move the matches
+/// right to left for each literal byte. Each pair of pattern and text
+/// positions is visited at most once, with no recursive retries.
+fn match_runs(runs: &[(bool, &str)], text: &[u8]) -> bool {
+    let mut reached = vec![false; text.len() + 1];
+    reached[0] = true;
+    for &(crosses, literal) in runs {
+        for (i, &byte) in text.iter().enumerate() {
+            reached[i + 1] |= reached[i] && (crosses || byte != b'/');
+        }
+        for expected in literal.bytes() {
+            for (i, &byte) in text.iter().enumerate().rev() {
+                reached[i + 1] = reached[i] && byte == expected;
+            }
+            reached[0] = false;
         }
     }
-    go(pattern.as_bytes(), text.as_bytes(), paths)
+    reached[text.len()]
 }
 
 /// `policy` as data, for a harness that enforces its own permission rules
@@ -790,6 +847,91 @@ mod tests {
         assert!(
             allow.decide("b", &call("Bash", serde_json::Value::Null)) != PermissionDecision::Allow
         );
+    }
+
+    #[test]
+    fn permission_globs_agree_with_exhaustive_splits_on_small_inputs() {
+        // This deliberately simple oracle only sees the tiny ASCII corpus
+        // below. It tries every possible length for each wildcard.
+        fn reference(pattern: &str, text: &str, paths: bool) -> bool {
+            if let Some(after) = pattern.strip_prefix('*') {
+                let (crosses, rest) = match after.strip_prefix('*') {
+                    Some(tail) => (true, tail.strip_prefix('/').unwrap_or(tail)),
+                    None => (!paths, after),
+                };
+                return (0..=text.len()).any(|n| {
+                    (crosses || !text[..n].contains('/')) && reference(rest, &text[n..], paths)
+                });
+            }
+            match pattern.chars().next() {
+                None => text.is_empty(),
+                Some(c) => text
+                    .strip_prefix(c)
+                    .is_some_and(|tail| reference(&pattern[1..], tail, paths)),
+            }
+        }
+
+        fn words(alphabet: &str, max: usize) -> Vec<String> {
+            let mut all = vec![String::new()];
+            let mut start = 0;
+            for _ in 0..max {
+                let end = all.len();
+                for i in start..end {
+                    for c in alphabet.chars() {
+                        all.push(format!("{}{c}", all[i]));
+                    }
+                }
+                start = end;
+            }
+            all
+        }
+
+        let inputs = words("ab/", 4);
+        for pattern in words("a/*", 6) {
+            for text in &inputs {
+                for paths in [false, true] {
+                    assert_eq!(
+                        glob(&pattern, text, paths),
+                        reference(&pattern, text, paths),
+                        "pattern={pattern:?} text={text:?} paths={paths}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn permission_globs_handle_long_literals_and_ambiguous_runs() {
+        let literal = "é".repeat(32_768);
+        assert!(glob(&literal, &literal, false));
+        assert!(glob(&format!("*{literal}*"), &literal, false));
+        assert!(glob(&"*".repeat(32_768), &literal, true));
+        let pattern = format!("{}*b*é", "*a".repeat(128));
+        let prefix = "a".repeat(512);
+        assert!(!glob(&pattern, &format!("{prefix}é"), false));
+        assert!(glob(&pattern, &format!("{prefix}bé"), true));
+        assert!(!glob(&pattern, &format!("{prefix}/bé"), true));
+        assert!(glob(
+            &format!("**/{pattern}"),
+            &format!("dir/{prefix}bé"),
+            true
+        ));
+        assert!(glob("src/**/é*.rs", "src/éß.rs", true));
+        assert!(glob("src/**/é*.rs", "src/漢/éß.rs", true));
+    }
+
+    #[test]
+    fn unresolved_parents_never_cancel_each_other_without_a_working_directory() {
+        let policy = rules(&[("Edit(src/**)", true)]);
+        let edit = |path: &str| {
+            policy.decide("b", &call("Edit", serde_json::json!({"file_path": path})))
+                == PermissionDecision::Allow
+        };
+        assert!(edit("docs/../src/main.rs"));
+        for depth in 1..=32 {
+            assert!(!edit(&format!("{}src/main.rs", "../".repeat(depth))));
+        }
+        assert_eq!(lexical(Path::new("/../../src")), Path::new("/src"));
     }
 
     /// A relative path rule matches paths under the harness's working

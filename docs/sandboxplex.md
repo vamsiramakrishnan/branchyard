@@ -1,43 +1,83 @@
-# Run a container under an AIPlex compute limit
+# Share sandbox capacity across runners
 
-Use [model access](model-gateway.md#connect-a-repository) to route model calls.
-Use the compute settings below to limit concurrent sandbox allocations.
-These are independent choices. A disconnected container cannot call a remote
-model without an approved path to it.
+AIPlex tracks how many sandboxes a team can run and how much CPU, memory
+and ephemeral storage those sandboxes can reserve together. Branchyard
+starts each runtime, checks its identity and settings, and reports its
+removal. An idle sandbox still consumes capacity.
 
-## Before the first managed run
+Use [model access](model-gateway.md#connect-a-repository) separately for
+model requests. Both managed profiles below require an offline-capable
+harness and a digest-pinned image. A refusal stops the launch.
 
-Use a dedicated scheduler host. You need a trusted Docker daemon, a working
-gVisor installation and an approved [container image](container-sandbox.md)
-pinned by SHA-256. Have the AIPlex administrator apply a
-[SandboxPlex policy](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/sandboxplex.md)
-for this tenant. Confirm that the provider list includes `container`, the
-allowed lifetime covers the turn and the CPU and memory limits fit.
-Keep the scheduler credential outside the repository, mounts and guest home.
-Synchronize clocks on AIPlex, the scheduler and Docker. The image must have
-a shell, `date +%s` and `sleep`. Allow a few seconds of margin before the
-deadline. The entry process can stop up to two seconds early.
+## Pick a profile
 
-## Scope the settings to the runner
+| Profile | What you need | Storage behavior |
+| --- | --- | --- |
+| [Docker](container-sandbox.md) | Trusted local daemon, gVisor `runsc`, networking disabled | With a storage budget, Branchyard sizes five memory-backed mounts and checks their sizes. |
+| [Kubernetes Agent Sandbox](agent-sandbox.md) | Prepared GKE namespace, gVisor, default-deny network policy, operator kubeconfig | A storage budget is required. The Pod requests and limits local ephemeral storage. The kubelet can evict an over-limit Pod. |
 
-Set these variables in the trusted scheduler process. Use an operator token
-file readable only by the scheduler account. Choose the HTTPS origin of
-your deployment. Loopback HTTP is for local tests.
+Use Branchyard 0.9.0 with AIPlex 1.2.0 for storage budgets, managed
+Kubernetes and delegated reservations.
+AIPlex 1.1.0 supports the original Docker profile without storage budgets or delegation.
+Upgrade policy writers, API replicas and schedulers before enabling storage.
+Drain old reservations before switching modes. Keep managed runners separate
+from standalone hosts.
+
+## Configure a team budget
+
+Ask an administrator to set the [SandboxPlex policy](https://github.com/vamsiramakrishnan/aiplex/blob/main/docs/sandboxplex.md)
+for the scheduler's tenant. This example lets one scheduler run a pair of
+default sandboxes, each with one CPU, 1024 MiB of memory and 256 MiB
+of scratch space. A Docker container and a Kubernetes Pod share this budget.
+
+```json
+{
+  "providers": ["container", "agent-sandbox"],
+  "max_concurrent": 2,
+  "max_per_actor": 2,
+  "max_cpu_millis": 2000,
+  "max_memory_mib": 2048,
+  "max_storage_mib": 512,
+  "max_lifetime_seconds": 900
+}
+```
+
+Save the policy as `policy.json`. For a new tenant, run
+`aiplex sandboxes policy apply -f policy.json --expected-revision 0`.
+For an existing tenant, first read `aiplex sandboxes policy get`, preserve
+its image and egress restrictions, and use the revision you reviewed.
+
+## Configure the runner
+
+Set these variables in the trusted scheduler process. Use an HTTPS origin
+and a private token file readable only by the scheduler account. Keep the
+file outside the repository, mounts and guest home. Numeric loopback HTTP
+is available for local tests.
 
 ```bash
 export BRANCHYARD_SANDBOXPLEX_URL=https://aiplex.example.com
 export BRANCHYARD_SANDBOXPLEX_TOKEN_FILE=/run/secrets/scheduler-token
 export BRANCHYARD_SANDBOXPLEX_LIFETIME_SECONDS=900
+export BRANCHYARD_SANDBOXPLEX_STORAGE_MIB=256
 ```
 
-Select the container provider and supply your approved digest-pinned image.
-Use an offline-capable harness for the isolated profile. A policy refusal
-must leave the task unstarted. Investigate the refusal rather than falling
-back to a host process.
+The storage value applies to each allocation. To keep the original Docker
+volumes, omit both the storage variable and the policy's storage limit. If
+only one side asks for storage accounting, the request fails. Storage here
+means reserved space. AIPlex leaves measured usage and charges unknown
+unless it receives separate evidence.
 
-For example, with an offline ACP harness installed in the image, set
-`IMAGE` to its full registry reference including the SHA-256 digest and
-`HARNESS` to the executable path inside the image. Run this in a Git repository.
+Synchronize clocks across AIPlex, the scheduler and the execution hosts.
+Provide a shell, `date +%s` and `sleep` in the approved image. The entry
+process uses the absolute deadline and can stop up to two seconds early.
+Allow for scheduling, copying and cleanup in your time and storage limits.
+
+## Run a turn
+
+Set `IMAGE` to an approved registry reference including its SHA-256 digest.
+Set `HARNESS` to an offline ACP executable in that image. Run one of these
+commands in a Git repository. The harness profile below selects the ACP
+protocol. The supplied command must work with networking disabled.
 
 ```bash
 by run --provider container --image "$IMAGE" --harness gemini-cli \
@@ -45,30 +85,51 @@ by run --provider container --image "$IMAGE" --harness gemini-cli \
 by explain review
 ```
 
-The default container uses one CPU and 1024 MiB. The managed profile
-requires gVisor, networking disabled and no child delegation. Remove all
-three environment variables to return a standalone runner to its previous
-configuration once outstanding work has been cleaned up.
+For Kubernetes, select a prepared context and namespace. The managed
+profile uses a fresh Sandbox per turn. Remove warm pool, bucket mount,
+credential sidecar, gateway and additional egress settings from this runner.
 
-## Inspect the result
+```bash
+by run --provider agent-sandbox --image "$IMAGE" \
+  --kube-context "$CONTEXT" --kube-namespace "$NAMESPACE" \
+  --harness gemini-cli --command "$HARNESS" --name verify "Check the tests"
+by explain verify
+```
 
-Use `by explain BRANCH` to inspect the branch and its recorded activity.
-Use `aiplex sandboxes list` to investigate capacity held by the tenant and
-`aiplex sandboxes get LEASE_ID` for one reservation. If the runner lost
-contact with Docker, confirm the runtime's actual state before asking an
-administrator to reconcile. See [ownership and recovery](aiplex-boundary.md).
+## Delegate from a running parent
 
-A candidate may be ready for review while its runtime still needs cleanup.
-On the owning runner, inspect `by services --kind sandbox --all` and use
-`by services gc` to retry cleanup of expired or abandoned services. This
-applies to all eligible services in the registry. Recheck the reservation.
+Enable [delegation](delegation.md) on the parent. Use the same scheduler's
+Rust `Yard` to spawn a child after the parent runtime starts. Wait for the
+child before ending the parent turn. The scheduler supplies the verified
+parent ID and generation. A saved branch name, an environment variable or
+another scheduler opening the same repository cannot supply that authority.
+The guest never needs the AIPlex operator token.
 
-If the reservation reply was lost, search outstanding leases for the attempt
-ID from the scheduler error. AIPlex may have reserved capacity even though
-the runner never received permission to launch. If only the final settlement
-reply was lost, the local ownership receipt allows cleanup to be retried.
+Each child needs a separate slot and an independent destruction receipt.
+Its provider and image match the parent. The scheduler shortens the child
+deadline to fit the parent's remaining time. AIPlex checks all direct
+children together against the parent and counts every allocation against
+the tenant. Branchyard currently inherits the full parent resource profile,
+so only one equal-sized direct child can run at a time. A second child can
+start once the first has settled. Managed forks and reincarnations are
+refused.
 
-Keep standalone runners separate from the managed fleet. Local configuration
-is an opt-in mechanism. Enforce the use of approved runners through your
-infrastructure permissions. A user who can launch arbitrary host processes
-can always bypass a voluntary scheduler.
+## Investigate a refusal or interrupted cleanup
+
+| Observation | Check |
+| --- | --- |
+| HTTP 403 | Check provider, image, network policy, storage mode and live parent authority. |
+| HTTP 409 | Compare the attempt and generation with the current lease. Do not reuse an attempt with different limits. |
+| HTTP 429 | Run `aiplex sandboxes list`. Check all capacity limits, including holds from other runners. |
+| Branch ready, lease still open | Inspect `by services --kind sandbox --all`. On the owning runner, `by services gc` retries cleanup for all eligible services. |
+
+Use `by explain BRANCH` for the reservation ID and
+`aiplex sandboxes get LEASE_ID` for its current state. A failed reservation
+reply can leave an unclaimed hold. Search the outstanding leases for the
+attempt ID in the error. If a Kubernetes create may have succeeded but
+the Pod UID is unknown, confirm the actual runtime state and follow
+[reconciliation](aiplex-boundary.md). Expiry alone never returns a slot.
+Keep the original issuer and credentials available for cleanup.
+
+Use infrastructure permissions to restrict placement to approved runners.
+A user who can start arbitrary host processes can bypass a voluntary scheduler.

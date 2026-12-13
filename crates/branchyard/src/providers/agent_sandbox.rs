@@ -160,7 +160,7 @@ impl ProviderKind for AgentSandboxOptions {
             record,
             fence,
             plan,
-            self.open(yard)?,
+            branchyard_sandbox::traced(self.name(), self.provider(yard, Some((record, fence)))?),
             spec,
             &self.pass_env,
         )
@@ -169,7 +169,20 @@ impl ProviderKind for AgentSandboxOptions {
         Some(native::recover(self, yard, record, sandbox))
     }
     fn open_untraced(&self, yard: &Yard) -> Result<Arc<dyn SandboxProvider>, String> {
-        branchyard_agent_sandbox::AgentSandboxProvider::new(
+        self.provider(yard, None)
+    }
+    fn destroy(&self, yard: &Yard, sandbox: &str) -> Result<String, String> {
+        native::destroy(self, yard, sandbox)
+    }
+}
+
+impl AgentSandboxOptions {
+    fn provider(
+        &self,
+        yard: &Yard,
+        turn: Option<(&Record, &Fence)>,
+    ) -> Result<Arc<dyn SandboxProvider>, String> {
+        let mut provider = branchyard_agent_sandbox::AgentSandboxProvider::new(
             self.config_with(
                 store_volume(yard),
                 yard_egress(yard),
@@ -178,10 +191,13 @@ impl ProviderKind for AgentSandboxOptions {
             ),
             native::state_dir(yard, &self.key()),
         )
-        .map(|provider| Arc::new(provider) as Arc<dyn SandboxProvider>)
-        .map_err(|error| error.to_string())
-    }
-    fn destroy(&self, yard: &Yard, sandbox: &str) -> Result<String, String> {
-        native::destroy(self, yard, sandbox)
+        .map_err(|error| error.to_string())?;
+        if let Some(host) = crate::sandboxplex::Host::open(yard, "agent-sandbox", turn)? {
+            if let Some(mib) = host.storage_mib {
+                provider = provider.with_storage_mib(mib);
+            }
+            provider = provider.with_admission(Arc::new(host));
+        }
+        Ok(Arc::new(provider))
     }
 }

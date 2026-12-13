@@ -10,8 +10,12 @@ use branchyard_testkit::{MockHttp, Response};
 
 use super::*;
 
+#[path = "sandboxplex/delegated.rs"]
+mod delegated;
+
 const URL: &str = "BRANCHYARD_SANDBOXPLEX_URL";
 const TOKEN: &str = "BRANCHYARD_SANDBOXPLEX_TOKEN_FILE";
+const STORAGE: &str = "BRANCHYARD_SANDBOXPLEX_STORAGE_MIB";
 const LIFETIME: &str = "BRANCHYARD_SANDBOXPLEX_LIFETIME_SECONDS";
 
 struct Settings;
@@ -27,11 +31,16 @@ impl Settings {
         env::set_var(LIFETIME, "900");
         Self
     }
+
+    // This fixture holds the same exclusive environment lock until Drop.
+    fn with_storage(&self, value: &str) {
+        env::set_var(STORAGE, value);
+    }
 }
 
 impl Drop for Settings {
     fn drop(&mut self) {
-        for name in [URL, TOKEN, LIFETIME] {
+        for name in [URL, TOKEN, LIFETIME, STORAGE] {
             env::remove_var(name);
         }
     }
@@ -108,12 +117,10 @@ fn refuses_host_fallback_and_invalid_or_denied_reservations_before_create() {
         Response::json(200, &lease)
     });
     let _settings = Settings::for_url(&f, &server.url());
-    for invalid in [f.options(), delegating(options.clone())] {
-        assert!(matches!(
-            f.yard.task("forbidden").options(invalid).run(),
-            Err(Error::Denied(_))
-        ));
-    }
+    assert!(matches!(
+        f.yard.task("forbidden").options(f.options()).run(),
+        Err(Error::Denied(_))
+    ));
     assert!(calls(&bin).is_empty());
     let token = PathBuf::from(env::var_os(TOKEN).unwrap());
     fs::set_permissions(&token, fs::Permissions::from_mode(0o644)).unwrap();
@@ -312,4 +319,49 @@ fn rejects_a_stale_activation_or_revoked_command_and_still_destroys_the_runtime(
         );
         server.finish();
     }
+}
+
+#[test]
+fn requires_positive_storage_and_exact_reservation_before_launch() {
+    let (_serial, f, bin, options) = fixture(Native::Container);
+    let index = AtomicUsize::new(0);
+    let server = MockHttp::start(move |request| {
+        assert_eq!(request.path, "/api/v1/sandboxes/reserve");
+        let mut lease = reservation(request.json());
+        assert_eq!(lease["storage_mib"], 128);
+        match index.fetch_add(1, Ordering::SeqCst) {
+            0 => lease["storage_mib"] = Value::Null,
+            1 => lease["storage_mib"] = json!(129),
+            2 => lease["provider"] = json!("agent-sandbox"),
+            3 => lease["parent_generation"] = json!(1),
+            _ => unreachable!(),
+        }
+        Response::json(200, &lease)
+    });
+    let settings = Settings::for_url(&f, &server.url());
+    for (n, value) in ["", "0", "-1", "1Mi", "4294967296"].iter().enumerate() {
+        settings.with_storage(value);
+        let reason = failed_turn(&f, options.clone(), &format!("invalid-{n}"));
+        assert!(reason.contains(STORAGE), "{reason}");
+    }
+    assert!(server.requests().is_empty());
+    settings.with_storage("128");
+    for n in 0..4 {
+        let reason = failed_turn(&f, options.clone(), &format!("mismatch-{n}"));
+        assert!(reason.contains("mismatched"), "{reason}");
+    }
+    assert_eq!(server.requests().len(), 4);
+    assert!(calls(&bin).iter().all(|call| call[3] != "create"));
+    server.finish();
+}
+
+#[test]
+fn managed_kubernetes_requires_storage_before_contacting_either_service() {
+    let (_serial, f, bin, options) = fixture(Native::Gke(AgentSandboxRuntime::Gvisor));
+    let server = MockHttp::start(|_| panic!("missing storage reached the issuer"));
+    let _settings = Settings::for_url(&f, &server.url());
+    let reason = failed_turn(&f, options, "missing-storage");
+    assert!(reason.contains(STORAGE), "{reason}");
+    assert!(calls(&bin).is_empty());
+    server.finish();
 }

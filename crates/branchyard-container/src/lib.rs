@@ -5,14 +5,13 @@
 //! selected runtime never permits a fallback to another runtime.
 #![warn(missing_docs)]
 
-mod admission;
 mod config;
 mod docker;
 mod provider;
 mod receipt;
 mod verify;
 
-pub use admission::{Admission, Grant};
+pub use branchyard_sandbox::{Admission, Grant};
 pub use config::{Config, Network, Runtime};
 pub use provider::{validate_spec, ContainerProvider};
 

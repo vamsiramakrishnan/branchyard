@@ -20,6 +20,8 @@ pub(crate) struct Receipt {
     pub image_id: String,
     pub cpus: u8,
     pub memory: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_mib: Option<u32>,
     pub config: Config,
     pub id: Option<String>,
     pub volumes: Vec<String>,
@@ -33,10 +35,7 @@ impl Receipt {
     pub fn init_script(&self) -> String {
         match &self.grant {
             None => "exec tail -f /dev/null".into(),
-            Some(grant) => format!(
-                "now=$(date +%s) || exit 1; left=$(({} - now)); [ \"$left\" -gt 0 ] && exec sleep \"$left\"",
-                (grant.expires_ms / 1000).saturating_sub(1)
-            ),
+            Some(grant) => grant.init_script(),
         }
     }
 

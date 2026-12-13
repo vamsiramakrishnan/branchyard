@@ -187,8 +187,16 @@ fn hung_up(stream: &UnixStream) -> bool {
 /// tool calls fail too from then on (Claude Code reports `Tool permission
 /// request failed: AbortError: Stream closed`).
 fn engine_gone(branch: &str, socket: &Path, error: &io::Error) -> Error {
-    match error.kind() {
-        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound => Error::State(format!(
+    // A restricted client can fail to open a Unix socket before connect
+    // even looks up its path. Give restart advice only with independent
+    // evidence that the endpoint disappeared. Preserve an actual denial.
+    let gone = matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+    ) || (error.kind() == io::ErrorKind::PermissionDenied
+        && matches!(socket.try_exists(), Ok(false)));
+    if gone {
+        Error::State(format!(
             "the Branchyard engine running {branch}'s turn has stopped (nothing listens at {}): \
              this turn can no longer delegate, and its tool calls are no longer answered \
              (Claude Code reports them as `Tool permission request failed: AbortError: Stream \
@@ -197,11 +205,12 @@ fn engine_gone(branch: &str, socket: &Path, error: &io::Error) -> Error {
              \"<prompt>\"` continues this session, starting with a note of what happened and \
              where its children are",
             socket.display()
-        )),
-        _ => Error::State(format!(
+        ))
+    } else {
+        Error::State(format!(
             "could not reach the engine at {}: {error}",
             socket.display()
-        )),
+        ))
     }
 }
 
@@ -285,6 +294,22 @@ impl Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_denied_alone_is_not_a_stopped_engine() {
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        let present = engine_gone("turn", Path::new("."), &denied).to_string();
+        assert!(present.contains("could not reach the engine"), "{present}");
+        assert!(!present.contains("has stopped"), "{present}");
+
+        let missing = engine_gone(
+            "turn",
+            Path::new("/nonexistent/branchyard/broker.sock"),
+            &denied,
+        )
+        .to_string();
+        assert!(missing.contains("by send turn"), "{missing}");
+    }
 
     /// The battery's crash scenario: after the engine was killed, every
     /// in-harness `by` failed with no word of why.

@@ -68,6 +68,11 @@ const ERRORS_MAX: usize = 20;
 /// Errors of the closest alternative shown when none of `anyOf` or `oneOf`
 /// matches.
 const CLOSEST_SHOWN: usize = 2;
+/// Bound both parsing and compiled size: a short counted repetition can
+/// describe a large automaton. Repeated uses of a pattern share one slot.
+const PATTERN_BYTES_MAX: usize = 65_536;
+const PATTERNS_MAX: usize = 64;
+const PATTERN_COMPILED_BYTES_MAX: usize = 1_048_576;
 
 /// Where a schema is declared: it names the root in a refusal, says who
 /// refuses, and decides whether `format` is an annotation.
@@ -299,12 +304,28 @@ fn check_schema(
         let text = pattern
             .as_str()
             .ok_or_else(|| format!("{at}.pattern must be a string"))?;
-        let regex = Regex::new(text).map_err(|e| {
-            format!(
-                "{at}.pattern is not a valid regular expression: {}",
-                regex_error(&e)
-            )
-        })?;
+        if text.len() > PATTERN_BYTES_MAX {
+            return Err(format!(
+                "{at}.pattern exceeds the limit of {PATTERN_BYTES_MAX} bytes"
+            ));
+        }
+        if patterns.contains_key(text) {
+            return Ok(());
+        }
+        if patterns.len() >= PATTERNS_MAX {
+            return Err(format!(
+                "{at}.pattern exceeds the limit of {PATTERNS_MAX} distinct patterns per schema"
+            ));
+        }
+        let regex = regex::RegexBuilder::new(text)
+            .size_limit(PATTERN_COMPILED_BYTES_MAX)
+            .build()
+            .map_err(|e| {
+                format!(
+                    "{at}.pattern is not a valid regular expression: {}",
+                    regex_error(&e)
+                )
+            })?;
         patterns.insert(text.to_owned(), regex);
     }
     Ok(())
@@ -1035,6 +1056,95 @@ mod tests {
             refused(json!({"properties": {"id": {"pattern": "(ab"}}})),
             "$.properties.id.pattern is not a valid regular expression: unclosed group"
         );
+    }
+
+    #[test]
+    fn pattern_budgets_apply_at_declaration_and_count_distinct_patterns() {
+        // Whitespace in free-spacing mode costs source bytes but no states.
+        let limit = format!("(?x){}", " ".repeat(PATTERN_BYTES_MAX - 4));
+        assert!(JsonSchema::new(json!({"pattern": limit})).is_ok());
+        let over = format!("{limit}x");
+        for dialect in [Dialect::Map, Dialect::Contract, Dialect::Kind] {
+            let err =
+                JsonSchema::declared(json!({"properties": {"id": {"pattern": over}}}), dialect)
+                    .unwrap_err();
+            assert_eq!(
+                err,
+                format!(
+                    "{}.properties.id.pattern exceeds the limit of {PATTERN_BYTES_MAX} bytes",
+                    dialect.root()
+                )
+            );
+        }
+        let large = refused(json!({"pattern": "a{1000000}"}));
+        assert!(
+            large.contains(&PATTERN_COMPILED_BYTES_MAX.to_string()),
+            "{large}"
+        );
+        let mut alternatives: Vec<_> = (0..PATTERNS_MAX)
+            .map(|n| json!({"pattern": format!("^{n}$")}))
+            .collect();
+        alternatives.push(alternatives[0].clone());
+        let schema = JsonSchema::new(json!({"anyOf": alternatives})).unwrap();
+        assert_eq!(schema.patterns.len(), PATTERNS_MAX);
+        assert!(schema.accepts(&json!("0")));
+        alternatives.push(json!({"pattern": "new"}));
+        assert_eq!(
+            refused(json!({"anyOf": alternatives})),
+            format!("$.anyOf[{}].pattern exceeds the limit of {PATTERNS_MAX} distinct patterns per schema", PATTERNS_MAX + 1)
+        );
+    }
+
+    #[test]
+    fn nested_repetition_handles_long_matches_and_near_misses() {
+        let text = "a".repeat(64 * 1024);
+        for pattern in ["^(a+)+$", "^(a|aa)+$", "^([ab]*)*$"] {
+            let schema = JsonSchema::new(json!({"pattern": pattern})).unwrap();
+            assert!(schema.accepts(&json!(text)));
+            let errors = schema.validate(&json!(format!("{text}x")));
+            assert_eq!(errors.len(), 1);
+            assert!(errors[0].len() < 160);
+        }
+    }
+
+    #[test]
+    fn seeded_pattern_corpus_round_trips_literals_and_refuses_malformed_patterns() {
+        use branchyard_support::rng::SplitMix64;
+
+        let mut rng = SplitMix64::new(0xba5e_d00d);
+        let alphabet = "abc0[](){}^$*?+\\|.\n\t\0/é漢🦀"
+            .chars()
+            .collect::<Vec<_>>();
+        let malformed = ["(", "[", "\\", "(?=", "(?P<"];
+        for case in 0..512 {
+            let literal: String = (0..rng.below_or_at(32))
+                .map(|_| alphabet[rng.below(alphabet.len() as u64) as usize])
+                .collect();
+            // Exercise raw syntax as well as the known-good and known-bad
+            // cases below. Tiny expressions should agree with the engine.
+            let raw = JsonSchema::new(json!({"pattern": literal}));
+            match Regex::new(&literal) {
+                Ok(regex) => assert_eq!(
+                    raw.unwrap().accepts(&json!(literal)),
+                    regex.is_match(&literal),
+                    "case {case}: {literal:?}"
+                ),
+                Err(_) => assert!(raw.is_err(), "case {case}: {literal:?}"),
+            }
+            let pattern = format!(r"\A{}\z", regex::escape(&literal));
+            let schema = JsonSchema::new(json!({"pattern": pattern})).unwrap();
+            assert!(schema.accepts(&json!(literal)), "case {case}");
+            assert!(
+                !schema.accepts(&json!(format!("{literal}x"))),
+                "case {case}"
+            );
+            let bad = format!("{pattern}{}", malformed[case % malformed.len()]);
+            let err = refused(json!({"items": {"pattern": bad}}));
+            assert!(
+                err.starts_with("$.items.pattern is not a valid regular expression:"),
+                "case {case}: {err}"
+            );
+        }
     }
 
     #[test]

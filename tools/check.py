@@ -234,6 +234,7 @@ STEPS = (
     Step("test_artifact_bootstrap", "controls", (PY, "tests/test_artifact_bootstrap.py")),
     Step("test_artifacts", "controls", (PY, "tests/test_artifacts.py")),
     Step("test_artifact_previews", "controls", (PY, "tests/test_artifact_previews.py")),
+    Step("test_qualify_console", "controls", (PY, "tests/test_qualify_console.py")),
     Step("test_console_fixtures", "controls", (PY, "tests/test_console_fixtures.py")),
     Step("test_knowledge_evidence", "controls", (PY, "tests/test_knowledge_evidence.py")),
     Step("test_knowledge_analysis", "controls", (PY, "tests/test_knowledge_analysis.py")),
@@ -250,6 +251,7 @@ STEPS = (
     Step("test_qualify_score", "controls", (PY, "tests/test_qualify_score.py")),
     # The AIPlex qualification script's pure parts; the run itself needs both real binaries and is not in CI.
     Step("test_qualify_aiplex", "controls", (PY, "tests/test_qualify_aiplex.py")),
+    Step("test_qualify_sandboxplex", "controls", (PY, "tests/test_qualify_sandboxplex.py")),
     Step("test_scion", "controls", (PY, "tools/test_scion.py", "--qualified")),
     Step("check_scion_compatibility", "controls", (PY, "tools/check_scion_compatibility.py")),
     Step("test_distribution", "controls", (PY, "tests/test_distribution.py")),

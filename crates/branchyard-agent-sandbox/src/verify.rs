@@ -58,10 +58,7 @@ pub(crate) fn namespace(control: &Control) -> Result<Target, ProviderError> {
             && text(&policy, "/metadata/labels/branchyard-config")? == fingerprint,
         "default deny policy has foreign ownership",
     )?;
-    check(
-        policy.get("spec") == Some(&json!({"podSelector":{},"policyTypes":["Ingress","Egress"]})),
-        "default deny policy has drifted",
-    )?;
+    default_deny(&policy)?;
     let anetd = control
         .get("daemonset", "anetd", Some("kube-system"))?
         .ok_or_else(|| runtime_error("GKE Dataplane V2 anetd is missing"))?;
@@ -105,6 +102,15 @@ pub(crate) fn namespace(control: &Control) -> Result<Target, ProviderError> {
         namespace_uid: uid(&namespace)?.to_owned(),
         runtime_class_uid: uid(&runtime)?.to_owned(),
     })
+}
+
+fn default_deny(policy: &Value) -> Result<(), ProviderError> {
+    check(
+        policy.pointer("/metadata/deletionTimestamp").is_none()
+            && policy.get("spec")
+                == Some(&json!({"podSelector":{},"policyTypes":["Ingress","Egress"]})),
+        "default deny policy has drifted",
+    )
 }
 
 pub(crate) fn namespace_uid(control: &Control) -> Result<String, ProviderError> {
@@ -178,6 +184,9 @@ pub(crate) fn sandbox(object: &Value, receipt: &Receipt) -> Result<String, Provi
 /// held to the specification; every other field is the controller's.
 fn sandbox_spec(object: &Value, receipt: &Receipt) -> Result<(), ProviderError> {
     let expected = manifest::sandbox(receipt);
+    if receipt.managed() {
+        managed_resources(&object["spec"]["podTemplate"]["spec"])?;
+    }
     match receipt.pooled {
         None => subset(&expected["spec"], &object["spec"], "Sandbox.spec"),
         Some(_) => subset(
@@ -371,14 +380,15 @@ fn selects_other_owner(item: &Value, receipt: &Receipt) -> bool {
 // another selector also grants this Pod access. Permit only the one exact
 // receipt-bound egress policy (the open one under `unrestricted`, the scoped
 // one under `deny` with a gateway, hosts or a tool store), or policies
-// selecting a different owner. The same holds for GKE FQDN policies, which
-// are read only when this allocation has one (the cluster may not have the
-// API otherwise).
-pub(crate) fn network(
-    control: &Control,
-    receipt: &Receipt,
-    sandbox_uid: &str,
-) -> Result<(), ProviderError> {
+// selecting a different owner. A managed reservation additionally checks
+// every served FQDN policy, including when it has no policy of its own.
+pub(crate) fn network(control: &Control, receipt: &Receipt) -> Result<(), ProviderError> {
+    let sandbox_uid = || {
+        receipt
+            .sandbox_uid
+            .as_deref()
+            .ok_or_else(|| runtime_error("missing Sandbox UID for egress policy"))
+    };
     let list = control
         .get_here("networkpolicies", "")?
         .ok_or_else(|| runtime_error("cannot list namespace network policies"))?;
@@ -387,8 +397,11 @@ pub(crate) fn network(
         .and_then(Value::as_array)
         .ok_or_else(|| runtime_error("invalid network policy list"))?;
     let mut own_allow_seen = false;
+    let mut deny_seen = false;
     for item in items {
         if text(item, "/metadata/name")? == "branchyard-default-deny" {
+            default_deny(item)?;
+            deny_seen = true;
             continue;
         }
         if selects_other_owner(item, receipt) {
@@ -398,7 +411,7 @@ pub(crate) fn network(
             && item.pointer("/metadata/name").and_then(Value::as_str)
                 == Some(&receipt.resource_name())
         {
-            policy(item, receipt, sandbox_uid)?;
+            policy(item, receipt, sandbox_uid()?)?;
             own_allow_seen = true;
         } else {
             return Err(runtime_error(
@@ -406,11 +419,13 @@ pub(crate) fn network(
             ));
         }
     }
+    check(deny_seen, "default deny policy disappeared")?;
     check(
         !receipt.target.has_policy() || own_allow_seen,
         "the allocation's egress policy is missing",
     )?;
-    if !receipt.target.has_fqdn_policy() {
+    let own_fqdn = receipt.target.has_fqdn_policy();
+    if !(own_fqdn || receipt.managed() && control.has_fqdn_api()?) {
         return Ok(());
     }
     let list = control
@@ -425,9 +440,11 @@ pub(crate) fn network(
         if selects_other_owner(item, receipt) {
             continue;
         }
-        if item.pointer("/metadata/name").and_then(Value::as_str) == Some(&receipt.resource_name())
+        if own_fqdn
+            && item.pointer("/metadata/name").and_then(Value::as_str)
+                == Some(&receipt.resource_name())
         {
-            fqdn_policy(item, receipt, sandbox_uid)?;
+            fqdn_policy(item, receipt, sandbox_uid()?)?;
             own_fqdn_seen = true;
         } else {
             return Err(runtime_error(
@@ -436,7 +453,7 @@ pub(crate) fn network(
         }
     }
     check(
-        own_fqdn_seen,
+        !own_fqdn || own_fqdn_seen,
         "the allocation's FQDN egress policy is missing",
     )
 }
@@ -473,6 +490,37 @@ fn without_gcsfuse(pod: &Value) -> Value {
         }
     }
     pod
+}
+
+fn managed_resources(spec: &Value) -> Result<(), ProviderError> {
+    // The subset comparison permits harmless API defaults. These extra
+    // fields could instead schedule unreserved devices or override the
+    // container's limits or kubelet's disk accounting.
+    check(
+        spec.get("resources").is_none()
+            && spec.get("resourceClaims").is_none()
+            && spec["volumes"].as_array().is_some_and(|volumes| {
+                volumes
+                    .iter()
+                    .all(|v| v.pointer("/emptyDir/medium").is_none_or(|m| m == ""))
+            }),
+        "managed Pod gained a resource override or a non-disk emptyDir",
+    )?;
+    let runtime = &spec["containers"][0];
+    check(
+        ["startupProbe", "livenessProbe", "readinessProbe"]
+            .iter()
+            .all(|probe| runtime[*probe].get("exec").is_none()),
+        "managed Pod gained a probe command",
+    )?;
+    let resources = &runtime["resources"];
+    check(
+        resources.get("claims").is_none()
+            && ["requests", "limits"]
+                .iter()
+                .all(|kind| resources[*kind].as_object().is_some_and(|r| r.len() == 3)),
+        "managed Pod gained unreserved resources",
+    )
 }
 
 pub(crate) fn pod(
@@ -513,6 +561,9 @@ pub(crate) fn pod(
     let expected = &expected["spec"]["podTemplate"]["spec"];
     subset(expected, &object["spec"], "Pod.spec")?;
     let spec = &object["spec"];
+    if receipt.managed() {
+        managed_resources(spec)?;
+    }
     for key in ["hostNetwork", "hostPID", "hostIPC", "shareProcessNamespace"] {
         check(
             spec.get(key).is_none_or(|v| v == false),
@@ -734,10 +785,16 @@ fn subset(expected: &Value, actual: &Value, path: &str) -> Result<(), ProviderEr
             "Pod gained an unexpected runtime toleration",
         ),
         // Kubernetes quantities canonicalize, e.g. 1024Mi to 1Gi.
-        (Value::String(expected), Value::String(actual)) if path.ends_with(".memory") => check(
-            memory(expected).is_some() && memory(expected) == memory(actual),
-            &format!("{path} differs from the requested memory"),
-        ),
+        (Value::String(expected), Value::String(actual))
+            if path.ends_with(".memory")
+                || path.ends_with(".ephemeral-storage")
+                || path.ends_with(".sizeLimit") =>
+        {
+            check(
+                memory(expected).is_some() && memory(expected) == memory(actual),
+                &format!("{path} differs from the requested byte quantity"),
+            )
+        }
         (Value::String(expected), Value::String(actual)) if path.ends_with(".cpu") => check(
             cpu(expected).is_some() && cpu(expected) == cpu(actual),
             &format!("{path} differs from the requested CPU"),
@@ -751,6 +808,8 @@ fn subset(expected: &Value, actual: &Value, path: &str) -> Result<(), ProviderEr
 
 fn memory(value: &str) -> Option<u64> {
     for (suffix, multiplier) in [
+        ("Pi", 1u64 << 50),
+        ("Ti", 1u64 << 40),
         ("Gi", 1u64 << 30),
         ("Mi", 1u64 << 20),
         ("Ki", 1u64 << 10),

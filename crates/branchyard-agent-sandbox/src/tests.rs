@@ -1680,3 +1680,5 @@ fn the_pool_size_is_bounded_and_a_zero_is_no_pool() {
     target.validate().unwrap();
     assert_eq!(target.pool_size(), None);
 }
+
+mod managed;

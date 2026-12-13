@@ -198,6 +198,7 @@ pub(crate) fn new_record(store: &crate::state::Store, new: NewBranch<'_>) -> Res
         cost_session: None,
         session_costs: Default::default(),
         provider: new.provider,
+        managed_sandbox: crate::sandboxplex::enabled(),
         grant: new.grant,
         provision: new.provision,
         bindings: Vec::new(),
@@ -442,8 +443,8 @@ fn new_home_private(options: &TaskOptions) -> bool {
 }
 
 /// The grant for a branch the caller starts: the envelope and any seats,
-/// with nothing imposed by a parent. Checks that the MCP server can be
-/// found first, and that the seats are a tree whose provisioning can be
+/// with nothing imposed by a parent. Check that a reachable MCP server
+/// exists when needed and that the seats are a tree whose provisioning can be
 /// honored when the branch's home is `private`.
 fn root_grant(options: &TaskOptions, private: bool) -> Result<Option<Grant>, Error> {
     let Some(envelope) = &options.delegation else {
@@ -452,7 +453,9 @@ fn root_grant(options: &TaskOptions, private: bool) -> Result<Option<Grant>, Err
         }
         return Ok(None);
     };
-    crate::projection::tools(options)?;
+    if !crate::sandboxplex::enabled() {
+        crate::projection::tools(options)?;
+    }
     if let Some(seats) = &options.seats {
         seats.validate()?;
         seats.check_provisioning(private)?;
@@ -1279,7 +1282,8 @@ fn prepare(
     if !wake && options.provider.is_some() {
         record.provider = options.provider.clone();
     }
-    yard.admit_provider(record.provider.as_ref(), options)?;
+    yard.admit_turn(&record, options)?;
+    record.managed_sandbox |= crate::sandboxplex::enabled();
     // A branch started with the opt-out keeps it for its later turns.
     let inherited;
     let options = match record.unapproved_tools && !options.unapproved_tools {
@@ -1428,7 +1432,9 @@ fn prepare(
     )?;
     // A delegated child keeps the envelope and seats its parent gave it.
     if let (Some(envelope), 0) = (&options.delegation, record.info.depth) {
-        crate::projection::tools(options)?;
+        if !crate::sandboxplex::enabled() {
+            crate::projection::tools(options)?;
+        }
         if let Some(seats) = &options.seats {
             seats.validate()?;
             seats.check_provisioning(record.home.is_some())?;
@@ -1557,6 +1563,7 @@ pub(crate) fn fork(
     }
     let store = yard.store();
     let parent = store.read(name)?;
+    crate::sandbox_delegation::check_fork(&parent)?;
     // At a checkpoint: its commit, and what the parent's events say of it.
     let checkpoint = match at {
         Some(turn) => {
@@ -1841,6 +1848,7 @@ pub(crate) fn reincarnate_with(
     }
     let store = yard.store();
     let parent = store.read(name)?;
+    crate::sandbox_delegation::check_fork(&parent)?;
     let candidate = match (parent.info.candidate.clone(), how.from_base) {
         (Some(candidate), _) => Some(candidate),
         (None, true) => None,

@@ -71,21 +71,13 @@ impl ProviderKind for ContainerOptions {
         fence: &Fence,
         plan: &SandboxPlan,
     ) -> Result<Placement, String> {
-        if crate::sandboxplex::enabled() {
-            if record.grant.is_some() || record.info.parent.is_some() {
-                return Err("SandboxPlex does not accept delegated branches".into());
-            }
-            crate::sandboxplex::Host(yard.root.clone())
-                .prepare()
-                .map_err(|error| error.to_string())?;
-        }
         let spec = self.spec(&sandbox_name(&record.info.name)?);
         Placement::exec_copied(
             yard,
             record,
             fence,
             plan,
-            self.open(yard)?,
+            branchyard_sandbox::traced(self.name(), self.provider(yard, Some((record, fence)))?),
             spec,
             &self.pass_env,
         )
@@ -94,6 +86,19 @@ impl ProviderKind for ContainerOptions {
         Some(native::recover(self, yard, record, sandbox))
     }
     fn open_untraced(&self, yard: &Yard) -> Result<Arc<dyn SandboxProvider>, String> {
+        self.provider(yard, None)
+    }
+    fn destroy(&self, yard: &Yard, sandbox: &str) -> Result<String, String> {
+        native::destroy(self, yard, sandbox)
+    }
+}
+
+impl ContainerOptions {
+    fn provider(
+        &self,
+        yard: &Yard,
+        turn: Option<(&Record, &Fence)>,
+    ) -> Result<Arc<dyn SandboxProvider>, String> {
         let config = branchyard_container::Config {
             runtime: self.runtime,
             network: self.network,
@@ -103,13 +108,16 @@ impl ProviderKind for ContainerOptions {
             native::state_dir(yard, &self.key()),
         )
         .map_err(|error| error.to_string())?;
-        if crate::sandboxplex::enabled() {
-            provider =
-                provider.with_admission(Arc::new(crate::sandboxplex::Host(yard.root.clone())));
+        if let Some(host) = crate::sandboxplex::Host::open(yard, "container", turn)? {
+            if let Some(mib) = host.storage_mib {
+                provider = provider.with_storage_mib(mib);
+            }
+            provider = if turn.is_none() {
+                provider.with_recovery_admission(Arc::new(host))
+            } else {
+                provider.with_admission(Arc::new(host))
+            };
         }
         Ok(Arc::new(provider))
-    }
-    fn destroy(&self, yard: &Yard, sandbox: &str) -> Result<String, String> {
-        native::destroy(self, yard, sandbox)
     }
 }

@@ -3,11 +3,11 @@ use std::sync::Arc;
 
 use branchyard_sandbox::exec::{self, ExecGroup};
 use branchyard_sandbox::{
-    Capabilities, ExecSpec, Launch, Process, ProviderError, SandboxInfo, SandboxProvider,
-    SandboxSpec, SandboxState,
+    Admission, Capabilities, ExecSpec, Launch, Process, ProviderError, SandboxInfo,
+    SandboxProvider, SandboxSpec, SandboxState,
 };
 
-use crate::config::{runtime_error, Config};
+use crate::config::{invalid, runtime_error, Config};
 use crate::control::Control;
 use crate::manifest;
 use crate::owned::{Locked, Pooled, Receipt, Store};
@@ -21,6 +21,8 @@ use crate::verify;
 pub struct AgentSandboxProvider {
     pub(crate) control: Control,
     store: Store,
+    admission: Option<Arc<dyn Admission>>,
+    storage_mib: u32,
 }
 
 impl AgentSandboxProvider {
@@ -35,13 +37,104 @@ impl AgentSandboxProvider {
                 python: PathBuf::from("python3"),
             },
             store: Store::new(state_dir.into()),
+            admission: None,
+            storage_mib: 0,
         })
+    }
+
+    /// Require a fresh online reservation per allocation. The host must
+    /// reserve the same storage amount supplied to [`Self::with_storage_mib`].
+    /// For recovery, the grant and storage amount come from the receipt.
+    pub fn with_admission(mut self, admission: Arc<dyn Admission>) -> Self {
+        self.admission = Some(admission);
+        self
+    }
+
+    /// Request and limit local ephemeral storage for a managed Pod in MiB.
+    /// Requires kubelet local storage accounting. Exceeding the limit leads
+    /// to eviction and does not guarantee a synchronous write failure.
+    pub fn with_storage_mib(mut self, mib: u32) -> Self {
+        self.storage_mib = mib;
+        self
     }
 
     fn load(&self, locked: &Locked, name: &str) -> Result<Option<Receipt>, ProviderError> {
         let receipt = locked.read()?;
         if let Some(receipt) = &receipt {
             receipt.validate_target(&self.control.config, name)?;
+            verify::check(
+                receipt.managed() == self.admission.is_some(),
+                "allocation and provider must use the same admission mode",
+            )?;
+        }
+        Ok(receipt)
+    }
+
+    /// One grant covers exactly one Pod. Verify the namespace has no extra
+    /// dependents that would run outside the grant or be swept up by GC.
+    fn allocation_pod(
+        &self,
+        receipt: &Receipt,
+    ) -> Result<Option<serde_json::Value>, ProviderError> {
+        let name = receipt.pod_name();
+        if !receipt.managed() {
+            return self.control.get_here("pod", &name);
+        }
+        let mut found = None;
+        let list = self
+            .control
+            .get_here("pods", "")?
+            .ok_or_else(|| runtime_error("cannot list namespace Pods"))?;
+        for pod in list["items"]
+            .as_array()
+            .ok_or_else(|| runtime_error("invalid Pod list"))?
+        {
+            if verify::text(pod, "/metadata/name")? == name {
+                verify::check(found.is_none(), "duplicate Pod name")?;
+                found = Some(pod.clone());
+            } else {
+                let owned = pod
+                    .pointer("/metadata/labels/branchyard.io~1owner")
+                    .is_some_and(|owner| owner == &receipt.owner);
+                let dependent = receipt.sandbox_uid.as_ref().is_some_and(|uid| {
+                    pod.pointer("/metadata/ownerReferences")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|refs| refs.iter().any(|r| r["uid"] == *uid))
+                });
+                verify::check(
+                    !owned && !dependent,
+                    "additional Pod for one managed allocation",
+                )?;
+            }
+        }
+        Ok(found)
+    }
+
+    fn new_intent(&self, locked: &Locked, spec: &SandboxSpec) -> Result<Receipt, ProviderError> {
+        let target = verify::namespace(&self.control)?;
+        let mut receipt = Receipt::intent(
+            &self.control.config,
+            spec,
+            target.namespace_uid,
+            target.runtime_class_uid,
+            self.admission.is_some(),
+        )?;
+        if receipt.managed() {
+            verify::network(&self.control, &receipt)?;
+            verify::check(
+                self.control
+                    .get_here("sandboxes.agents.x-k8s.io", &receipt.sandbox_name())?
+                    .is_none()
+                    && self.allocation_pod(&receipt)?.is_none(),
+                "refusing a pre-existing Sandbox or Pod for a managed allocation",
+            )?;
+        }
+        // fsync intent before a create can possibly reach Kubernetes.
+        locked.write(&receipt)?;
+        if let Some(admission) = &self.admission {
+            let grant = admission.reserve(&receipt.owner, spec)?;
+            receipt.reserve(grant, self.storage_mib)?;
+            locked.write(&receipt)?;
         }
         Ok(receipt)
     }
@@ -115,7 +208,7 @@ impl AgentSandboxProvider {
             receipt.fqdn_policy_uid = Some(verify::fqdn_policy(&policy, receipt, &uid)?);
             locked.write(receipt)?;
         }
-        verify::network(&self.control, receipt, &uid)?;
+        verify::network(&self.control, receipt)?;
         Ok(())
     }
 
@@ -134,14 +227,13 @@ impl AgentSandboxProvider {
             locked.write(receipt)?;
         }
         verify::check(verify::ready(&sandbox), "Sandbox is not ready")?;
-        verify::network(&self.control, receipt, &sandbox_uid)?;
+        verify::network(&self.control, receipt)?;
         // v1.0.9 cold-created Sandboxes give their Pod the Sandbox name. A
         // pod-name hint on the Sandbox is never followed: a claimed
         // allocation's Pod is the one the claim step found controlled by its
         // Sandbox's UID and recorded in the receipt, verified like any other.
         let pod = self
-            .control
-            .get_here("pod", &receipt.pod_name())?
+            .allocation_pod(receipt)?
             .ok_or_else(|| runtime_error("the Sandbox's owned Pod is missing"))?;
         let pod = verify::pod(&self.control, &pod, receipt, &sandbox_uid)?;
         if receipt.pod_uid.is_none() || receipt.node.as_ref() != Some(&pod.node) {
@@ -218,7 +310,7 @@ impl AgentSandboxProvider {
                 receipt.sandbox_uid = Some(uid.clone());
                 locked.write(&receipt)?;
             }
-            if let Some(pod) = self.control.get_here("pod", &pod_name)? {
+            if let Some(pod) = self.allocation_pod(&receipt)? {
                 let pod_uid =
                     verify::owned_named(&pod, &receipt, &pod_name, receipt.pod_uid.as_deref())?;
                 verify::check(
@@ -271,11 +363,7 @@ impl AgentSandboxProvider {
         }
         // Foreground GC removes the controller-owned Pod and egress policy.
         // Verify their immutable identities before any explicit cleanup retry.
-        if let Some(pod) = self
-            .control
-            .get_here("pod", &pod_name)?
-            .filter(|_| !unmarked)
-        {
+        if let Some(pod) = self.allocation_pod(&receipt)?.filter(|_| !unmarked) {
             let pod_uid =
                 verify::owned_named(&pod, &receipt, &pod_name, receipt.pod_uid.as_deref())?;
             let sandbox_uid = receipt
@@ -294,6 +382,10 @@ impl AgentSandboxProvider {
                     }),
                 "orphan Pod has foreign controller ownership",
             )?;
+            if receipt.pod_uid.is_none() {
+                receipt.pod_uid = Some(pod_uid.clone());
+                locked.write(&receipt)?;
+            }
             let path = format!(
                 "/api/v1/namespaces/{}/pods/{pod_name}",
                 receipt.target.namespace
@@ -332,6 +424,22 @@ impl AgentSandboxProvider {
                 self.control
                     .wait(manifest::FQDN_RESOURCE, &resource_name, "--for=delete")?;
             }
+        }
+        if let (Some(admission), Some(reservation)) = (&self.admission, &receipt.reservation) {
+            verify::check(
+                verify::namespace_uid(&self.control)? == receipt.namespace_uid
+                    && self
+                        .control
+                        .get_here("sandboxes.agents.x-k8s.io", &sandbox_name)?
+                        .is_none()
+                    && self.allocation_pod(&receipt)?.is_none(),
+                "managed allocation removal is unconfirmed, retaining the receipt",
+            )?;
+            verify::check(
+                !reservation.submitted || receipt.pod_uid.is_some(),
+                "managed creation was submitted but no Pod UID was confirmed, reconcile this hold",
+            )?;
+            admission.settle(&reservation.grant, receipt.pod_uid.as_deref())?;
         }
         locked.remove()
     }
@@ -505,33 +613,39 @@ impl SandboxProvider for AgentSandboxProvider {
 
     fn ensure(&self, spec: &SandboxSpec) -> Result<SandboxInfo, ProviderError> {
         self.control.config.validate_spec(spec)?;
+        if self.admission.is_some() {
+            self.control.config.validate_admission()?;
+            if self.storage_mib == 0 {
+                return Err(invalid(
+                    "managed Agent Sandbox requires a positive storage budget in MiB",
+                ));
+            }
+        } else if self.storage_mib != 0 {
+            return Err(invalid(
+                "Agent Sandbox storage budgets require online admission",
+            ));
+        }
         self.control.check_host()?;
         let locked = self.store.lock(&spec.name)?;
         let mut receipt = match self.load(&locked, &spec.name)? {
             Some(receipt) => {
+                verify::check(
+                    !receipt.managed(),
+                    "existing managed allocation requires recovery before reuse",
+                )?;
                 receipt.validate_spec(spec)?;
                 self.target(&receipt)?;
                 receipt
             }
-            None => {
-                let target = verify::namespace(&self.control)?;
-                let receipt = Receipt::intent(
-                    &self.control.config,
-                    spec,
-                    target.namespace_uid,
-                    target.runtime_class_uid,
-                )?;
-                // fsync intent before a create can possibly reach Kubernetes.
-                locked.write(&receipt)?;
-                receipt
-            }
+            None => self.new_intent(&locked, spec)?,
         };
         let name = receipt.resource_name();
-        if receipt.pooled.is_none()
-            && self
-                .control
-                .get_here("sandboxes.agents.x-k8s.io", &name)?
-                .is_none()
+        if receipt.managed()
+            || receipt.pooled.is_none()
+                && self
+                    .control
+                    .get_here("sandboxes.agents.x-k8s.io", &name)?
+                    .is_none()
         {
             if receipt.sandbox_uid.is_some() {
                 return Err(runtime_error("recorded Sandbox disappeared; destroy its receipt before starting a new allocation"));
@@ -551,6 +665,16 @@ impl SandboxProvider for AgentSandboxProvider {
                 });
                 locked.write(&receipt)?;
             } else {
+                if let Some(reservation) = &mut receipt.reservation {
+                    reservation.grant.current()?;
+                    verify::check(
+                        reservation.deadline_seconds > 0,
+                        "too little time remaining for a managed Pod",
+                    )?;
+                    reservation.submitted = true;
+                    receipt.digest = receipt.managed_digest()?;
+                    locked.write(&receipt)?;
+                }
                 // A lost response is ambiguous. Recover only our own nonce/spec;
                 // reconcile validates ownership before accepting any existing UID.
                 if let Err(error) = self.control.create(&manifest::sandbox(&receipt)) {
@@ -574,7 +698,19 @@ impl SandboxProvider for AgentSandboxProvider {
             "--for=condition=Ready",
         )?;
         self.target(&receipt)?;
-        self.running(&locked, &mut receipt)
+        let info = self.running(&locked, &mut receipt)?;
+        if let (Some(admission), Some(reservation)) = (&self.admission, &receipt.reservation) {
+            let id = receipt
+                .pod_uid
+                .as_deref()
+                .ok_or_else(|| runtime_error("managed Pod is missing its UID"))?;
+            reservation.grant.current()?;
+            admission.activate(&reservation.grant, id)?;
+            reservation.grant.current()?;
+            receipt.activated_uid = Some(id.to_owned());
+            locked.write(&receipt)?;
+        }
+        Ok(info)
     }
 
     /// Whether the allocation was claimed from the warm pool. Nothing else
@@ -620,6 +756,21 @@ impl SandboxProvider for AgentSandboxProvider {
         self.running(&locked, &mut receipt).map(Some)
     }
 
+    fn admission_reference(&self, name: &str) -> Result<Option<String>, ProviderError> {
+        if self.admission.is_none() {
+            return Ok(None);
+        }
+        let locked = self.store.lock(name)?;
+        let reservation = self
+            .load(&locked, name)?
+            .and_then(|r| r.reservation)
+            .ok_or_else(|| runtime_error("managed Agent Sandbox lost its admission receipt"))?;
+        Ok(Some(format!(
+            "SandboxPlex lease={} generation={}",
+            reservation.grant.id, reservation.grant.generation
+        )))
+    }
+
     fn image_receipt(&self, name: &str) -> Result<Option<String>, ProviderError> {
         // The receipt alone: kubectl is not asked.
         let locked = self.store.lock(name)?;
@@ -638,6 +789,19 @@ impl SandboxProvider for AgentSandboxProvider {
             .pod_uid
             .clone()
             .ok_or_else(|| runtime_error("ready Pod has no recorded UID"))?;
+        if let Some(admission) = &self.admission {
+            let reservation = receipt
+                .reservation
+                .as_ref()
+                .ok_or_else(|| runtime_error("managed Pod has no reservation"))?;
+            verify::check(
+                reservation.submitted && receipt.activated_uid.as_deref() == Some(pod_uid.as_str()),
+                "managed Pod activation was not confirmed",
+            )?;
+            reservation.grant.current()?;
+            admission.check(&reservation.grant, &pod_uid)?;
+            reservation.grant.current()?;
+        }
         let transport = Arc::new(Transport {
             control: self.control.clone(),
             pod_name: receipt.pod_name(),

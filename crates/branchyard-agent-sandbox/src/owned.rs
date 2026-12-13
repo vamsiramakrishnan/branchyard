@@ -2,10 +2,23 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use branchyard_sandbox::{ProviderError, SandboxSpec};
+use branchyard_sandbox::{Grant, ProviderError, SandboxSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{invalid, Config};
+
+/// The relative deadline must remain identical across manifest validation
+/// and restarts. The grant supplies the absolute cutoff for a late Pod.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Reservation {
+    pub storage_mib: u32,
+    pub deadline_seconds: u64,
+    pub grant: Grant,
+    /// Set durably before submitting the create, including when its
+    /// response is lost. Only a non-submitted attempt is known not to run.
+    pub submitted: bool,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Receipt {
@@ -25,6 +38,12 @@ pub(crate) struct Receipt {
     #[serde(default)]
     pub fqdn_policy_uid: Option<String>,
     pub node: Option<NodeEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reservation: Option<Reservation>,
+    /// Written after the service acknowledged the verified Pod UID.
+    /// Discovering a running Pod during recovery cannot grant execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activated_uid: Option<String>,
     /// Set when the allocation was claimed from the warm pool instead of
     /// created (`docs/agent-sandbox-gke.md#warm-pool`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,6 +81,7 @@ impl Receipt {
         spec: &SandboxSpec,
         namespace_uid: String,
         runtime_class_uid: String,
+        managed: bool,
     ) -> Result<Self, ProviderError> {
         config.validate_spec(spec)?;
         let image = spec
@@ -81,8 +101,10 @@ impl Receipt {
             .map_err(|e| invalid(&e.to_string()))?;
         let mut nonce = [0u8; 16];
         branchyard_support::rng::fill_random(&mut nonce).map_err(io::Error::from)?;
-        Ok(Self {
-            version: 1,
+        let mut receipt = Self {
+            // A managed intent is distinct even before reserve returns.
+            // A restart can never continue it as an unmanaged allocation.
+            version: if managed { 2 } else { 1 },
             name: spec.name.clone(),
             target: config.clone(),
             namespace_uid,
@@ -97,8 +119,52 @@ impl Receipt {
             policy_uid: None,
             fqdn_policy_uid: None,
             node: None,
+            reservation: None,
+            activated_uid: None,
             pooled: None,
-        })
+        };
+        if managed {
+            receipt.digest = receipt.managed_digest()?;
+        }
+        Ok(receipt)
+    }
+
+    pub fn managed(&self) -> bool {
+        self.version == 2
+    }
+
+    /// Bind the durable grant and submission state to the same annotation
+    /// checked on both the controller and its Pod. The UID fields are filled
+    /// later and verified against the API on every use.
+    pub fn managed_digest(&self) -> Result<String, ProviderError> {
+        let body = serde_json::to_vec(&(
+            &self.name,
+            &self.target,
+            &self.owner,
+            &self.namespace_uid,
+            &self.runtime_class_uid,
+            &self.image,
+            self.cpus,
+            self.memory_mib,
+            &self.reservation,
+        ))
+        .map_err(|e| invalid(&e.to_string()))?;
+        Ok(blake3::hash(&body).to_hex().to_string())
+    }
+
+    pub fn reserve(&mut self, grant: Grant, storage_mib: u32) -> Result<(), ProviderError> {
+        let remaining = grant
+            .expires_ms
+            .saturating_sub(branchyard_support::time::now_ms());
+        let deadline_seconds = (remaining / 1000).saturating_sub(1);
+        self.reservation = Some(Reservation {
+            storage_mib,
+            deadline_seconds,
+            grant,
+            submitted: false,
+        });
+        self.digest = self.managed_digest()?;
+        Ok(())
     }
 
     /// The name of the allocation's own objects: its claim, its network
@@ -133,7 +199,15 @@ impl Receipt {
     }
 
     pub fn validate_target(&self, config: &Config, name: &str) -> Result<(), ProviderError> {
-        if self.version != 1
+        if !matches!(self.version, 1 | 2)
+            || (self.version == 1 && (self.reservation.is_some() || self.activated_uid.is_some()))
+            || (self.managed() && self.pooled.is_some())
+            || (self.managed() && self.digest != self.managed_digest()?)
+            || (self.managed()
+                && self.reservation.is_none()
+                && (self.sandbox_uid.is_some() || self.pod_uid.is_some()))
+            || self.digest.len() != 64
+            || !self.digest.bytes().all(|b| b.is_ascii_hexdigit())
             || self.name != name
             || self.target != *config
             || self.owner.len() != 32

@@ -35,13 +35,12 @@ impl Yard {
         if crate::sandboxplex::enabled() {
             let kind = crate::providers::of(actual);
             let compute = kind.compute();
-            if kind.name() != "container"
+            if !matches!(kind.name(), "container" | "agent_sandbox")
                 || compute.isolation != crate::providers::Isolation::Gvisor
                 || compute.network != Some("deny")
-                || options.delegation.is_some()
             {
                 return Err(Error::Denied(
-                    "SandboxPlex requires a network-denied gVisor container without delegation"
+                    "SandboxPlex requires a network-denied gVisor container or Kubernetes Agent Sandbox"
                         .into(),
                 ));
             }

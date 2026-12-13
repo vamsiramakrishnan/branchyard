@@ -121,7 +121,7 @@ fn pod_template(receipt: &Receipt, labels: Value) -> Value {
     if let Some(proxy) = &receipt.target.credential_proxy {
         containers.push(sidecar(receipt, proxy));
     }
-    json!({
+    let mut template = json!({
         "metadata":{"labels":labels, "annotations":pod_annotations},
         "spec": {
             "runtimeClassName":runtime,
@@ -137,7 +137,33 @@ fn pod_template(receipt: &Receipt, labels: Value) -> Value {
             "containers":containers,
             "volumes":volumes
         }
-    })
+    });
+    if let Some(reservation) = &receipt.reservation {
+        let spec = &mut template["spec"];
+        // The kubelet deadline starts at Pod start. Also bound PID 1 to the
+        // original absolute expiry so scheduling delays cannot extend a lease.
+        spec["activeDeadlineSeconds"] = json!(reservation.deadline_seconds);
+        spec["terminationGracePeriodSeconds"] = json!(1);
+        let runtime = &mut spec["containers"][0];
+        runtime["command"][5] = json!(reservation.grant.init_script());
+        let mib = reservation.storage_mib;
+        for kind in ["requests", "limits"] {
+            runtime["resources"][kind]["ephemeral-storage"] = json!(format!("{mib}Mi"));
+        }
+        // Kubelet enforces the aggregate through local ephemeral-storage
+        // accounting and eviction. Keep the smaller tmp/tools volume caps.
+        for volume in spec["volumes"].as_array_mut().into_iter().flatten() {
+            if volume.get("emptyDir").is_some() {
+                let cap = match volume["name"].as_str() {
+                    Some("tmp") => mib.min(256),
+                    Some(TOOLS_VOLUME) => mib.min(64),
+                    _ => mib,
+                };
+                volume["emptyDir"]["sizeLimit"] = json!(format!("{cap}Mi"));
+            }
+        }
+    }
+    template
 }
 
 pub(crate) fn sandbox(receipt: &Receipt) -> Value {

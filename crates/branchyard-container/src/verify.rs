@@ -1,3 +1,5 @@
+pub(crate) mod storage;
+
 use branchyard_sandbox::ProviderError;
 use serde_json::{json, Value};
 
@@ -117,6 +119,28 @@ pub(crate) fn verify(value: &Value, receipt: &Receipt) -> Result<Vec<String>, Pr
     {
         return Err(refused("no-new-privileges is not enforced"));
     }
+    let volumes = if let Some(mib) = receipt.storage_mib {
+        if receipt.grant.is_none() || !receipt.volumes.is_empty() {
+            return Err(refused("invalid storage-limited receipt"));
+        }
+        storage::Storage::new(mib)?.verify(value)?;
+        Vec::new()
+    } else {
+        verify_volumes(value, receipt)?
+    };
+    if value["State"]["Running"] == true {
+        let networks = value["NetworkSettings"]["Networks"]
+            .as_object()
+            .ok_or_else(|| refused("running container has no inspected network"))?;
+        if networks.len() != 1 || !networks.contains_key(receipt.config.network.docker_name()) {
+            return Err(refused("active network differs from the selected boundary"));
+        }
+    }
+    Ok(volumes)
+}
+
+fn verify_volumes(value: &Value, receipt: &Receipt) -> Result<Vec<String>, ProviderError> {
+    let host = &value["HostConfig"];
     if host["Tmpfs"] != json!({"/tmp":"rw,nosuid,nodev,noexec,size=67108864,mode=1777"}) {
         return Err(refused("unexpected temporary filesystem"));
     }
@@ -177,14 +201,6 @@ pub(crate) fn verify(value: &Value, receipt: &Receipt) -> Result<Vec<String>, Pr
         || (!receipt.volumes.is_empty() && receipt.volumes != volumes)
     {
         return Err(refused("private volume identities changed"));
-    }
-    if value["State"]["Running"] == true {
-        let networks = value["NetworkSettings"]["Networks"]
-            .as_object()
-            .ok_or_else(|| refused("running container has no inspected network"))?;
-        if networks.len() != 1 || !networks.contains_key(receipt.config.network.docker_name()) {
-            return Err(refused("active network differs from the selected boundary"));
-        }
     }
     Ok(volumes)
 }

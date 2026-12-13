@@ -1,11 +1,16 @@
 #!/usr/bin/python3
 """Replay the native Docker CLI protocol with guest paths in private test state."""
 
-from pathlib import Path
-import shutil
+import json
+import os
+import re
+import runpy
 import sqlite3
 import sys
-import json
+from hashlib import sha256
+from pathlib import Path
+
+from native_guest import NativeGuest
 
 root = Path(__file__).parent
 operation = sys.argv[3:5]
@@ -18,21 +23,34 @@ if "--interactive" in sys.argv and (root / "fail-push").exists():
 if "exec" in sys.argv and (root / "fail-exec").exists():
     sys.exit(1)
 source = Path(__file__).resolve().parents[3] / "branchyard-container/src/fake_docker.py"
+# Managed delegation can hold multiple live runtimes. Give each an
+# independent fake daemon record, runtime ID, workspace and home.
+instances = root / "instances"
+if instances.is_dir() and operation[0] == "container":
+    os.environ["PATH"] = str(root / "image-bin") + os.pathsep + os.environ["PATH"]
+    if operation[1] == "create":
+        name = sys.argv[sys.argv.index("--name") + 1]
+        runtime = sha256(name.encode()).hexdigest()
+    elif operation[1] == "ls":
+        name = sys.argv[sys.argv.index("--filter") + 1].removeprefix("name=^/").removesuffix("$")
+        runtime = sha256(name.encode()).hexdigest()
+    else:
+        runtime = next(arg for arg in sys.argv[5:] if re.fullmatch(r"[0-9a-f]{64}", arg))
+    root = instances / runtime
+    root.mkdir(exist_ok=True)
+    (root / "runtime-id").write_text(runtime)
 if sys.argv[1:5] == ["--host", "unix:///var/run/docker.sock", "container", "create"]:
     if (root / "require-registration").exists():
         labels = dict(sys.argv[index + 1].split("=", 1) for index, arg in enumerate(sys.argv) if arg == "--label")
         receipts = (root.parent / "repo/.branchyard/native").glob("*/*.json")
-        intent = next(value for path in receipts if (value := json.loads(path.read_text()))["owner"] == labels["io.branchyard.owner"])
+        intent = next(
+            value
+            for path in receipts
+            if (value := json.loads(path.read_text()))["owner"] == labels["io.branchyard.owner"]
+        )
         name = intent["name"]
         with sqlite3.connect(root.parent / "repo/.branchyard/registry.db") as registry:
             rows = registry.execute("SELECT body FROM services WHERE kind='sandbox' AND state='live'")
             assert any(json.loads(row[0])["reclaim"]["sandbox"] == name for row in rows)
-    for name in ("workspace", "home", "tools"):
-        shutil.rmtree(root / name, ignore_errors=True)
-(root / "workspace").mkdir(exist_ok=True)
-(root / "tools").mkdir(exist_ok=True)
-code = source.read_text().replace(
-    "os.execvp(command[0], command)",
-    "import re\n    command = [re.sub(r'(?<![\\w.\\-/])/tools(?![\\w.\\-])', str(root / 'tools'), arg).replace('/branchyard/home', str(home)).replace('/workspace', str(root / 'workspace')) for arg in command]\n    os.execvp(command[0], command)",
-)
-exec(compile(code, str(source), "exec"))
+    NativeGuest(root).reset()
+runpy.run_path(str(source), init_globals={"native_fixture": NativeGuest(root)})

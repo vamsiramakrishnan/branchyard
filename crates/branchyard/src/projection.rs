@@ -146,6 +146,8 @@ pub(crate) struct Context {
 /// Delegation state shared by a yard's clones.
 pub(crate) struct Hub {
     pub contexts: Mutex<HashMap<String, Context>>,
+    /// Verified, running SandboxPlex turns. Never restored from a receipt.
+    pub sandbox_parents: Mutex<HashMap<String, crate::sandbox_delegation::Active>>,
     pub running: Mutex<HashMap<String, JoinHandle<()>>>,
     /// Threads of turns that ended and started their branch's next turn
     /// from their own hooks (the engine landing the branch sends it a turn
@@ -220,6 +222,7 @@ impl Default for Hub {
     fn default() -> Hub {
         Hub {
             contexts: Default::default(),
+            sandbox_parents: Default::default(),
             running: Default::default(),
             ending: Default::default(),
             capacity: Default::default(),
