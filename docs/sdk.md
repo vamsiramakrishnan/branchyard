@@ -1,8 +1,6 @@
 # SDKs
 
-Written 10 October 2026, revised 25 October 2026.
-
-Branchyard has three programmatic surfaces besides `by` itself. Which one you use depends on where your code runs.
+Delegate work from an agent, run tasks from a Python script or connect a service to a persistent Branchyard server. Choose an interface by where your code runs.
 
 | Your code is | Use | How it reaches Branchyard | Acts as |
 |---|---|---|---|
@@ -17,7 +15,15 @@ The rest of this page is about the HTTP client: what a third-party surface needs
 
 ## Install
 
-The SDK drives a `by`, so there are two things to install. Neither is published yet: there is no release of `by`, and no `pip install branchyard` from an index. From a checkout:
+Install both modules from [PyPI](https://pypi.org/project/branchyard/) in your Python environment.
+
+```sh
+python3 -m pip install branchyard
+```
+
+Connecting to an existing server? Skip the CLI install on the client. For local execution, [install the released CLI](distribution.md#install-by) too.
+
+To build both from a source checkout instead, run:
 
 ```sh
 cargo install --locked --path crates/branchyard-cli     # `by`, onto PATH
@@ -314,7 +320,8 @@ It adds no authority: what a token may do, the server decides, and a `DeniedErro
 
 Not done:
 
-- **No PyPI package, no bundled `by`.** `pip install branchyard` finds nothing; the SDK installs from a checkout, the release archive or (once a release is published) the release's wheel, and needs a `by` installed beside it (`cargo install`, as [above](#install)). The release workflow builds the wheel and sdist with `python -m build` and imports the installed wheel in a fresh venv; it holds no `by`. A wheel with the platform's `by` inside is what would change that. The tests build the source distribution where setuptools 77 or later is installed; a wheel is built only by the workflow (some distributions' patched setuptools cannot build one on every Python they ship).
+- **Separate CLI.** The Python wheel contains the client and delegation modules. Local runs need a separate [CLI installation](#install).
+
 - **No async.** Every call blocks, `reply.wait()` and the event stream included; call them from a thread, or from `asyncio.to_thread`. There is no `AsyncClient`.
 - **No TypeScript client.** Nothing generates one yet: `schema/contract.json` has the types but no paths or methods, and the 90 routes are listed in `docs/facts.json` and the server's router only.
 - **No `py.typed`.** A marker needs a package directory, and both modules are single files that Branchyard also writes, by name, into a delegating turn (`crates/branchyard/src/projection.rs`) and into the archives. So mypy treats the installed modules as untyped (`Any`). What is done instead: every public name has a docstring (a test fails on one without), `Operation`, `BranchInfo`, `Inspection`, `FeedEntry`, `Message` and `CheckReport` declare their fields for editors that read the source, and `dir(record)` lists the keys a record holds. Records still read a missing key as `None`, so `op.stat` is `None` and not an error.

@@ -118,6 +118,32 @@ class Site(unittest.TestCase):
         self.assertIn("Read these first.", landing)
         self.assertIn("How do I start?", landing, "inline Markdown is stripped from the answer")
 
+    def test_homepage_links_directly_to_the_model_free_comparison(self):
+        docs = self.root / "docs"
+        (docs / "README.md").write_text(INDEX.replace("start.md", "getting-started.md"))
+        (docs / "start.md").rename(docs / "getting-started.md")
+        (docs / "getting-started.md").write_text("# Start\n\n## Compare two patches without a model\n")
+        (docs / "deep" / "concepts.md").write_text("# Concepts\n")
+        self.assertEqual(build.build(self.root, self.out), [])
+        landing = (self.out / "index.html").read_text()
+        self.assertIn('href="getting-started.html#compare-two-patches-without-a-model"', landing)
+        self.assertIn("sh examples/compare-local.sh", landing)
+        self.assertIn("--no-setup", landing)
+        self.assertIn("export PATH=&quot;$HOME/.local/bin:$PATH&quot;\nby --version", landing)
+
+    def test_homepage_links_delegation_execution_and_persistence_separately(self):
+        docs = self.root / "docs"
+        guides = ("delegation", "modes", "server")
+        rows = "".join(f"| [{name}]({name}.md) | Guide |\n" for name in guides)
+        (docs / "README.md").write_text(INDEX.replace("| [Start]", rows + "| [Start]"))
+        for name in guides:
+            (docs / f"{name}.md").write_text(f"# {name}\n")
+        self.assertEqual(build.build(self.root, self.out), [])
+        landing = (self.out / "index.html").read_text()
+        paths = landing.split('aria-label="Ways to work"', 1)[1].split("</nav>", 1)[0]
+        for name in guides:
+            self.assertIn(f'href="{name}.html"', paths)
+
     def test_team_setup_links_to_distinct_model_and_sandbox_guides(self):
         docs = self.root / "docs"
         index = INDEX.replace(

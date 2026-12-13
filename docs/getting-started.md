@@ -1,25 +1,51 @@
 # Getting started
 
-This guide walks through installing `by`, running a task on a branch, inspecting the resulting diff, and merging it back into your main branch.
+**Split work across agents. Ship one change.**
 
-You can start right away by installing a prebuilt release binary. Steps 5 through 8 run against a built-in fake agent so you can test the entire workflow locally with no model and no API cost. Those steps are executed automatically by `tests/test_getting_started.py` on every change, so the output shown below matches what the CLI prints.
+Start on your laptop. Two scripted agents tackle the same bug. Both finish. Only one patch passes.
+
+Already have a team in mind? [Delegate different parts of a feature](delegation.md), [choose a sandbox](cloud-execution.md) or [run on a persistent server](server.md) and come back to review the results.
 
 ## What you need
 
-- **git**, with `user.name` and `user.email` configured, and a repository with at least one commit.
-- **An installed and logged-in harness CLI**: Claude Code, Codex, or Gemini CLI are the most common choices. Running `by harnesses` (Step 2) shows which ones are installed on your machine. If you do not have one set up yet, you can still run [Step 5](#5-try-it-without-a-model) using the fake agent.
-- **curl and a POSIX shell** to install the prebuilt release binaries on Linux or macOS. You only need a Rust toolchain if you are building from source or running the fake-agent walkthrough in Step 5.
+- For the local demo, install `by` below and have Git 2.28 or later, Python 3 and a POSIX shell on Linux or macOS. The demo supplies a temporary repository and its own Git identity.
+- For real tasks, use a repository with a commit, a Git identity and a signed-in coding agent. [Check your agents](#2-see-what-you-have) before setup.
 
 ## 1. Install
 
-Install the latest release binaries with a single command:
+Install the prebuilt CLI without writing project configuration.
 
 ```sh
 curl -fsSL https://github.com/vamsiramakrishnan/branchyard/releases/latest/download/install.sh | sh -s -- --no-setup
+export PATH="$HOME/.local/bin:$PATH"
 by --version
 ```
 
 By default, the installer places verified prebuilt binaries in `~/.local/bin`. If your shell cannot find `by`, open a new terminal or add `~/.local/bin` to your `PATH`. You can pass `--setup` instead of `--no-setup` to launch the interactive repository setup immediately, or run `by setup` separately in Step 3. See [distribution](distribution.md#install-by) for supported platforms, version pinning, and `--runtime` builds.
+
+## Compare two patches without a model
+
+After [installing `by`](#1-install), run this in a scratch directory. If you already have a Branchyard checkout, run just the last command from its root.
+
+```sh
+git clone --depth 1 https://github.com/vamsiramakrishnan/branchyard.git
+cd branchyard
+sh examples/compare-local.sh
+```
+
+The [demo script](../examples/compare-local.sh) starts two scripted agents in parallel with `by fan`. Each works in its own Git worktree. Both write the body `ok`. One writes status 500 and one writes 200. The check requires both 200 and `ok`. The profile names identify drivers. This example makes no calls to Gemini or Qwen.
+
+| What to inspect | What it proves |
+| --- | --- |
+| Both branches show `ready` | Both agents produced a candidate. |
+| `by compare --fan health --check` | Checking each candidate separately catches the 500 response. |
+| `by compare --fan health --diff health-gemini-cli health-qwen-code` | A one-line difference explains the failure. |
+| `by merge health-gemini-cli` | The expected refusal leaves the target commit unchanged. |
+| `by merge health-qwen-code` | The merged tree passes the configured check. |
+
+Look for `Verified on main: HTTP 200, body ok`. The script removes its temporary repository when it exits. Continue to [set up real agents](#2-see-what-you-have), or use the [longer walkthrough](#5-try-it-without-a-model) to inspect every checkpoint with the Rust test agent.
+
+### Optional source build
 
 If you prefer to build from source, install [rustup](https://rustup.rs) first. The repository pins toolchain 1.94.0, which `rustup` will download automatically on the first build:
 
@@ -32,7 +58,7 @@ by --version
 
 Running `by --version` prints the installed version. Source builds install into `~/.cargo/bin`, so make sure that directory is on your `PATH`.
 
-When you run tasks later on, you can pass a check command (any shell command that exits `0` when the changes are good, such as `cargo test`, `npm test`, `pytest`, or `make test`).
+Choose a check command that exits zero on success, such as `cargo test`, `npm test` or `pytest`. Branchyard runs the program directly. For pipelines, put the commands in a script and use `--check "sh check.sh"`.
 
 ## 2. See what you have
 
@@ -123,17 +149,17 @@ For a shared execution host, [check the SandboxPlex requirements](sandboxplex.md
 
 ## 4. Run a task
 
-Once a harness is installed and logged in, run a task in your repository:
+With Claude Code installed and signed in, start a task in a trusted Rust repository. Replace the check with your project’s test command.
 
 ```sh
-by run "Make the flaky parser test deterministic" --check "cargo test" --yes
+by run "Make the flaky parser test deterministic" --harness claude-code --check "cargo test" --ask
 ```
 
 `by run` creates a new Git branch (`by/NAME`) and checks it out in a dedicated worktree under `.branchyard/` (which Git ignores), starts the harness there, and streams its progress to your terminal.
 
 - `--check` specifies the command that must pass on the merged result before `by merge` will update your target branch.
-- `--yes` approves every tool permission request from the harness automatically. Use `--ask` to be prompted in the terminal instead, or `--permissions read-only|edit-worktree|full` to apply a permission preset.
-- `--harness ID` selects a specific harness, and `--name` sets the branch name.
+- `--ask` prompts for tool requests the harness routes to Branchyard. Use `--permissions read-only|edit-worktree|full` to apply a [permission preset](egress.md#permission-presets). The `--yes` flag approves every request.
+- `--harness ID` selects a specific harness, and `--name` sets the branch name. Some profiles, including Codex, require a [private home](modes.md#isolated) and [separate credentials](harness-lifecycle.md#logging-in) to enforce a restrictive policy.
 - In another terminal, you can run `by watch` to monitor all active branches in a live TUI.
 
 Keep two practical points in mind before starting a real run:
@@ -262,7 +288,7 @@ pair-gemini-cli  ready       1     -       -  …  none       1  +1 -0  -
 pair-qwen-code   ready       1     -       -  …  none       1  +1 -0  -
 ```
 
-When running with real harnesses (for example, `--harness claude-code,codex`), each harness works in its own isolated worktree. Once they finish, `by compare --fan pair --pick pair-qwen-code` merges the candidate you choose.
+When running with real harnesses (for example, `--harness claude-code,codex`), each harness works in its own worktree. Set `--check` on `by fan` to require a passing merge check. Run `by compare --fan pair --check` to test candidates, review the changes with `by diff NAME`, then run `by merge NAME` for your choice. The example above has no configured check.
 
 When you are finished with the walkthrough, you can delete the temporary repository with `cd .. && rm -rf try-by`.
 

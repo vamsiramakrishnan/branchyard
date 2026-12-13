@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Run agent tasks on Git branches. Review changes and collect artifacts."
+description = "Delegate tasks to coding agents, compare fixes and check the merged code locally or on a server."
 autotests = false
 
 [lints]

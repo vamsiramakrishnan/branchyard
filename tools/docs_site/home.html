@@ -1,23 +1,47 @@
 <main id="content">
 <section class="hero">
   <div class="hero-text">
-    <h1>Run several coding agents at once. Merge what passes.</h1>
-    <p class="lede">Each task gets its own branch and worktree. Compare changes side by side.
-    You read the diff. <code>by merge</code> runs your tests on the result before anything lands.</p>
+    <h1>Split work across agents. Ship one change.</h1>
+    <p class="lede">Building CSV export? Give one agent the API, another the download button and a third the review.
+    Or give two agents the same bug and compare fixes. Set a check and Branchyard
+    runs it on the combined code before it lands.</p>
+    <p class="lede">Start in local Git worktrees. Add a sandbox for isolation.
+    Leave long jobs on a persistent server and review them from your phone.</p>
     <div class="cta">
-      <a class="button primary" href="$start_href">Get started</a>
-      <a class="button" href="#shelves">Browse the docs</a>
+      <a class="button primary" href="$demo_href">Try without a model</a>
+      <a class="button" href="$start_href">Install and set up</a>
     </div>
   </div>
-  <div class="steps" aria-label="Three commands">
-    <div class="code"><div class="code-head"><span class="lang">Install</span><button type="button" class="copy" data-copy>Copy</button></div><pre><code>$install</code></pre></div>
+  <div class="steps" aria-label="Try two scripted agents">
+    <div class="code"><div class="code-head"><span class="lang">Install CLI</span><button type="button" class="copy" data-copy>Copy</button></div><pre><code>$install</code></pre></div>
     <ol>
-      <li><code>by run "Fix the flaky test" --name fix-flaky-test --check "cargo test"</code><span>Start a task on its own branch.</span></li>
-      <li><code>by diff fix-flaky-test</code><span>Read what the agent changed.</span></li>
-      <li><code>by merge fix-flaky-test</code><span>Merge it if the check passes.</span></li>
+      <li><code>sh examples/compare-local.sh</code><span>Try two scripted fixes from the <a href="$demo_href">Branchyard checkout</a>.</span></li>
+      <li><code>HTTP 500 → failed</code><span>The first merge leaves the target unchanged.</span></li>
+      <li><code>HTTP 200 → passed</code><span>Only the passing patch lands in the temporary repository.</span></li>
     </ol>
   </div>
 </section>
+<nav class="team-setup task-paths" aria-label="Ways to work">
+  <a href="$delegate_href">
+    <span>Delegate</span>Split a feature <b aria-hidden="true">→</b>
+    <small>Give each agent a brief and a budget. Let the lead bring the patches together.</small>
+  </a>
+  <a href="$modes_href">
+    <span>Isolate</span>Choose where code runs <b aria-hidden="true">→</b>
+    <small>Worktrees keep edits separate. Sandboxes isolate execution on your machine or a worker.</small>
+  </a>
+  <a href="$server_href">
+    <span>Reconnect</span>Keep jobs running <b aria-hidden="true">→</b>
+    <small>Close your terminal. A persistent server keeps working while you’re away.</small>
+  </a>
+</nav>
+<figure class="shot">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="$shot-dark.png">
+    <img src="$shot.png" width="1440" height="900" loading="lazy" alt="The console's home. Every open branch sits on one time axis. A branch that waits on you is amber, with an Answer button. Running branches have Steer, ready ones have Merge, and each row shows what it cost.">
+  </picture>
+  <figcaption>The console's board. Each turn is a bar, each tool call a tick. Amber waits on you. Demo data from a scripted agent; no model ran.</figcaption>
+</figure>
 <nav class="team-setup" aria-label="Using Branchyard with AIPlex">
   <header>
     <h2>Using AIPlex?</h2>
@@ -32,13 +56,6 @@
     <small>Share CPU, memory and storage across Docker and Kubernetes. Reserve a slot for each delegated task.</small>
   </a>
 </nav>
-<figure class="shot">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="$shot-dark.png">
-    <img src="$shot.png" width="1440" height="900" loading="lazy" alt="The console's home. Every open branch sits on one time axis. A branch that waits on you is amber, with an Answer button. Running branches have Steer, ready ones have Merge, and each row shows what it cost.">
-  </picture>
-  <figcaption>The console's board. Each turn is a bar, each tool call a tick. Amber waits on you. Demo data from a scripted agent; no model ran.</figcaption>
-</figure>
 <div id="shelves" class="shelves">$cards</div>
 </main>
 <footer class="site-foot"><p>Apache-2.0 · <a href="$repo" rel="noopener">Source on GitHub</a></p></footer>

@@ -409,6 +409,9 @@ def landing_html(shelves: list[Shelf], links: dict[str, PurePosixPath], titles: 
     here = PurePosixPath("index.html")
     start = links.get("getting-started.md")
     start_href = relative(start, here) if start else "#shelves"
+    delegate = links.get("delegation.md")
+    modes = links.get("modes.md")
+    server = links.get("server.md")
     models = links.get("model-gateway.md")
     compute = links.get("sandboxplex.md")
     cards = []
@@ -428,17 +431,25 @@ def landing_html(shelves: list[Shelf], links: dict[str, PurePosixPath], titles: 
             f"<ul>{''.join(rows)}</ul></section>"
         )
     shot = "_files/assets/screenshots/console-board"
-    install = f"curl -fsSL {REPO_URL}/releases/latest/download/install.sh | sh -s -- --setup"
+    install = (
+        f"curl -fsSL {REPO_URL}/releases/latest/download/install.sh | sh -s -- --no-setup\n"
+        'export PATH="$HOME/.local/bin:$PATH"\n'
+        "by --version"
+    )
     return (
         head(
             "Branchyard documentation",
-            "Run several coding agents at once, each on its own branch. Merge what passes.",
+            "Delegate tasks, compare fixes and check the combined code. Run locally, in a sandbox or on a server.",
             "",
         )
         + '<body class="home">\n'
         + topbar("", menu=False)
         + template("home.html").substitute(
             start_href=start_href,
+            demo_href=start_href + "#compare-two-patches-without-a-model" if start else "#shelves",
+            delegate_href=relative(delegate, here) if delegate else "#shelves",
+            modes_href=relative(modes, here) if modes else "#shelves",
+            server_href=relative(server, here) if server else "#shelves",
             models_href=relative(models, here) + "#connect-a-repository" if models else "#shelves",
             compute_href=relative(compute, here) if compute else "#shelves",
             install=html.escape(install),

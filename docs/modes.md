@@ -1,19 +1,19 @@
 # Where harnesses run and where state lives
 
-Branchyard supports five execution and storage tiers, ordered below from simplest to most isolated. Choose the lowest tier that meets your requirements, and use the command in the last column to verify your setup.
+Run an agent in a local Git worktree with no server. Need isolation? Use a [container sandbox](container-sandbox.md) on a Docker host or a [Kubernetes sandbox](cloud-execution.md) on a configured cluster. Need the job to outlive your terminal? Start it on a [persistent server](#server). You can combine server execution with either sandbox.
 
 Every deployment answers two separate questions:
 
 1. **Where does the harness process run** (and what files, environment variables, and networks can it access)?
 2. **Where are branch records stored** (and who can reach them)?
 
-The first three tiers configure how the harness process runs. The last two configure how branch state is stored and shared, and can be combined with any of the first three tiers (for example, a PostgreSQL-backed server can run harnesses locally, with `--isolated`, or inside a sandbox).
+The first three rows describe how agents run. The last two describe how Branchyard stores and shares their work. A server can run an agent directly, with a private home directory or inside a sandbox.
 
 | Tier | When to use it | Configuration (CLI flag / `branchyard.toml`) | What it guarantees (and what it does not) | Requirements | How to verify |
 |---|---|---|---|---|---|
 | [**Local**](#local) | Trying Branchyard locally with minimal setup | Default (`--provider local` / `[defaults] provider = "local"`) | Each harness runs in its own Git worktree and process group. On Linux, `--permissions read-only` or `edit-worktree` restricts filesystem writes to the preset's scope ([file guard](#the-file-guard)). *Not* a full sandbox: the harness runs as your user, in your `HOME`, with your credentials, and can read any file you can read. | None | `by doctor` shows `provider.default` as `local (the default)` and `host.landlock` with the kernel ABI; runs print `by: local mode` (and `by: guard: landlock (PRESET)` when guarded) |
 | [**Isolated**](#isolated) | Keeping the harness out of your personal dotfiles and default logins | `--isolated` / `[defaults] isolated = true` (`--isolated=false` overrides per run) | Gives the branch a private `HOME` at `.branchyard/homes/BRANCH` and strips `ANTHROPIC*`, `CLAUDE*`, `OPENAI*`, `CODEX*`, and `BRANCHYARD_*` environment variables, except Claude Code's Vertex AI selectors. *Not* a sandbox: still runs as your user with access to your filesystem, network, and other environment variables. | You must pass credentials explicitly ([provisioning](provisioning.md)) since your personal `HOME` is hidden | Runs print `by: isolated mode`; `by show BRANCH` shows `local, isolated: private HOME, not a sandbox`; `by config show` shows where `isolated` was set |
-| [**Sandbox provider**](#sandbox) | Isolating the harness from your host filesystem and process space | `--provider microsandbox --image REF` / `[defaults] provider = "microsandbox"` + `[microsandbox] image = "REF"`; `--provider recipe:NAME` / `provider = "recipe"` + `recipe = "NAME"`; `--provider substrate` + `--substrate-*` flags | Runs each turn inside a microVM, custom recipe host, or remote actor with only the worktree and explicitly passed variables. Qualification is recorded per runtime; see [cloud execution](cloud-execution.md) and its dated evidence. | Microsandbox: KVM, source build with `--features microsandbox`, Rust 1.94, `libcap-ng`, `msb` runtime. Recipe: custom scripts and SSH target. Substrate: a Substrate cluster | `by doctor` (`provider.default` and `host.kvm`), `by up --plan` (`provider` step), or `by recipe check NAME` |
+| [**Sandbox provider**](#sandbox) | Giving each agent a separate execution environment | Choose a provider and an image. See [provider flags and requirements](#sandbox). | The provider controls how files, processes and network access are isolated. A container or Kubernetes allocation lasts one turn. | A configured runtime on the worker, with an image containing the agent | Check the worker and image using the [runtime guide](cloud-execution.md). |
 | [**Shared server**](#server) | Running branches that outlive your terminal session or run on a dedicated host | Host: `by serve` (with `[serve] config = "FILE"` in `branchyard.toml`). Client: `--remote URL --token-file FILE` (`--repo`, `--ca-file`) / `[remote] url`, `token_file`, `ca_file`, `repo` | Central SQLite state store for branches and operations, scoped multi-tenant tokens, and background execution that survives client disconnects. *Not* process isolation by itself: local-provider branches still run as the server's OS user. | A server host, TLS when listening off loopback, and `--allow-provider` if using sandboxes | `by doctor` (`server.reachable` and `server.problems` on the client; `serve.config` and `serve.database` on the host) and `by serve --check` |
 | [**PostgreSQL**](#postgres) | Running multiple servers and `by worker` processes against a shared queue | `by serve --database postgres://USER@HOST/NAME` / `"database"` in the server config file | Queued operations are claimed and executed once across multiple workers and server restarts. Does not change how harness processes are isolated. | A PostgreSQL database and a binary built with `--features postgres` (included in prebuilt release binaries) | `by doctor` (`serve.database`) and `by serve --check` |
 
@@ -23,10 +23,11 @@ For both the **Local** and **Isolated** tiers on Linux, passing `--permissions r
 
 Available tiers depend on which Cargo features were compiled into your `by` binary:
 
-| Binary source | Local | Isolated | Recipe, Substrate | Microsandbox | Server, SQLite | PostgreSQL |
-|---|---|---|---|---|---|---|
-| Prebuilt release archive or `install.sh` (`by` and `branchyard-server`) | yes | yes | yes | **no** | yes | yes |
-| Default source build (`cargo install --locked --path crates/branchyard-cli`) | yes | yes | yes | **no** | yes | **no** |
+| Binary source | Local processes, containers, Agent Sandbox, recipes and Substrate | Microsandbox | Server with SQLite | PostgreSQL |
+|---|---|---|---|---|
+| Portable release (default installer) | yes | no | yes | yes |
+| [Linux runtime release](distribution.md#prebuilt-binaries) (`--runtime`) | yes | yes | yes | yes |
+| Default source build | yes | no | yes | no |
 
 If you request a feature that was not compiled into your binary, `by` refuses before creating any resources and prints the exact rebuild command. From a checkout of this repository, you can enable optional features as follows:
 
@@ -37,9 +38,7 @@ cargo install --locked --path crates/branchyard-cli --features microsandbox,post
 cargo install --locked --path crates/branchyard-server --features postgres    # only the branchyard-server binary
 ```
 
-`by init` inspects the running binary's compiled features (`build.microsandbox` and `build.postgres`; see [setup](setup.md)). On a build without Microsandbox support, it omits Microsandbox from interactive choices and notes the rebuild command if KVM is available. On a build without PostgreSQL support, `by init server` marks PostgreSQL as requiring `--features postgres`.
-
-Running a Microsandbox microVM also requires the `msb` runtime at the matching SDK version and read/write access to `/dev/kvm` (see [sandbox providers](providers.md#microsandbox-provider)). A machine without KVM can compile the feature and run unit tests, but cannot boot a microVM.
+`by init` inspects the running binary's compiled features (`build.microsandbox` and `build.postgres`; see [setup](setup.md)). A portable binary lacks the Microsandbox feature. For KVM hosts, choose the [Linux runtime package](distribution.md#prebuilt-binaries) or build with `--features microsandbox`. Also install the [matching runner](microsandbox-runtime.md) and grant the worker access to `/dev/kvm`. A binary with the feature still needs a working host.
 
 ## Local
 
@@ -147,10 +146,14 @@ Status, 27 October 2026: built; hermetic, and run live once. Hermetic: `/bin/sh`
 
 ## Sandbox
 
-A sandbox provider runs each turn's harness somewhere that is not your process space. Three exist; all three are **unqualified**: they run against fakes in this repository's tests (the Microsandbox mapping, a fake Substrate cluster, a recipe's scripts), and none has run a harness on a real runtime in them. See [validation](validation.md) before you rely on one.
+Use a [Docker container](container-sandbox.md) on a worker with gVisor, or run in [Agent Sandbox on Kubernetes](agent-sandbox-gke.md). Both copy in the worktree, return the edits and destroy the allocation after each turn. Your next turn starts in a fresh sandbox. The server keeps the branch history.
+
+For local runs, use the [CLI examples](cloud-execution.md#run-from-the-cli). On a shared server, an operator configures an [execution preset](server.md#execution-presets). Choose that preset in the console or with `by run --remote --env ID`. The preset selects the runtime and worker requirements. A server alone does not isolate the agent.
 
 | Provider | Flag | File | Prerequisites |
 |---|---|---|---|
+| [Container](container-sandbox.md) | `--provider container --image IMAGE@sha256:DIGEST` | [Server preset](cloud-execution.md#select-through-the-console) for remote runs | Local Docker daemon on the worker, gVisor by default and a digest-pinned image |
+| [Agent Sandbox](agent-sandbox-gke.md) | `--provider agent-sandbox --kube-context CONTEXT --kube-namespace NAMESPACE --image IMAGE@sha256:DIGEST` | [Server preset](cloud-execution.md#select-through-the-console) for remote runs | Configured cluster, runtime policy and digest-pinned image |
 | Microsandbox | `--provider microsandbox --image REF [--cpus N] [--memory MIB] [--pass-env NAME,...]` | `[defaults] provider = "microsandbox"` and `[microsandbox] image`, `cpus`, `memory_mib` (or `memory`), `pass_env`, `keep` (or `keep_sandbox`), `snapshots` (or `sandbox_snapshots`) | KVM; a build with `--features microsandbox`; `msb`. An image that has the harness installed |
 | Recipe | `--provider recipe:NAME` | `[defaults] provider = "recipe"` and `recipe = "NAME"`, with `[recipes.NAME]` ([recipes](recipes.md)) | Your create, exec, suspend, resume and destroy commands, trusted with `by recipe trust NAME` |
 | Agent Substrate | `--provider substrate` with `--substrate-*` flags ([substrate](substrate.md)) | none: the file takes no `substrate` | A cluster and a template that runs the bridge |
@@ -159,9 +162,9 @@ A sandbox provider runs each turn's harness somewhere that is not your process s
 by run "Fix the flaky parser test" --provider microsandbox --image ghcr.io/me/claude:1 --pass-env ANTHROPIC_API_KEY
 ```
 
-**Guaranteed, when the provider works:** the harness sees the worktree (mounted or copied), a home of its own and the variables you named, and not your filesystem or your login. A kept sandbox, snapshots and live branching are options of the lifecycle ([sandbox snapshots](sandbox-snapshots.md)).
+**Check connectivity before delegating.** A sandbox that cannot reach the host runs without delegation tools. Container and Agent Sandbox deny networking by default. Review [network settings](cloud-execution.md#run-from-the-cli) before allowing access to a model or tool.
 
-**Not guaranteed:** that the provider is sound. They are unqualified. Network egress policy is enforced only for local branches on Linux with user namespaces; sandboxes declare none ([egress](egress.md)). A sandbox that cannot reach the host runs a delegating turn without the delegation tools, and the turn says so.
+**Check the runtime you plan to use.** The [execution records](cloud-execution.md#evidence) describe which configurations were exercised. [Snapshots](sandbox-snapshots.md) and live branching depend on provider support.
 
 Before it starts, `by` says: `by: sandbox mode: harnesses run in Microsandbox microVMs from IMAGE; the worktree is mounted at /workspace`. On a build without the SDK the same command stops before creating anything:
 
@@ -225,7 +228,7 @@ by worker --config .branchyard/server.json --database postgres://branchyard@db.i
 
 or `"database": "postgres://…"` in the server's file. The URL is stored in that file, so it holds no password: use a `.pgpass` file. [Server](server.md) has the schema, the scheduling and the labels.
 
-**Needs the `postgres` feature.** The released binaries have it. A `cargo install` from the README does not, and then `by serve` would refuse to start. `by serve --check` says so first, without connecting to anything:
+**Needs the `postgres` feature.** The released binaries have it. A default source build does not, and then `by serve` would refuse to start. `by serve --check` says so first, without connecting to anything:
 
 ```text
 $ by serve --config .branchyard/server.json --check
@@ -248,8 +251,7 @@ The branch records which one a branch ran in, and `by show` says so. Where it ra
 
 ## Not done
 
-- The sandbox rungs have not run a harness on a real runtime from this repository's tests. Microsandbox compiles and passes its unit tests; its KVM tests are `#[ignore]`d. No Substrate cluster has been used.
-- No released binary has the Microsandbox SDK. Shipping one needs `libcap-ng` at build time and a story for KVM and `msb` in `by up`; that is a decision, not a fix. Until then, the rung is reachable only from a source build.
+- A successful local check cannot establish isolation on another worker. Review [runtime evidence and its limits](cloud-execution.md#evidence) for the host and provider you intend to use.
 - The file guard has no flag of its own: the preset decides it, and `BRANCHYARD_GUARD=off` is the only way to run a preset unguarded on a host that has Landlock. It guards writes only; a read scope (keeping a harness out of `~/.ssh`) and guarding `--ask` and a denying default (which name no preset) are not built.
 - The sandbox's address for the host is three keys with three names (`[connectors] sandbox_gateway`, `[models] sandbox_host`, `[connectors] effects_sandbox_host`). They are not merged.
 - `--isolated` and `--provider` are two controls for one axis. A single `isolation = "none" | "private-home" | "sandbox"` would be clearer; it is a design change, not made here.
