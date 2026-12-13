@@ -2,9 +2,15 @@
 
 Before changing a dependency lock or patch, review its diff and record the
 new SHA-256 in the [build plan](../tools/microsandbox-runtime-build.json).
-Run `python3 tests/test_build_microsandbox_runtime.py` from the repository
-root. It verifies the committed files against the plan without downloading
-a runtime. Keep previous release evidence unchanged.
+After reviewing the plan, update `BUILD_PLAN_SHA256` in the
+[installer](../tools/install_microsandbox_runtime.py) to its SHA-256.
+Verify both checks from the repository root without downloading a runtime.
+Keep previous release evidence unchanged.
+
+```sh
+python3 tests/test_build_microsandbox_runtime.py
+python3 tests/test_install_microsandbox_runtime.py
+```
 
 Branchyard's Linux x86_64 runtime release includes a source patch that counts
 the kernel mapping inside the configured guest RAM budget. The upstream
