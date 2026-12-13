@@ -1,7 +1,8 @@
 //! The companion page in headless Chromium against a real server: it pairs
 //! from a link, sees a branch appear and settle over the event stream,
 //! sends a follow-up from the branch page, shows each turn's own cost on its
-//! receipt, decides from the deck, shows which files two open branches
+//! receipt, cancels held decisions on a repository or identity change,
+//! decides from the deck, shows which files two open branches
 //! hold, and lists a problem on its home page only while there is one.
 //! Driven by Playwright
 //! (`companion_browser.js`); skipped, saying so, when Node or Playwright's
@@ -69,6 +70,99 @@ cargo test --test parser
 ```
 ";
 
+fn browser_config(f: &Fixture) -> branchyard_server::Config {
+    let mut config = f.config();
+    config.app.enabled = true;
+    config.app.push = false;
+    // A person's policy that asks before a write, so a turn parks on an
+    // approval the page decides.
+    config.approvals = ApprovalSettings {
+        person: Some(ApprovalPolicy {
+            rules: [("write *".to_owned(), Approval::Ask)].into(),
+            ..ApprovalPolicy::default()
+        }),
+        ..ApprovalSettings::default()
+    };
+    config
+}
+
+fn browser_command(
+    module: &std::path::Path,
+    config: &branchyard_server::Config,
+    server: &Server,
+    script: &str,
+) -> Result<Command, String> {
+    let companion = store::open(config)?;
+    let request = link::LinkRequest {
+        name: Some("browser".into()),
+        tenant: "default".into(),
+        scopes: vec!["read".into(), "run".into(), "merge".into()],
+        repos: None,
+        ttl: None,
+        code_ttl: None,
+        public_url: None,
+        qr: false,
+    };
+    let (_, code) = link::create(
+        config,
+        companion.as_ref(),
+        &request,
+        branchyard_support::time::now_ms(),
+    )?;
+
+    let browsers = std::env::var("PLAYWRIGHT_BROWSERS_PATH").ok().or_else(|| {
+        std::path::Path::new("/opt/pw-browsers")
+            .is_dir()
+            .then(|| "/opt/pw-browsers".to_owned())
+    });
+    let mut command = Command::new("node");
+    command
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests")
+                .join(script),
+        )
+        .env("PLAYWRIGHT", module)
+        .env("BY_URL", server.url())
+        .env("BY_CODE", code);
+    if let Some(path) = browsers {
+        command.env("PLAYWRIGHT_BROWSERS_PATH", path);
+    }
+    Ok(command)
+}
+
+#[test]
+fn pending_approvals_stay_with_their_repository_and_operator() {
+    let Some(module) = playwright() else {
+        eprintln!("skipped: no Playwright module (set BY_TEST_PLAYWRIGHT)");
+        return;
+    };
+    let f = Fixture::new();
+    let mut config = browser_config(&f);
+    config.repos.push(("docs".into(), f.extra_repo("docs")));
+    let server = Server::start(config.clone());
+    let asker = server
+        .client()
+        .repo("app")
+        .submit_task(&task("PERMISSION WRITE d.txt=4", "asker"), &new_key())
+        .unwrap();
+    let mut command =
+        browser_command(&module, &config, &server, "companion_identity_browser.js").unwrap();
+    let status = match command.env("BY_REVIEW_TOKEN", common::TOKEN).status() {
+        Ok(status) => status,
+        Err(e) => {
+            eprintln!("skipped: cannot run node: {e}");
+            return;
+        }
+    };
+    assert!(
+        status.success(),
+        "identity browser journey exited with {status}"
+    );
+    let done = await_operation(&server.client(), &asker.id);
+    assert_eq!(done.state, OperationState::Succeeded, "{done:?}");
+}
+
 #[test]
 fn the_page_pairs_follows_the_stream_and_sends() {
     let Some(module) = playwright() else {
@@ -76,11 +170,8 @@ fn the_page_pairs_follows_the_stream_and_sends() {
         return;
     };
     let f = Fixture::new();
-    let mut config = f.config();
-    config.app.enabled = true;
+    let mut config = browser_config(&f);
     common::costly_harness(&mut config);
-    // No push service is reachable here; the page's in-page notices remain.
-    config.app.push = false;
     // A delegating parent runs a child that asks it a question. The child's
     // `ask` is Branchyard's own MCP server, which the fake agent starts
     // from the `by` the engine names, so the real `by` is built here.
@@ -93,58 +184,15 @@ fn the_page_pairs_follows_the_stream_and_sends() {
         )
         .to_path_buf(),
     );
-    // A person's policy that asks before a write, so a turn parks on an
-    // approval the page decides.
-    config.approvals = ApprovalSettings {
-        person: Some(ApprovalPolicy {
-            rules: [("write *".to_owned(), Approval::Ask)].into(),
-            ..ApprovalPolicy::default()
-        }),
-        ..ApprovalSettings::default()
-    };
     // An operation requiring a label no worker carries is a problem as soon
     // as it is queued, so the page's problems strip has one to show.
     config.unclaimable_after = Duration::ZERO;
     let server = Server::start(config.clone());
-    let companion = store::open(&config).unwrap();
-    let request = link::LinkRequest {
-        name: Some("browser".into()),
-        tenant: "default".into(),
-        scopes: vec!["read".into(), "run".into(), "merge".into()],
-        repos: None,
-        ttl: None,
-        code_ttl: None,
-        public_url: None,
-        qr: false,
-    };
-    let (_, code) = link::create(
-        &config,
-        companion.as_ref(),
-        &request,
-        branchyard_support::time::now_ms(),
-    )
-    .unwrap();
-
-    let browsers = std::env::var("PLAYWRIGHT_BROWSERS_PATH").ok().or_else(|| {
-        std::path::Path::new("/opt/pw-browsers")
-            .is_dir()
-            .then(|| "/opt/pw-browsers".to_owned())
-    });
-    let mut command = Command::new("node");
+    let mut command = browser_command(&module, &config, &server, "companion_browser.js").unwrap();
     command
-        .arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/companion_browser.js"
-        ))
-        .env("PLAYWRIGHT", &module)
-        .env("BY_URL", server.url())
-        .env("BY_CODE", &code)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
-    if let Some(path) = browsers {
-        command.env("PLAYWRIGHT_BROWSERS_PATH", path);
-    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => {
@@ -228,6 +276,16 @@ fn the_page_pairs_follows_the_stream_and_sends() {
         },
     );
     assert_eq!(boss.state, OperationState::Succeeded, "{boss:?}");
+    // A completed operation can still carry a failed branch. Report its
+    // actual error before waiting for a question it can never receive.
+    let status = server.client().repo("app").branch("boss").unwrap().status;
+    assert!(
+        matches!(
+            status,
+            branchyard::BranchStatus::NoChanges | branchyard::BranchStatus::Ready
+        ),
+        "delegating parent could not start: {status:?}"
+    );
     let kid = server
         .client()
         .repo("app")

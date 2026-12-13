@@ -9,6 +9,19 @@ installs `kata-qemu` itself. See the [managed GKE runtime
 guide](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/sandbox-pods)
 and [runtime architecture](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/sandbox-pods).
 
+For [SandboxPlex](sandboxplex.md), choose the gVisor runtime and a cold,
+network-denied allocation with no additional mounts, egress rules or sidecars.
+The scheduler reserves capacity before submitting a Sandbox and activates
+the reservation with the verified Pod UID. It checks both the Pod deadline
+and the entry command. The image needs `date +%s` and `sleep`.
+
+Enable kubelet local ephemeral-storage accounting on the nodes. The runtime
+container requests the reserved MiB and has the same limit. Check that the
+cluster honors these fields and accounts for the disk-backed `emptyDir`
+volumes. Kubelet enforcement relies on measurement and eviction. A write
+can exceed the limit before eviction. Persistent volume claims and
+storage billing are outside this profile.
+
 Prepare the cluster and namespaces with `tools/agent_sandbox_gke.py` as described
 in `agent-sandbox-gke.md`. The provider requires an explicit operator kubeconfig
 context, a prepared namespace and a private receipt directory. It invokes the
@@ -112,6 +125,10 @@ ingress, host mounts and write scopes are not offered.
 The host principal needs get/create/watch/delete on Sandboxes, Pods and
 NetworkPolicies in the selected namespace, create on `pods/exec`, and read
 access to the Namespace, RuntimeClass, Nodes and `kube-system/anetd` DaemonSet.
+For managed allocations, also allow the worker to list Pods and
+NetworkPolicies in the namespace, discover the GKE networking API and list
+FQDNNetworkPolicies if served. Checks refuse conflicting permissions or
+ambiguous runtime ownership.
 Direct `kubectl exec` avoids the Python SDK's sandboxd port-forward limitation
 on gVisor and Kata. See the [upstream client
 documentation](https://github.com/kubernetes-sigs/agent-sandbox/tree/main/clients/python/agentic-sandbox-client).

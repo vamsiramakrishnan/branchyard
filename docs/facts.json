@@ -1608,5 +1608,10 @@
       "runtime": 3,
       "workflows": 18
     }
+  },
+  "schema": {
+    "pattern_bytes_max": 65536,
+    "patterns_max": 64,
+    "pattern_compiled_bytes_max": 1048576
   }
 }

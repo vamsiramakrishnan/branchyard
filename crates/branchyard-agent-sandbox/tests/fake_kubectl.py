@@ -7,7 +7,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-root = Path(__file__).parent
+# The engine fixture reuses this protocol with a separate guest filesystem.
+# Keep durable intent checks active in both test layouts.
+native = globals().get("native_fixture")
+root = native.root if native else Path(__file__).parent
 state_path = root / "state.json"
 state = json.loads(state_path.read_text())
 args = sys.argv[1:]
@@ -48,6 +51,14 @@ def kind(value, named=True):
     return value
 
 
+if operation == "api-resources":
+    assert args == ["--api-group=networking.gke.io", "-o", "name"]
+    if state.get("discovery_failed"):
+        sys.exit(1)
+    if not state.get("no_fqdn_api"):
+        print("fqdnnetworkpolicies.networking.gke.io")
+    sys.exit(0)
+
 if operation == "get":
     name = args[1] if len(args) > 1 and not args[1].startswith("--") else ""
     resource = kind(args[0], bool(name))
@@ -66,7 +77,8 @@ if operation == "get":
             observed["handler"] = "runc"
         emit(observed)
     if resource == "node":
-        emit({"metadata": {"uid": "node-uid", "labels": {"sandbox.gke.io/runtime": "runc" if state.get("wrong_node") else runtime,
+        emit({"metadata": {"uid": "node-uid", "labels": {
+            "sandbox.gke.io/runtime": "runc" if state.get("wrong_node") else runtime,
             "cloud.google.com/gke-nodepool": runtime}}, "spec": {"providerID": "gce://test-project/zone/node"},
             "status": {"nodeInfo": {"operatingSystem": "linux", "containerRuntimeVersion": "containerd://2.4.1",
                 "kubeletVersion": state.get("version", "v1.37.1-gke.3020000")},
@@ -101,11 +113,18 @@ if operation == "create":
     # Prove the durable intent precedes external creation. The shared template and pool are no
     # allocation's: they carry no owner.
     if resource not in ("sandboxtemplate", "sandboxwarmpool"):
-        receipts = list(root.glob("*-receipts/*.json")) + list(root.glob("receipts/*.json"))
-        assert receipts and any(json.loads(path.read_text())["owner"] == body["metadata"]["labels"]["branchyard.io/owner"] for path in receipts)
+        if native:
+            paths = (root.parent / "repo/.branchyard/native").glob("*/*.json")
+        else:
+            paths = list(root.glob("*-receipts/*.json")) + list(root.glob("receipts/*.json"))
+        owner = body["metadata"]["labels"]["branchyard.io/owner"]
+        receipt = next(r for r in (json.loads(path.read_text()) for path in paths) if r["owner"] == owner)
+        if resource == "sandbox" and "activeDeadlineSeconds" in body["spec"]["podTemplate"]["spec"]:
+            assert receipt["reservation"]["submitted"] and receipt["reservation"]["grant"]["id"]
+            if state.get("uncertain_create"):
+                sys.exit(1)
         if resource == "sandboxclaim":
-            assert any((json.loads(path.read_text()).get("pooled") or {}).get("template") == body["spec"]["sandboxTemplateRef"]["name"]
-                       for path in receipts), "the claim's intent is durable before the claim exists"
+            assert receipt["pooled"]["template"] == body["spec"]["sandboxTemplateRef"]["name"]
     state["counter"] += 1
     body["metadata"]["uid"] = f"uid-{state['counter']}"
     state["objects"][key] = body
@@ -135,6 +154,8 @@ if operation == "create":
             state["objects"][f"pod/{pod_name}"] = pod
         body["status"] = {"sandbox": {"name": sandbox_name}, "conditions": [{"type": "Ready", "status": "True"}]}
     if resource == "sandbox":
+        if native:
+            native.reset()
         body["status"] = {"conditions": [{"type": "Ready", "status": "True"}]}
         pod = json.loads(json.dumps(body["spec"]["podTemplate"]))
         pod["metadata"].update({"name": name, "namespace": namespace, "uid": "pod-uid",
@@ -212,6 +233,8 @@ if operation == "exec":
     assert command[:5] == ["setpriv", "--no-new-privs", "--", "sh", "-c"]
     command[5] = command[5].replace("/var/run/branchyard-identity/pod-uid", str(identity))
     os.environ["HOME"] = str(root / "home")
+    if native:
+        command = native.translate(command)
     result = subprocess.run(command, check=False)
     code = result.returncode if result.returncode >= 0 else 128 - result.returncode
     if code:

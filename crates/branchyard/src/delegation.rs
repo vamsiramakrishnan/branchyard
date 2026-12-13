@@ -3498,26 +3498,28 @@ impl Local {
             land: request.land,
             review: request.review.clone(),
         };
-        if child_grant.can_spawn() {
-            crate::projection::tools(&self.options)?;
-        }
         let seat = seated.as_ref().map(|(_, seat, _)| seat);
         let isolated =
             caller.home.is_some() || self.options.isolated || seat.is_some_and(|s| s.isolated);
-        // Every child is given the delegation tools; refuse one whose
-        // harness could not take them where it would run.
-        harness::check_delegation_tools(
-            profile,
-            isolated || crate::placement::sandboxed(caller.provider.as_ref()),
-        )?;
+        // A managed guest cannot reach the host. The trusted scheduler
+        // delegates through the SDK and never projects an MCP server.
+        let managed = crate::sandboxplex::enabled();
+        if !managed {
+            if child_grant.can_spawn() {
+                crate::projection::tools(&self.options)?;
+            }
+            harness::check_delegation_tools(
+                profile,
+                isolated || crate::placement::sandboxed(caller.provider.as_ref()),
+            )?;
+        }
         // The same harness keeps the parent's executable override.
         let command = match profile.id == own.id {
             true => caller.command.clone(),
             false => None,
         };
-        let launch = harness::command(profile, command.as_deref());
-        self.yard
-            .admit_provider(caller.provider.as_ref(), &self.options)?;
+        self.yard.admit_turn(caller, &self.options)?;
+        crate::sandbox_delegation::check_spawn(&self.yard, caller)?;
         // A child keeps its parent's opt-out, never one of its own.
         let composing = TaskOptions {
             unapproved_tools: self.options.unapproved_tools || caller.unapproved_tools,
@@ -3529,7 +3531,11 @@ impl Local {
             isolated || crate::placement::sandboxed(caller.provider.as_ref()),
             &self.yard.approval_settings(),
         )?;
-        harness::check_available(profile.harness, &launch)?;
+        // As for a managed root, the image supplies the executable.
+        if !managed {
+            let launch = harness::command(profile, command.as_deref());
+            harness::check_available(profile.harness, &launch)?;
+        }
         let seated_provision = seat.and_then(|s| s.provision.as_ref());
         let model = child_model(
             request.model.as_deref(),
@@ -5968,6 +5974,7 @@ Checks on the merged result: \
             cost_session: None,
             session_costs: Default::default(),
             provider: None,
+            managed_sandbox: false,
             provision: None,
             grant: Some(Grant {
                 envelope: Envelope::default(),

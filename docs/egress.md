@@ -209,6 +209,8 @@ A rule may name what a call touches as well as the tool: `Tool(spec)`. It matche
 | `Write(/var/out/*)` | an absolute file path | Matched against the absolute path. |
 | `WebFetch(domain:example.com)` | a URL on that host or a subdomain | Any other spec is a glob over the whole URL. |
 
+The matcher checks the whole input. For example, `Edit(src/**/test*.rs)` covers both `src/test.rs` and `src/lib/test_parser.rs`. Repeated stars use a forward search or a table of reachable path positions, avoiding recursive retries. The SDK preserves unresolved parent directories when no working directory is supplied, so `../../src/file.rs` cannot match `Edit(src/**)`.
+
 A compound shell command is split on `&&`, `||`, `;`, `|` and newlines. An allowing rule matches only when every part matches and nothing is substituted (`$(…)`, backticks), so `Bash(git *)` does not allow `git status && rm -rf x`. A denying rule matches when any part does. A redirection such as `2>&1` splits too, so an allowing rule refuses it unless that part matches. The command is read from the call's `command` input; the path from `file_path`, `path`, `notebook_path` or `filePath`; the URL from `url`.
 
 A Claude Code Bash call that asks to run outside its sandbox (`dangerouslyDisableSandbox`) reaches the policy as `Bash:unsandboxed`, so `Bash` and `Bash(git *)` do not allow it. The presets that deny the shell deny it by name.

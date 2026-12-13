@@ -69,6 +69,24 @@ impl Control {
         self.get(kind, name, Some(&self.config.namespace))
     }
 
+    /// GKE's FQDN policy API is optional. A discovery error must not be
+    /// treated as proof that no FQDN policy could grant network access.
+    pub fn has_fqdn_api(&self) -> Result<bool, ProviderError> {
+        let mut command = self.command();
+        command.args([
+            "api-resources",
+            "--api-group=networking.gke.io",
+            "-o",
+            "name",
+        ]);
+        let output = run(command, None, Duration::from_secs(45))?;
+        let names = std::str::from_utf8(&output.stdout)
+            .map_err(|_| runtime_error("invalid Kubernetes API discovery output"))?;
+        Ok(names
+            .lines()
+            .any(|n| n.trim() == crate::manifest::FQDN_RESOURCE))
+    }
+
     pub fn create(&self, value: &Value) -> Result<(), ProviderError> {
         let mut command = self.namespaced();
         command.args(["create", "-f", "-", "-o", "json"]);

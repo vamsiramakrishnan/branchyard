@@ -1,9 +1,34 @@
 # Status
 
+## Branchyard 0.9.0 and AIPlex 1.2.0
+
+On 13 December 2026 the [local compute suite](ci-gates.md#exercise-storage-kubernetes-and-delegation-together)
+ran a Branchyard scheduler against a local AIPlex development tenant. The
+extended scenarios used simulated Docker, kubectl and ACP harnesses. An
+unconfirmed 128 MiB Pod teardown blocked a 129 MiB container under a
+256 MiB team cap. A fresh scheduler verified deletion and the container
+could start. A separate parent and child completed with distinct runtime
+identities and two destruction receipts.
+
+These checks used local source builds before release packaging. See the
+[operator guide](sandboxplex.md) for prerequisites and upgrade order.
+
+On the same day, a hermetic [Chromium test](companion.md) used a local
+server, two repositories and a fake agent. Switching repositories or
+operators during Undo cancelled the held decision. Delayed sign-in replies
+did not replace the new session. Only the new operator's explicit approval
+reached the agent. The host refused Unix socket creation, so the Python SDK
+delegation example and the Companion and Trajectory delegation journeys
+could not finish. These paths use the local delegation broker. The managed
+scheduler test above uses the Rust API.
+
+Not done: live gVisor mount sizes, Kubernetes eviction, cluster identity,
+model calls or reconciliation with provider invoices.
+
 ## Branchyard 0.8.0 and AIPlex 1.1.0
 
 Use the [model gateway](model-gateway.md) for model requests and the
-[managed container guide](sandboxplex.md) for compute limits. These features
+[managed sandbox guide](sandboxplex.md) for compute limits. These features
 have different prerequisites and different evidence.
 
 Local qualification uses real Branchyard and AIPlex processes, a disposable

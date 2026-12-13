@@ -112,6 +112,10 @@ pub(crate) struct Record {
     /// Where the harness runs; `None` is local.
     #[serde(default)]
     pub provider: Option<Provider>,
+    /// Once managed, later turns still need operator admission. The live
+    /// reservation itself stays in the scheduler, never in this record.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed_sandbox: bool,
     /// What the branch may delegate, and for a delegated child the limits
     /// and denials its parent imposed. `None`: no delegation.
     #[serde(default)]

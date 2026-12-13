@@ -78,7 +78,9 @@ There is no JSON Schema crate in the workspace's offline vendor set, so Branchya
 
 When no alternative of `anyOf` or `oneOf` matches, the error names the closest one (of the value's type, then with the fewest errors) and its first two errors: `$.kind: matches none of the 2 alternatives in oneOf (closest, oneOf[0]: $.kind: must be "lib")`. A value matching more than one alternative of `oneOf` is refused naming them. `uniqueItems` names the repeat: `$.tags[1]: repeats the item at [0]`.
 
-The same checker, with the same keywords, checks a [result contract](delegation.md#result-contract), except that a contract refuses `format`.
+Maps, [result contracts](delegation.md#result-contract) and [message kinds](messaging.md) share the same checker. Contracts and message kinds refuse `format`.
+
+Each schema can use up to <!-- fact:schema.patterns_max -->64<!-- /fact --> distinct patterns. Branchyard compiles each one once, even when several fields share it. A pattern can contain up to <!-- fact:schema.pattern_bytes_max -->65,536<!-- /fact --> UTF-8 bytes. The regex compiler also applies an approximate limit of <!-- fact:schema.pattern_compiled_bytes_max -->1,048,576<!-- /fact --> bytes per compiled pattern. A short expression with a large repetition count can exceed that limit. Branchyard refuses the schema at declaration and identifies the field. Reduce the repetition count or use `maxLength` for a length bound.
 
 Numbers compare by value (`1` equals `1.0`); `integer` accepts `3.0`. At most 20 errors are reported for one answer.
 

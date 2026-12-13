@@ -386,8 +386,7 @@ fn execute_turn(turn: Turn<'_>, lease: Lease) -> Result<Branch, Error> {
     let mut driven_turn = false;
     let mut turn_from: Option<u64> = None;
     let result = (|| {
-        turn.yard
-            .admit_provider(record.provider.as_ref(), turn.options)?;
+        turn.yard.admit_turn(&record, turn.options)?;
         recorder.record(Activity::Status(record.info.status.clone()))?;
         if let Some(note) = &turn.note {
             recorder.record(Activity::Warning(note.clone()))?;
@@ -725,7 +724,11 @@ fn run(
     let reach = crate::endpoint::reach(turn.yard, record);
     let projection = match &reach {
         Reach::Never(why) => {
-            if record.grant.is_some() {
+            if record.managed_sandbox && record.grant.as_ref().is_some_and(|g| g.has_helpers()) {
+                recorder.record(Activity::Warning(format!(
+                    "only the scheduler can delegate during this turn because {why}"
+                )))?;
+            } else if record.grant.is_some() {
                 recorder.record(Activity::Warning(format!(
                     "delegation is unavailable in this sandbox: {why}, so this turn runs \
                      without delegation tools"

@@ -275,3 +275,144 @@ fn inspection_rejects_deadline_or_isolation_drift_before_admitting_guest_command
     managed.destroy("test")?;
     Ok(())
 }
+
+#[test]
+fn storage_requires_positive_managed_budget_before_contacting_docker() -> TestResult {
+    let f = Fixture::new()?;
+    let control = Arc::new(Allocator::default());
+    assert!(open(&f, Config::default())?
+        .with_storage_mib(10)
+        .ensure(&spec())
+        .is_err());
+    assert!(open(&f, Config::default())?
+        .with_admission(control.clone())
+        .with_storage_mib(0)
+        .ensure(&spec())
+        .is_err());
+    assert!(!f.scratch.path().join("calls.jsonl").exists());
+    assert!(!f.receipt_path().exists());
+    Ok(())
+}
+
+#[test]
+fn storage_caps_all_writable_trees_and_recovers_from_its_original_receipt() -> TestResult {
+    let f = Fixture::new()?;
+    let control = Arc::new(Allocator::default());
+    let managed = open(&f, Config::default())?
+        .with_admission(control.clone())
+        .with_storage_mib(17);
+    managed.ensure(&spec())?;
+    let mut process = managed.exec("test", &command(&f))?;
+    assert!(process.wait()?.success());
+    process.teardown();
+    let calls = f.calls()?;
+    let probes: Vec<_> = calls
+        .iter()
+        .filter(|args| args.iter().any(|arg| arg == "stat"))
+        .collect();
+    assert_eq!(probes.len(), 2);
+    assert!(probes
+        .iter()
+        .all(|args| args.iter().any(|arg| arg == "PATH=/usr/bin:/bin")));
+    let mut receipt: crate::receipt::Receipt =
+        serde_json::from_slice(&fs::read(f.receipt_path())?)?;
+    assert_eq!(receipt.storage_mib, Some(17));
+    assert!(receipt.volumes.is_empty());
+    let docker: Value = serde_json::from_slice(&fs::read(f.scratch.path().join("docker.json"))?)?;
+    let inspected = &docker["container"];
+    let host = &inspected["HostConfig"];
+    assert_eq!(host["ShmSize"], 2228224);
+    assert_eq!(
+        host["Tmpfs"],
+        json!({
+            "/workspace": "rw,nosuid,nodev,exec,size=8912896,mode=0700,uid=1000,gid=1000",
+            "/branchyard/home": "rw,nosuid,nodev,exec,size=2228224,mode=0700,uid=1000,gid=1000",
+            "/tools": "rw,nosuid,nodev,exec,size=2228224,mode=0700,uid=1000,gid=1000",
+            "/tmp": "rw,nosuid,nodev,noexec,size=2228224,mode=1777",
+        })
+    );
+    assert_eq!(inspected["Mounts"], json!([]));
+    let workspace = json!({"Type":"tmpfs","Destination":"/workspace"});
+    let mut repeated = inspected.clone();
+    repeated["Mounts"] = json!([workspace]);
+    repeated["HostConfig"]["Mounts"] = Value::Null;
+    assert!(crate::verify::verify(&repeated, &receipt)?.is_empty());
+
+    for (field, value) in [
+        ("/HostConfig/Tmpfs", json!({})),
+        (
+            "/HostConfig/Mounts",
+            json!([{"Type":"volume","Target":"/tools"}]),
+        ),
+        ("/Mounts", json!([{"Type":"volume","Destination":"/tools"}])),
+        ("/Mounts", json!([{"Type":"tmpfs","Destination":"/other"}])),
+        ("/Mounts", json!([workspace, workspace])),
+        ("/Mounts", Value::Null),
+    ] {
+        let mut altered = inspected.clone();
+        *altered.pointer_mut(field).ok_or("invalid test pointer")? = value;
+        assert!(
+            crate::verify::verify(&altered, &receipt).is_err(),
+            "{field}"
+        );
+    }
+    receipt.volumes.push("x".repeat(64));
+    assert!(crate::verify::verify(inspected, &receipt).is_err());
+    receipt.volumes.clear();
+    receipt.grant = None;
+    assert!(crate::verify::verify(inspected, &receipt).is_err());
+
+    f.mode("shm-drift")?;
+    assert!(managed.inspect("test").is_err());
+    assert!(managed.exec("test", &command(&f)).is_err());
+    assert_eq!(control.checks.load(Ordering::SeqCst), 1);
+    f.mode("")?;
+    let recovered = open(&f, Config::default())?.with_admission(control.clone());
+    assert!(recovered.exec("test", &command(&f)).is_err());
+    assert!(recovered.inspect("test")?.is_some());
+    recovered.destroy("test")?;
+    assert_eq!(control.settlements.load(Ordering::SeqCst), 1);
+    assert!(!f.receipt_path().exists());
+    assert!(f
+        .calls()?
+        .iter()
+        .all(|call| !call.iter().any(|arg| arg == "volume")));
+    Ok(())
+}
+
+#[test]
+fn runtime_ignoring_requested_storage_never_runs_guest_commands() -> TestResult {
+    let f = Fixture::new()?;
+    let control = Arc::new(Allocator::default());
+    let managed = open(&f, Config::default())?
+        .with_admission(control.clone())
+        .with_storage_mib(1);
+    f.mode("ignored-tmpfs")?;
+    let error = managed.ensure(&spec()).unwrap_err().to_string();
+    assert!(error.contains("unverified tmpfs size"), "{error}");
+    assert!(managed.exec("test", &command(&f)).is_err());
+    assert!(f
+        .calls()?
+        .iter()
+        .all(|call| !call.iter().any(|arg| arg == "--interactive")));
+    managed.destroy("test")?;
+    assert_eq!(control.settlements.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn image_volumes_cannot_consume_unbudgeted_storage_before_inspection() -> TestResult {
+    let f = Fixture::new()?;
+    let managed = open(&f, Config::default())?
+        .with_admission(Arc::new(Allocator::default()))
+        .with_storage_mib(64);
+    f.mode("image-volume")?;
+    let error = managed.ensure(&spec()).unwrap_err().to_string();
+    assert!(error.contains("cannot declare volumes"), "{error}");
+    assert!(!f.receipt_path().exists());
+    assert!(f
+        .calls()?
+        .iter()
+        .all(|call| !call.iter().any(|arg| arg == "create")));
+    Ok(())
+}

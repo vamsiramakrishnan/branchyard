@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use crate::docker::{Docker, TIMEOUT};
 use crate::receipt::{Locked, Receipt};
+use crate::verify::storage::Storage;
 use crate::verify::{digest_image, hex_id, object, refused, verify, verify_identity};
 use crate::Config;
 
@@ -47,6 +48,7 @@ pub struct ContainerProvider {
     state_dir: PathBuf,
     docker: Docker,
     admission: Option<Arc<dyn crate::Admission>>,
+    storage_mib: Option<u32>,
 }
 
 impl ContainerProvider {
@@ -61,6 +63,7 @@ impl ContainerProvider {
             config,
             state_dir,
             admission: None,
+            storage_mib: None,
             docker: Docker {
                 binary: "docker".into(),
             },
@@ -78,6 +81,14 @@ impl ContainerProvider {
     /// resume standalone if a worker loses its configuration during recovery.
     pub fn with_admission(mut self, admission: Arc<dyn crate::Admission>) -> Self {
         self.admission = Some(admission);
+        self
+    }
+
+    /// Limit total writable scratch and shared memory for a managed allocation.
+    /// The three copied trees start empty on tmpfs and count against memory.
+    /// The pinned image must support GNU-compatible filesystem statistics.
+    pub fn with_storage_mib(mut self, storage_mib: u32) -> Self {
+        self.storage_mib = Some(storage_mib);
         self
     }
 
@@ -158,6 +169,12 @@ impl ContainerProvider {
             .as_deref()
             .ok_or_else(|| refused("missing image"))?;
         let actual = object(self.docker.json(&["image", "inspect", image])?)?;
+        // Docker can allocate anonymous image volumes at create time,
+        // before inspection. A bounded worker must never allocate those.
+        let volumes = &actual["Config"]["Volumes"];
+        if self.storage_mib.is_some() && !volumes.is_null() && volumes != &json!({}) {
+            return Err(refused("storage-limited images cannot declare volumes"));
+        }
         let image_id = actual["Id"]
             .as_str()
             .filter(|id| id.strip_prefix("sha256:").is_some_and(hex_id))
@@ -179,8 +196,11 @@ impl ContainerProvider {
         }
         let cpus = spec.resources.cpus.unwrap_or(1);
         let memory = spec.resources.memory_mib.unwrap_or(1024);
-        let bytes = serde_json::to_vec(&json!({"image":image,"image_id":image_id,"cpus":cpus,"memory":memory,"config":self.config}))
-            .map_err(io::Error::other)?;
+        let mut settings = json!({"image":image,"image_id":image_id,"cpus":cpus,"memory":memory,"config":self.config});
+        if let Some(mib) = self.storage_mib {
+            settings["storage_mib"] = json!(mib);
+        }
+        let bytes = serde_json::to_vec(&settings).map_err(io::Error::other)?;
         Ok(Receipt {
             version: 1,
             name: spec.name.clone(),
@@ -191,6 +211,7 @@ impl ContainerProvider {
             image_id: image_id.into(),
             cpus,
             memory,
+            storage_mib: self.storage_mib,
             config: self.config.clone(),
             id: None,
             volumes: Vec::new(),
@@ -200,15 +221,20 @@ impl ContainerProvider {
 
     fn create(&self, receipt: &Receipt) -> Result<(), ProviderError> {
         let memory = (u64::from(receipt.memory) * 1024 * 1024).to_string();
-        self.docker.run(&[
+        let name = receipt.container_name();
+        let owner = format!("io.branchyard.owner={}", receipt.owner);
+        let digest = format!("io.branchyard.spec={}", receipt.digest);
+        let cpus = receipt.cpus.to_string();
+        let init = receipt.init_script();
+        let mut args = vec![
             "container",
             "create",
             "--name",
-            &receipt.container_name(),
+            &name,
             "--label",
-            &format!("io.branchyard.owner={}", receipt.owner),
+            &owner,
             "--label",
-            &format!("io.branchyard.spec={}", receipt.digest),
+            &digest,
             "--runtime",
             self.config.runtime.docker_name(),
             "--network",
@@ -227,20 +253,30 @@ impl ContainerProvider {
             "--pids-limit",
             "256",
             "--cpus",
-            &receipt.cpus.to_string(),
+            &cpus,
             "--memory",
             &memory,
             "--memory-swap",
             &memory,
-            "--mount",
-            "type=volume,destination=/workspace",
-            "--mount",
-            "type=volume,destination=/branchyard/home",
-            // The tool tree is copied in here after the home (docs/tools-model.md).
-            "--mount",
-            "type=volume,destination=/tools",
-            "--tmpfs",
-            "/tmp:rw,nosuid,nodev,noexec,size=67108864,mode=1777",
+        ];
+        let flags;
+        if let Some(mib) = receipt.storage_mib {
+            flags = Storage::new(mib)?.flags();
+            args.extend(flags.iter().map(String::as_str));
+        } else {
+            args.extend([
+                "--mount",
+                "type=volume,destination=/workspace",
+                "--mount",
+                "type=volume,destination=/branchyard/home",
+                // The tool tree is copied in here after the home (docs/tools-model.md).
+                "--mount",
+                "type=volume,destination=/tools",
+                "--tmpfs",
+                "/tmp:rw,nosuid,nodev,noexec,size=67108864,mode=1777",
+            ]);
+        }
+        args.extend([
             "--env",
             "HOME=/branchyard/home",
             "--workdir",
@@ -249,10 +285,11 @@ impl ContainerProvider {
             "never",
             "--entrypoint",
             "sh",
-            &receipt.image,
+            receipt.image.as_str(),
             "-c",
-            &receipt.init_script(),
-        ])?;
+            init.as_str(),
+        ]);
+        self.docker.run(&args)?;
         Ok(())
     }
 
@@ -261,6 +298,9 @@ impl ContainerProvider {
             .id
             .as_deref()
             .ok_or_else(|| refused("allocation has no receipt"))?;
+        if let Some(mib) = receipt.storage_mib {
+            Storage::new(mib)?.probe(&self.docker, id)?;
+        }
         self.docker.run(&["container", "exec", "--user", "1000:1000", "--env", "HOME=/branchyard/home", id,
             "sh", "-c", "test -w /workspace && test -w /branchyard/home && test -w /tools && test \"$(id -u)\" = 1000 && command -v tar >/dev/null && command -v setsid >/dev/null"])?;
         Ok(())
@@ -305,6 +345,10 @@ impl SandboxProvider for ContainerProvider {
 
     fn ensure(&self, spec: &SandboxSpec) -> Result<SandboxInfo, ProviderError> {
         validate_spec(spec)?;
+        if let Some(mib) = self.storage_mib {
+            self.admission()?;
+            Storage::new(mib)?;
+        }
         if self.admission.is_some() && self.config != Config::default() {
             return Err(refused(
                 "managed containers require gVisor with networking disabled",
@@ -382,6 +426,9 @@ impl SandboxProvider for ContainerProvider {
             grant.current()?;
         }
         self.ready(&receipt)?;
+        if let Some(grant) = &receipt.grant {
+            grant.current()?;
+        }
         Ok(info(&spec.name, &running))
     }
 
@@ -424,6 +471,11 @@ impl SandboxProvider for ContainerProvider {
         let Some(receipt) = self.receipt(&locked, name, &self.daemon()?)? else {
             return Err(ProviderError::NotFound(name.into()));
         };
+        if self.storage_mib != receipt.storage_mib {
+            return Err(refused(
+                "configured storage differs from the active allocation",
+            ));
+        }
         let found = self
             .lookup(&receipt)?
             .ok_or_else(|| ProviderError::NotFound(name.into()))?;
@@ -438,6 +490,10 @@ impl SandboxProvider for ContainerProvider {
             grant.current()?;
             self.admission()?.check(grant, &id)?;
             grant.current()?;
+            if let Some(mib) = receipt.storage_mib {
+                Storage::new(mib)?.probe(&self.docker, &id)?;
+                grant.current()?;
+            }
         } else if self.admission.is_some() {
             return Err(refused(
                 "unmanaged container cannot receive managed commands",

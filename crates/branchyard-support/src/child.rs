@@ -76,6 +76,7 @@ pub fn scrub(command: &mut Command) -> &mut Command {
         "BRANCHYARD_SANDBOXPLEX_URL",
         "BRANCHYARD_SANDBOXPLEX_TOKEN_FILE",
         "BRANCHYARD_SANDBOXPLEX_LIFETIME_SECONDS",
+        "BRANCHYARD_SANDBOXPLEX_STORAGE_MIB",
     ] {
         command.env_remove(name);
     }

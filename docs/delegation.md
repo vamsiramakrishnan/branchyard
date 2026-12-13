@@ -121,6 +121,50 @@ A harness in a sandbox cannot run the host's `by`, read `.branchyard/` or reach 
 - **Which sandboxes.** Microsandbox, whose guest gets the runtime's default network. Tested end to end with the fake provider, whose sandboxes run on this host and reach the endpoint on loopback: a sandboxed harness spawns a sandboxed child, waits for it and reads the report the child sent through its own endpoint; the child is refused when it inspects its parent; an earlier turn's, a child's and a made-up token are refused. Not checked against a Microsandbox guest on a KVM host. A Substrate actor cannot reach the engine's host, so a delegating turn there records `delegation is unavailable in this sandbox: a substrate sandbox cannot reach this host, where the delegation tools are served, so this turn runs without delegation tools` and runs without them, whether delegation was asked for that turn or kept from an earlier one; a recipe's machine is treated the same way. Serving the endpoint through the Substrate router, as `sandbox_gateway` can name the gateway's routed ingress, is not done.
 - **Not done.** A driver that cannot pass an HTTP MCP server cannot give a sandboxed harness the tools, and its turn fails with the driver's refusal: Codex's app-server driver, Pi and Amp, and an ACP agent that does not advertise `mcpCapabilities.http`. For Codex the shape is known (codex-cli 0.157.1's server configuration has `url` and `http_headers`, and `codex mcp add --url` takes a streamable HTTP server), but its driver passes servers as a thread `config` override, and that override has not been checked with a `url` server, so it still refuses one. The endpoint sends no stream of its own, so a server's own notifications are dropped (`by mcp` sends none). A call whose HTTP request the harness abandons is not cancelled: it runs to its end.
 
+If a local client cannot open the delegation socket, check whether the
+endpoint still exists. Branchyard offers restart instructions for a missing
+socket and reports the access error when the socket is present. The local
+broker requires permission to use Unix sockets.
+
+### Delegating a managed sandbox
+
+With [SandboxPlex](sandboxplex.md), the trusted Rust scheduler can give a
+parent an `Envelope` and start a child while the parent is running. Use the
+same `Yard` or a clone. From the parent's `SandboxEvent::Started` observer,
+call this helper and handle the returned status or error before returning.
+
+```rust
+use branchyard::{Branch, Error, Inspection, Spawn, TaskOptions};
+use std::time::Duration;
+
+pub fn run_child(
+    parent: &Branch,
+    approved_options: TaskOptions,
+    request: Spawn,
+    timeout: Duration,
+) -> Result<Inspection, Error> {
+    let scheduler = parent.delegate(approved_options)?;
+    let child = scheduler.spawn(request)?;
+    scheduler.wait(&child.name, timeout)
+}
+```
+
+Call `parent.wait_subtree()?` only after the parent turn ends, as it also waits
+for the parent's own local turn. The
+[paired turn test](../crates/branchyard/tests/native/sandboxplex/delegated.rs)
+shows the full sequence. Network-denied guests receive no delegation endpoint.
+
+The scheduler obtains the parent reservation and generation from the active
+turn. The child inherits the provider and gets a separate runtime. Plan for
+two pool slots and twice the resources of one turn. Each native child uses
+the parent's full CPU, memory and storage allowance, so run siblings one
+at a time and wait for cleanup between them. A child's deadline cannot
+exceed the parent's. Closing the parent revokes outstanding children.
+Reopening the repository cannot reconstruct
+delegation authority from events or receipts. Managed branches still require
+the operator settings after restart. Forks and reincarnations are unavailable
+for managed turns.
+
 ### Children on other harnesses
 
 A child spawned on another harness (`by spawn --harness`, the MCP `spawn` tool's `harness`, a seat's) gets the same two things a root on that harness would, through that harness's provisioner: the `branchyard` delegation server (every child is delegated, a leaf included) and, when its grant is not empty, its [connector grant](connectors.md#grants), narrowed to its parent's. It inherits its parent's placement: its parent's sandbox provider, if any, and a private home when its parent has one (or the delegating options or its seat ask for one). A grant needs a private home in every mode, so a branch with a grant has one, and so do its children. It reaches every harness the same way: the granted packages and `INDEX.md` under `~/.branchyard/connectors/` and the turn's token in `~/.branchyard/gateway-token` of the private home, `ANVIL_GATEWAY_URL` and `ANVIL_GATEWAY_TOKEN_FILE` on the harness's process, and one line in its instructions (the column below), which is how the harness's shell finds the gateway through the packaged CLI and SDKs ([connectors](connectors.md#harness-environment-branchyard-sets-anvils-clis-and-sdks-read)). The gateway is never given to a harness as an MCP server of its own. In a sandbox, `ANVIL_GATEWAY_URL` is the address the sandbox reaches it at ([connectors](connectors.md#sandboxes)).

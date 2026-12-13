@@ -324,6 +324,23 @@ impl Config {
         Ok(())
     }
 
+    /// Online reservations cover one newly created gVisor Pod with no
+    /// network access. A store, sidecar or named destination opens egress
+    /// even under [`Network::Deny`]. A pool allocates outside the grant.
+    pub fn validate_admission(&self) -> Result<(), ProviderError> {
+        self.validate()?;
+        if self.runtime != Runtime::Gvisor
+            || self.network != Network::Deny
+            || self.has_policy()
+            || self.pool_size().is_some()
+        {
+            return Err(invalid(
+                "managed Agent Sandbox requires gVisor, network deny, and no warm pool, store, credential proxy, gateway or egress hosts",
+            ));
+        }
+        Ok(())
+    }
+
     /// Refuse an unsupported allocation before creating runtime resources.
     /// The image must be an immutable OCI `repository@sha256:digest` reference.
     /// Unset limits select one CPU and 1024 MiB, with requests equal to limits.

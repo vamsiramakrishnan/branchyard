@@ -210,3 +210,39 @@ process to recover the slot. Docker and the ACP
 agent are test doubles. Use this to check the integration without a Docker
 daemon, model credentials or a live cloud account. Verify the isolation
 and cleanup of a real runner separately.
+
+### Exercise storage, Kubernetes and delegation together
+
+Use paired source checkouts for these changes. Keep the default check above
+for compatibility with the older pinned release. Build the two Branchyard
+binaries as above. From the Branchyard root run the following commands
+with the updated AIPlex checkout next to it and dependencies already cached.
+
+```bash
+mkdir -p target/paired
+(cd ../aiplex && GOPROXY=off go build -o ../branchyard/target/paired/aiplex ./cmd/aiplex-cli)
+python3 tools/qualify_sandboxplex.py --aiplex target/paired/aiplex --extended
+```
+
+The extended check builds the Rust native integration test offline and starts
+a disposable AIPlex development tenant. It holds a simulated 128 MiB Pod
+through a failed deletion and refuses a 129 MiB container under a shared
+256 MiB cap. After a fresh process reclaims the Pod it retries the container.
+The final case starts a parent and child in the same scheduler and checks
+the scheduler identity, inherited resource limits, parent generation,
+deadlines and both receipts against AIPlex. The check also rejects receipts
+that claim measured usage for these simulated runtimes.
+The harness, Docker and kubectl are local test doubles. No model,
+cluster, Docker socket or cloud account is needed.
+
+For focused regressions run these checks from the same checkout.
+
+```bash
+cargo test --locked --offline -p branchyard-agent-sandbox -p branchyard-container
+cargo test --locked --offline -p branchyard --lib -- policy::tests:: json_schema::tests:: sandbox_delegation::tests::
+BY_TEST_PREBUILT_BINS=1 cargo test --locked --offline -p branchyard --test native
+```
+
+The matcher tests compare generated input with a reference implementation,
+exercise long near misses and check schema compilation budgets. For browser
+workflows, see [console checks](companion.md).

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.9.0 - 2026-12-13
+
+- Share CPU, memory and ephemeral storage across [Docker and GKE Agent Sandbox runners](docs/sandboxplex.md) with AIPlex 1.2.0. A failed cleanup keeps capacity reserved. Run `by services gc` on the owning runner to retry removal.
+- [Delegate from the Rust scheduler](docs/sandboxplex.md#delegate-from-a-running-parent). Each child needs a separate slot, inherits the running parent's limits and must finish by the parent's deadline.
+- Switching repositories or accounts during Undo cancels unsent console approvals. A delayed sign-in or pairing reply can no longer replace the current session.
+- Replace recursive permission matching and preserve consecutive parent directories in relative paths. Check the [new schema limits](docs/map.md#schemas) if your workflows use large or numerous regular expressions.
+
+Upgrade policy writers, API replicas and schedulers before enabling storage. Drain existing reservations first. The original managed Docker profile remains compatible with AIPlex 1.1.0.
+
+The [local suite](docs/status.md) used real Branchyard and AIPlex processes with simulated Docker, Kubernetes and agent responses. Not done: live gVisor or cluster enforcement, model calls or provider invoice checks.
+
 ## 0.8.0 - 2026-12-12
 
 - Connect to AIPlex with `by models connect`. The CLI explains when a saved repository route still needs a trust decision. Use `by explain BRANCH` for the recorded provider, model decisions, usage and the next action.

@@ -367,6 +367,15 @@ def skill_eval_facts():
     }
 
 
+def schema_pattern_limits():
+    """Read the declaration limits shared by maps, contracts and message kinds."""
+    source = (ROOT / "crates/branchyard/src/json_schema.rs").read_text()
+    return {
+        name.lower(): int(value)
+        for name, value in re.findall(r"^const (PATTERN\w*_MAX): usize = ([\d_]+);", source, re.M)
+    }
+
+
 def compute():
     crates = workspace_crates()
     return {
@@ -396,6 +405,7 @@ def compute():
         "stages": stage_facts(),
         "document_skills": json.loads((ROOT / "plugins/branchyard/capabilities.json").read_text())["skills"],
         "skill_eval": skill_eval_facts(),
+        "schema": schema_pattern_limits(),
     }
 
 
@@ -461,6 +471,7 @@ def regions(facts):
         "derivatives.ports_catalogs": str(derived["ports"]["catalogs"]),
         "artifact_preview.page_cap": str(facts["artifact_preview"]["page_cap"]),
         "artifact_preview.row_page": str(facts["artifact_preview"]["row_page"]),
+        **{f"schema.{name}": f"{limit:,}" for name, limit in facts["schema"].items()},
         "workspace.crate_count": str(facts["workspace"]["crate_count"]),
         "http.route_count": str(facts["http"]["route_count"]),
         "metrics.count": str(len(facts["metrics"])),

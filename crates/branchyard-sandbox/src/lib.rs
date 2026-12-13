@@ -20,12 +20,14 @@
 
 use std::fmt;
 
+mod admission;
 pub mod conformance;
 pub mod exec;
 pub mod fake;
 mod provider;
 mod traced;
 
+pub use admission::{Admission, Grant};
 pub use provider::{
     Checkpoint, ExecSpec, ExitStatus, Launch, Mount, Process, ProviderError, Resources,
     SandboxInfo, SandboxProvider, SandboxSpec,
