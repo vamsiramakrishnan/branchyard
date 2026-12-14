@@ -50,7 +50,8 @@ pub use upstream::Transport;
 mod usage;
 
 use branchyard_config::{
-    check_allowed_route, check_key_command, extract_access_point_slug, valid_ap_slug, TokenProxyContext,
+    check_allowed_route, check_key_command, extract_access_point_slug, valid_ap_slug,
+    TokenProxyContext,
 };
 use branchyard_support::LockExt as _;
 use std::collections::{BTreeMap, HashMap, VecDeque};

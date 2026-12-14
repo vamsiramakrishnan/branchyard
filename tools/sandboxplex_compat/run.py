@@ -125,8 +125,10 @@ def verified_facts(report):
     return {
         "date": report["started_utc"][:10],
         "platform": report["platform"]["system"] + " " + report["platform"]["arch"],
-        "packages": {repo: sorted(v for v, p in report["packages"].items() if p["repo"] == repo)
-                     for repo in ("branchyard", "aiplex")},
+        "packages": {
+            repo: sorted(v for v, p in report["packages"].items() if p["repo"] == repo)
+            for repo in ("branchyard", "aiplex")
+        },
         "outcomes": {c["case"]: c["status"] for c in cases},
         "scope": report["scope"],
         "verdict": summary["verdict"],
@@ -148,7 +150,7 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("result.json"))
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--case", action="append", choices=CASES, help="Repeat to select a subset")
-    parser.add_argument("--verify-report", type=Path, help="Check a complete replay offline and emit documentation facts")
+    parser.add_argument("--verify-report", type=Path, help="Verify a full replay offline and emit docs facts")
     args = parser.parse_args()
     if args.verify_report:
         print(json.dumps(verified_facts(json.loads(args.verify_report.read_text()))))

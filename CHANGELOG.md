@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.9.2 - 2026-12-15
+## 0.9.2 - 2026-12-14
 
 - Reject invalid token proxy context names before launch. Names must fit in 64 bytes.
 - Match gateway and CLI pricing for reasoning tiers. Unknown parenthesized tiers have no catalog price.

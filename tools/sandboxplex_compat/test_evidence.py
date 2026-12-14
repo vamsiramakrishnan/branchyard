@@ -8,8 +8,8 @@ from zipfile import ZipFile
 
 import artifacts
 from lab import check_pair
-from scheduler import check_storage
 from run import verified_facts
+from scheduler import check_storage
 
 
 class EvidenceTests(unittest.TestCase):
