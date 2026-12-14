@@ -9,9 +9,28 @@ from zipfile import ZipFile
 import artifacts
 from lab import check_pair
 from scheduler import check_storage
+from run import verified_facts
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_incomplete_or_contradictory_replay_cannot_be_published(self):
+        raw = (artifacts.LOCK.parent / "evidence/results.json").read_text()
+        self.assertTrue(verified_facts(json.loads(raw))["outcomes"])
+        for change in (
+            lambda r: r["cases"].pop(),
+            lambda r: r["cases"].append(r["cases"][0]),
+            lambda r: r["cases"][0].update(status="SKIP"),
+            lambda r: r["cases"][0]["observed"]["final_database"].update(holds=1),
+            lambda r: r.update(scope="Live isolation"),
+            lambda r: r["packages"].clear(),
+            lambda r: r["summary"]["results"].update(PASS=14),
+            lambda r: r["summary"].update(verdict="ALL CLEAR"),
+        ):
+            report = json.loads(raw)
+            change(report)
+            with self.assertRaises(ValueError):
+                verified_facts(report)
+
     def test_digest_drift(self):
         with tempfile.TemporaryDirectory() as root:
             data = Path(root) / "client"

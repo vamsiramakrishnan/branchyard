@@ -96,6 +96,46 @@ def run_case(name, cache, sources):
     return item
 
 
+SCOPE = (
+    "Published Linux executables + wheels, disposable loopback services, SQLite WAL. "
+    "Simulated Docker, Pod, ACP and HTTP scheduler delegation. No live isolation."
+)
+
+
+def verified_facts(report):
+    """Bind a full package replay to its release lock before publishing any claims."""
+    lock = artifacts.LOCK.read_bytes()
+    if report["release_lock_sha256"] != hashlib.sha256(lock).hexdigest() or report["packages"] != json.loads(lock):
+        raise ValueError("package evidence differs from releases.json")
+    if report["scope"] != SCOPE or report["platform"]["system"] != "Linux":
+        raise ValueError("unexpected scope for Linux package qualification")
+    cases = report["cases"]
+    if "setup_error" in report or Counter(c["case"] for c in cases) != Counter(CASES.keys()):
+        raise ValueError("incomplete or repeated package scenarios")
+    for case in cases:
+        if case["status"] != ("UNSAFE" if case["unsafe"] else "PASS"):
+            raise ValueError(f"missing or inconsistent outcome for {case['case']}")
+        if case["case"] != "branchyard-wheels" and case["observed"]["final_database"]["holds"] != 0:
+            raise ValueError(f"outstanding holds after {case['case']}")
+    counts = Counter(c["status"] for c in cases)
+    summary = report["summary"]
+    code = int(counts["UNSAFE"] > 0)
+    if summary["results"] != dict(counts) or summary["exit_code"] != code or summary["verdict"] != VERDICTS[code]:
+        raise ValueError("package summary contradicts individual cases")
+    return {
+        "date": report["started_utc"][:10],
+        "platform": report["platform"]["system"] + " " + report["platform"]["arch"],
+        "packages": {repo: sorted(v for v, p in report["packages"].items() if p["repo"] == repo)
+                     for repo in ("branchyard", "aiplex")},
+        "outcomes": {c["case"]: c["status"] for c in cases},
+        "scope": report["scope"],
+        "verdict": summary["verdict"],
+    }
+
+
+VERDICTS = ("SELECTED CHECKS PASSED", "BLOCK UNRESTRICTED MIXING", "INCOMPLETE")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, default=CACHE)
@@ -108,7 +148,11 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("result.json"))
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--case", action="append", choices=CASES, help="Repeat to select a subset")
+    parser.add_argument("--verify-report", type=Path, help="Check a complete replay offline and emit documentation facts")
     args = parser.parse_args()
+    if args.verify_report:
+        print(json.dumps(verified_facts(json.loads(args.verify_report.read_text()))))
+        return 0
     names = list(dict.fromkeys(args.case or CASES))
     cache = args.cache.resolve()
     start = time.monotonic()
@@ -121,8 +165,7 @@ def main():
             "python": platform.python_version(),
             "sqlite_inspector": sqlite3.sqlite_version,
         },
-        "scope": "Published Linux executables + wheels, disposable loopback services, SQLite WAL. "
-        "Simulated Docker, Pod, ACP and HTTP scheduler delegation. No live isolation.",
+        "scope": SCOPE,
         "release_lock_sha256": hashlib.sha256(artifacts.LOCK.read_bytes()).hexdigest(),
         "jobs": args.jobs,
         "offline": args.offline,
@@ -145,7 +188,7 @@ def main():
     report["summary"] = {
         "results": dict(counts),
         "exit_code": rc,
-        "verdict": ["SELECTED CHECKS PASSED", "BLOCK UNRESTRICTED MIXING", "INCOMPLETE"][rc],
+        "verdict": VERDICTS[rc],
         "elapsed_seconds": round(time.monotonic() - start, 3),
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)

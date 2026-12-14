@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Delegate tasks, compare patches and merge checked changes. Branchyard for Cursor.",
-    "version": "0.9.1"
+    "version": "0.9.2"
   },
   "plugins": [
     {

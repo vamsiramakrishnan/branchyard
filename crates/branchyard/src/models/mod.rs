@@ -49,6 +49,9 @@ pub use upstream::Target as BaseUrl;
 pub use upstream::Transport;
 mod usage;
 
+use branchyard_config::{
+    check_allowed_route, check_key_command, extract_access_point_slug, valid_ap_slug, TokenProxyContext,
+};
 use branchyard_support::LockExt as _;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
@@ -375,7 +378,7 @@ impl ManagedTokenProxy {
         let ap = tp
             .access_point
             .clone()
-            .or_else(|| extract_ap_slug(&backend.url).map(str::to_owned))
+            .or_else(|| extract_access_point_slug(&backend.url).map(str::to_owned))
             .filter(|s| valid_ap_slug(s))
             .ok_or_else(|| {
                 format!(
@@ -386,13 +389,9 @@ impl ManagedTokenProxy {
         let binary = tp.binary.as_deref().unwrap_or("aiplex");
         let mut cmd = branchyard_support::child::command(binary);
         if let Some(ctx) = &tp.context {
-            if !valid_tp_context(ctx) {
-                return Err(format!(
-                    "models.backends.{}.token_proxy.context: invalid context {ctx:?}",
-                    backend.name
-                ));
-            }
-            cmd.args(["--context", ctx]);
+            let context = TokenProxyContext::parse(ctx)
+                .map_err(|e| format!("models.backends.{}.token_proxy.{e}", backend.name))?;
+            cmd.args(["--context", context.as_str()]);
         }
         cmd.args(["auth", "token-proxy", &ap, "--listen", "127.0.0.1:0"])
             .stdin(Stdio::null())
@@ -1465,11 +1464,11 @@ impl Gateway {
                 ));
             }
             if let Some(argv) = &b.key_command {
-                check_key_command_argv(argv)
+                check_key_command(argv)
                     .map_err(|e| format!("models.backends.{name}.key_command: {e}"))?;
             }
             for pattern in &b.allowed_routes {
-                check_allowed_route_pattern(pattern)
+                check_allowed_route(pattern)
                     .map_err(|e| format!("models.backends.{name}.allowed_routes: {e}"))?;
             }
             let compat = match b.compat {
@@ -2457,78 +2456,6 @@ fn check_control_plane(
     Ok(())
 }
 
-fn check_key_command_argv(argv: &[String]) -> Result<(), String> {
-    let Some(prog) = argv.first() else {
-        return Err("must name at least an executable".into());
-    };
-    if prog.trim().is_empty() {
-        return Err("executable must not be empty".into());
-    }
-    if argv.iter().any(|a| a.contains('\0')) {
-        return Err("arguments must not contain a NUL byte".into());
-    }
-    Ok(())
-}
-
-fn check_allowed_route_pattern(pattern: &str) -> Result<(), String> {
-    let trimmed = pattern.trim();
-    let (method, path) = match trimmed.split_once(' ') {
-        Some((m, p)) => (m.trim(), p.trim()),
-        None => ("*", trimmed),
-    };
-    if !matches!(
-        method,
-        "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "*"
-    ) {
-        return Err(format!(
-            "route pattern {pattern:?} has unknown HTTP method {method:?}"
-        ));
-    }
-    if !path.starts_with('/')
-        || path.contains('\\')
-        || path.chars().any(|c| c.is_whitespace() || c.is_control())
-        || path.split('/').any(|seg| seg == "..")
-    {
-        return Err(format!(
-            "route pattern {pattern:?} must start with '/' and contain no '..', '\\' or whitespace"
-        ));
-    }
-    Ok(())
-}
-
-fn valid_ap_slug(slug: &str) -> bool {
-    !slug.is_empty()
-        && slug.len() <= 64
-        && slug != "."
-        && slug != ".."
-        && slug.as_bytes()[0].is_ascii_alphanumeric()
-        && slug
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-}
-
-fn valid_tp_context(ctx: &str) -> bool {
-    !ctx.is_empty()
-        && ctx.len() <= 64
-        && ctx != "."
-        && ctx != ".."
-        && ctx.as_bytes()[0].is_ascii_alphanumeric()
-        && !ctx.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-
-pub(crate) fn extract_ap_slug(url: &str) -> Option<&str> {
-    let path_part = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?
-        .split_once('/')
-        .map(|(_, rest)| rest)?;
-    let rest = path_part
-        .strip_prefix("ap/")
-        .or_else(|| path_part.split("/ap/").nth(1))?;
-    let slug = rest.split(['/', '?', '#']).next()?;
-    (!slug.is_empty()).then_some(slug)
-}
-
 fn check_telemetry(
     tel: &TelemetryConfig,
     backends: &BTreeMap<String, BackendConfig>,
@@ -2812,7 +2739,7 @@ fn check_auth(
                     } else if b
                         .url
                         .as_deref()
-                        .and_then(extract_ap_slug)
+                        .and_then(extract_access_point_slug)
                         .filter(|s| valid_ap_slug(s))
                         .is_none()
                     {
@@ -2821,11 +2748,8 @@ fn check_auth(
                         ));
                     }
                     if let Some(ctx) = &tp.context {
-                        if !valid_tp_context(ctx) {
-                            return Err(format!(
-                                "{at}.token_proxy.context: {ctx:?} must start with an ASCII letter or digit and contain no whitespace"
-                            ));
-                        }
+                        TokenProxyContext::parse(ctx)
+                            .map_err(|e| format!("{at}.token_proxy.{e}"))?;
                     }
                     if let Some(bin) = &tp.binary {
                         if bin.trim().is_empty() || bin.contains('\0') {

@@ -48,3 +48,10 @@ For the staged path alone, use `python3 -B run.py --offline --case upgrade-rollb
 - `races.py` checks simultaneous writes to separate API processes. `sdk.py` compares the same managed launch and event history with each published wheel and server/CLI combination. The Branchyard service registry test concerns fleet membership, separate from SandboxPlex capacity.
 - `preflight.py` is the only operator command. It uses the selected CLI context for read-only checks, verifies administrator and tenant, and compares the current policy with a candidate. It relies on an accurate paused-fleet inventory and creates no lock. It does not patch a released binary.
 - No live container, Pod, isolation, disk enforcement, Postgres, Firestore or external identity provider was qualified. The earlier gateway suite is independent. Simulated provider requests establish intended resource settings and accounting only.
+
+### Verify the recorded run offline
+
+From this directory run `python3 run.py --verify-report evidence/results.json`.
+Exit zero means the package lock, full scenario list, final holds and verdict
+agree. Read the verdict before upgrading. A consistent report can still block
+mixed versions. This command neither launches packages nor tests live isolation.

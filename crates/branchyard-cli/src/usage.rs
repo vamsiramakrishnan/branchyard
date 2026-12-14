@@ -229,37 +229,7 @@ pub fn claude_cost(pricing: &Pricing, turn: &Turn) -> Option<f64> {
 /// then an entry matched exactly or as a `-` prefix (the longest wins);
 /// bare `gpt-5` only exactly (or `gpt-5-codex`), and `gpt-5.6` is Sol.
 pub fn codex_model<'a>(pricing: &'a Pricing, model: &str) -> Option<&'a CodexPrice> {
-    const TIERS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "auto", "none"];
-    let mut name = model.trim().to_ascii_lowercase();
-    if let Some(open) = name.rfind('(') {
-        if name.ends_with(')') {
-            let tier = name[open + 1..name.len() - 1].trim().to_owned();
-            if !(TIERS.contains(&tier.as_str()) || tier == "max" || tier == "ultra") {
-                return None;
-            }
-            name.truncate(open);
-        }
-    }
-    for _ in 0..4 {
-        match TIERS.iter().find(|t| name.ends_with(&format!("-{t}"))) {
-            Some(t) => name.truncate(name.len() - t.len() - 1),
-            None => break,
-        }
-    }
-    let wanted = match name.as_str() {
-        "gpt-5" | "gpt-5-codex" => "gpt-5",
-        "gpt-5.6" => "gpt-5.6-sol",
-        _ => "",
-    };
-    if !wanted.is_empty() {
-        return pricing.codex.iter().find(|p| p.model == wanted);
-    }
-    pricing
-        .codex
-        .iter()
-        .filter(|p| p.model != "gpt-5")
-        .filter(|p| name == p.model || name.starts_with(&format!("{}-", p.model)))
-        .max_by_key(|p| p.model.len())
+    branchyard::models::pricing::match_openai_price(&pricing.codex, model, |p| &p.model)
 }
 
 /// A Codex request's cost: long-context rates for the whole request when

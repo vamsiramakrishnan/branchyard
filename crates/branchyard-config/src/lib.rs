@@ -2245,7 +2245,8 @@ fn check_model_tag(key: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn check_key_command(argv: &[String]) -> Result<(), String> {
+/// Validate the credential helper before either loading or running it.
+pub fn check_key_command(argv: &[String]) -> Result<(), String> {
     let Some(program) = argv.first() else {
         return Err("must name at least an executable".into());
     };
@@ -2258,7 +2259,8 @@ fn check_key_command(argv: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn check_allowed_route(pattern: &str) -> Result<(), String> {
+/// Validate an allowed HTTP method and route pattern.
+pub fn check_allowed_route(pattern: &str) -> Result<(), String> {
     let trimmed = pattern.trim();
     let (method, path) = match trimmed.split_once(' ') {
         Some((m, p)) => (m.trim(), p.trim()),
@@ -2284,7 +2286,8 @@ fn check_allowed_route(pattern: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn valid_ap_slug(slug: &str) -> bool {
+/// Whether this access point identifier can be passed to the token proxy.
+pub fn valid_ap_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 64
         && slug != "."
@@ -2295,13 +2298,27 @@ fn valid_ap_slug(slug: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-fn valid_tp_context(ctx: &str) -> bool {
-    !ctx.is_empty()
-        && ctx.len() <= 128
-        && ctx != "."
-        && ctx != ".."
-        && ctx.as_bytes()[0].is_ascii_alphanumeric()
-        && !ctx.chars().any(|c| c.is_whitespace() || c.is_control())
+/// A context name accepted by the token proxy, borrowed from its configuration.
+pub struct TokenProxyContext<'a>(&'a str);
+
+impl<'a> TokenProxyContext<'a> {
+    /// Validate the argument before passing it to the proxy.
+    pub fn parse(ctx: &'a str) -> Result<Self, String> {
+        if ctx.len() > 64
+            || !ctx.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            || ctx.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(format!(
+                "context {ctx:?} must be 1 to 64 bytes, start with an ASCII letter or digit and contain no whitespace or controls"
+            ));
+        }
+        Ok(Self(ctx))
+    }
+
+    /// The original argument, without trimming or normalization.
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
 }
 
 /// Extract the `<slug>` after `/ap/` in `url`, when present.
@@ -2358,11 +2375,7 @@ fn check_token_proxy(backend: &ModelBackendConfig) -> Result<(), String> {
                 }
             }
             if let Some(ctx) = &tp.context {
-                if !valid_tp_context(ctx) {
-                    return Err(format!(
-                        "context {ctx:?} must start with an ASCII letter or digit and contain no whitespace"
-                    ));
-                }
+                TokenProxyContext::parse(ctx)?;
             }
             if let Some(bin) = &tp.binary {
                 if bin.trim().is_empty() || bin.contains('\0') {
@@ -5475,6 +5488,21 @@ pub fn resolve(root: &Path, path: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_proxy_context_uses_the_runtime_byte_limit() {
+        for n in 0..=129 {
+            let name = "a".repeat(n);
+            assert_eq!(
+                TokenProxyContext::parse(&name).is_ok(),
+                (1..=64).contains(&n)
+            );
+        }
+        assert!(TokenProxyContext::parse(&format!("a{}", "é".repeat(32))).is_err());
+        for bad in ["-prod", "a b", "a\n", "a\0", ".."] {
+            assert!(TokenProxyContext::parse(bad).is_err());
+        }
+    }
 
     const FULL: &str = r#"
 version = 1

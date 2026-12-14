@@ -16,8 +16,11 @@ harness and a digest-pinned image. A refusal stops the launch.
 | [Docker](container-sandbox.md) | Trusted local daemon, gVisor `runsc`, networking disabled | With a storage budget, Branchyard sizes five memory-backed mounts and checks their sizes. |
 | [Kubernetes Agent Sandbox](agent-sandbox.md) | Prepared GKE namespace, gVisor, default-deny network policy, operator kubeconfig | A storage budget is required. The Pod requests and limits local ephemeral storage. The kubelet can evict an over-limit Pod. |
 
-Use Branchyard 0.9.0 or 0.9.1 with AIPlex 1.2.0 or 1.2.1 for storage
-budgets, managed Kubernetes and delegated reservations.
+Storage budgets, managed Kubernetes and delegated reservations first shipped
+in Branchyard 0.9.0 with AIPlex 1.2.0. Verify your exact release pair before rollout.
+
+<!-- fact:sandboxplex.replay -->2026-12-13 · Linux x86_64 · Branchyard 0.8.0 and 0.9.0 with AIPlex 1.1.0 and 1.2.0. 9 passed, 5 unsafe. Staged upgrade and rollback: PASS. **BLOCK UNRESTRICTED MIXING**. Published Linux executables + wheels, disposable loopback services, SQLite WAL. Simulated Docker, Pod, ACP and HTTP scheduler delegation. No live isolation.<!-- /fact -->
+
 Branchyard 0.8.0 with AIPlex 1.1.0 supports the original Docker profile
 without storage budgets or generation-pinned delegation.
 Keep managed runners separate from standalone hosts.
@@ -30,8 +33,8 @@ and its read-only preflight for each affected tenant. The
 provider fixtures. They exercise accounting and recovery independently
 of container isolation.
 
-- Upgrade all AIPlex writers and API replicas to 1.2.0 or 1.2.1 and all
-  schedulers to 0.9.0 or 0.9.1 before enabling storage. A 1.1 writer can
+- Upgrade every writer, API replica and scheduler to the qualified target
+  pair before enabling storage. A 1.1 writer can
   erase a cap by editing another limit. Branchyard 0.8 ignores the new
   storage setting.
 - Drain all holds before changing modes. Use the original API origin
