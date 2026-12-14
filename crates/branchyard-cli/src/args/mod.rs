@@ -304,7 +304,7 @@ pub fn unset_blank_env() {
 #[command(
     name = "by",
     version,
-    about = "Delegate tasks to coding agents, compare fixes and check the merged code locally or on a server.",
+    about = "Split work across coding agents. Review changes and collect artifacts.",
     after_help = GENERAL_AFTER_HELP,
     // Commands without a `display_order` go under "Other commands".
     next_display_order = None,
