@@ -1609,6 +1609,38 @@
       "workflows": 18
     }
   },
+  "sandboxplex": {
+    "date": "2026-12-13",
+    "platform": "Linux x86_64",
+    "packages": {
+      "branchyard": [
+        "0.8.0",
+        "0.9.0"
+      ],
+      "aiplex": [
+        "1.1.0",
+        "1.2.0"
+      ]
+    },
+    "outcomes": {
+      "upgrade-rollback": "PASS",
+      "scheduler-matrix": "UNSAFE",
+      "provider-recovery": "UNSAFE",
+      "branch-writer": "UNSAFE",
+      "mixed-schedulers": "PASS",
+      "policy-writer": "UNSAFE",
+      "policy-modes": "PASS",
+      "interrupted-transition": "PASS",
+      "expiry": "PASS",
+      "generation-pins": "PASS",
+      "replica-contention": "PASS",
+      "operator-checks": "PASS",
+      "branchyard-wheels": "PASS",
+      "aiplex-tagged-sdk": "UNSAFE"
+    },
+    "scope": "Published Linux executables + wheels, disposable loopback services, SQLite WAL. Simulated Docker, Pod, ACP and HTTP scheduler delegation. No live isolation.",
+    "verdict": "BLOCK UNRESTRICTED MIXING"
+  },
   "schema": {
     "pattern_bytes_max": 65536,
     "patterns_max": 64,

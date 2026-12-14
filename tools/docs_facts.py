@@ -40,6 +40,7 @@ import argparse
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 import tomllib
 from collections import Counter
@@ -405,6 +406,13 @@ def compute():
         "stages": stage_facts(),
         "document_skills": json.loads((ROOT / "plugins/branchyard/capabilities.json").read_text())["skills"],
         "skill_eval": skill_eval_facts(),
+        "sandboxplex": json.loads(
+            subprocess.check_output(
+                [sys.executable, "run.py", "--verify-report", "evidence/results.json"],
+                cwd=ROOT / "tools/sandboxplex_compat",
+                text=True,
+            )
+        ),
         "schema": schema_pattern_limits(),
     }
 
@@ -448,7 +456,17 @@ def profile_summary(profiles):
 def regions(facts):
     """Every region name the Markdown may use, with its exact rendering."""
     vendor, derived = facts["vendor"], facts["derivatives"]
+    replay = facts["sandboxplex"]
+    packages = replay["packages"]
+    outcomes = list(replay["outcomes"].values())
     return {
+        "sandboxplex.replay": (
+            f"{replay['date']} · {replay['platform']} · Branchyard {join_and(packages['branchyard'])} "
+            f"with AIPlex {join_and(packages['aiplex'])}. "
+            f"{outcomes.count('PASS')} passed, {outcomes.count('UNSAFE')} unsafe. "
+            f"Staged upgrade and rollback: {replay['outcomes']['upgrade-rollback']}. "
+            f"**{replay['verdict']}**. {replay['scope']}"
+        ),
         "document.skills": "\n\n| Skill | Purpose | Requires |\n|---|---|---|\n"
         + "\n".join(
             f"| `{item['id']}` | {item['description']} | "

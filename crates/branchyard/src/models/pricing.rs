@@ -198,10 +198,24 @@ pub fn claude_model<'a>(pricing: &'a Pricing, model: &str) -> Option<&'a ClaudeP
 /// matched exactly or as a `-` prefix (the longest wins); bare `gpt-5`
 /// only exactly (or `gpt-5-codex`), and `gpt-5.6` is Sol.
 pub fn openai_model<'a>(pricing: &'a Pricing, model: &str) -> Option<&'a OpenaiPrice> {
+    match_openai_price(&pricing.openai, model, |p| &p.model)
+}
+
+/// Match both gateway and transcript price tables. An unknown reasoning tier
+/// must stay unpriced even when its base model has a known price.
+pub fn match_openai_price<'a, T>(
+    entries: &'a [T],
+    model: &str,
+    key: impl Fn(&T) -> &str,
+) -> Option<&'a T> {
     const TIERS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "auto", "none"];
     let mut name = model.trim().to_ascii_lowercase();
     if let Some(open) = name.rfind('(') {
         if name.ends_with(')') {
+            let tier = name[open + 1..name.len() - 1].trim();
+            if !(TIERS.contains(&tier) || tier == "max" || tier == "ultra") {
+                return None;
+            }
             name.truncate(open);
         }
     }
@@ -217,14 +231,13 @@ pub fn openai_model<'a>(pricing: &'a Pricing, model: &str) -> Option<&'a OpenaiP
         _ => "",
     };
     if !wanted.is_empty() {
-        return pricing.openai.iter().find(|p| p.model == wanted);
+        return entries.iter().find(|p| key(p) == wanted);
     }
-    pricing
-        .openai
+    entries
         .iter()
-        .filter(|p| p.model != "gpt-5")
-        .filter(|p| name == p.model || name.starts_with(&format!("{}-", p.model)))
-        .max_by_key(|p| p.model.len())
+        .filter(|p| key(p) != "gpt-5")
+        .filter(|p| name == key(p) || name.starts_with(&format!("{}-", key(p))))
+        .max_by_key(|p| key(p).len())
 }
 
 /// The Gemini entry for `model`: `models/` or provider prefixes stripped,
@@ -342,6 +355,18 @@ fn gemini_cost(pricing: &Pricing, model: &str, t: &Tokens) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_reasoning_tiers_never_inherit_a_base_price() {
+        assert!(openai_model(pricing(), "gpt-5.5(turbo)").is_none());
+        for tier in ["low", "high", "xhigh", "max", "ultra"] {
+            let model = format!("GPT-5.5({tier})");
+            assert_eq!(
+                openai_model(pricing(), &model).map(|p| p.model.as_str()),
+                Some("gpt-5.5")
+            );
+        }
+    }
 
     #[test]
     fn the_catalog_prices_both_families_and_says_when_it_cannot() {

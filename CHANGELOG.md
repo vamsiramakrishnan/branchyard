@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.9.2 - 2026-12-14
+
+- Reject invalid token proxy context names before launch. Names must fit in 64 bytes.
+- Match gateway and CLI pricing for reasoning tiers. Unknown parenthesized tiers have no catalog price.
+- Verify the recorded SandboxPlex package results before rendering upgrade guidance. The existing restrictions on mixed versions remain in effect.
+
 ## 0.9.1 - 2026-12-13
 
 - Check the fleet before changing SandboxPlex storage limits or rolling back. The [read-only preflight](https://github.com/vamsiramakrishnan/branchyard/blob/v0.9.1/tools/sandboxplex_compat/upgrade-rollback.md) runs from the source checkout. It checks versions, policy revision and outstanding reservations.

@@ -13,7 +13,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "branchyard"
-version = "0.9.1"
+version = "0.9.2"
 description = "Delegate tasks to coding agents from Python. Run locally or on a Branchyard server, stream progress and check the combined patch."
 readme = "README.md"
 requires-python = ">=3.9"

@@ -164,7 +164,7 @@ The preview shows what will change in `branchyard.toml`. The write configures mo
 If validation reports ignored project settings, review the file. Run `by config trust` only if you approve all sensitive settings. Then check `by models`. Changing a trusted destination requires another review.
 
 - **Track a model call.** Run `by explain dates-codex`. When a model call has an AIPlex request ID, the Ledger line gives you the `aiplex usage records` command to look it up. See [model routing and budgets](docs/model-gateway.md#aiplex-as-the-backend).
-- **Share sandbox capacity.** [Set up SandboxPlex](docs/sandboxplex.md) with AIPlex 1.2.0 or 1.2.1 to budget concurrent runs, CPU, memory and ephemeral storage across Docker and GKE Agent Sandbox runners. Each delegated child needs a separate slot. Branchyard starts and stops each sandbox. Connecting models alone leaves your execution environment unchanged.
+- **Share sandbox capacity.** [Set up SandboxPlex](docs/sandboxplex.md) with AIPlex to budget concurrent runs, CPU, memory and ephemeral storage across Docker and GKE Agent Sandbox runners. Each delegated child needs a separate slot. Branchyard starts and stops each sandbox. Connecting models alone leaves your execution environment unchanged.
 
 ## Work with documents and data
 

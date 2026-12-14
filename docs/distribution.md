@@ -23,8 +23,8 @@ terminal. Guided cloud provisioning reports its additional tools before creating
 From a checkout, use `install.sh` to pin a release or prepare a headless machine.
 
 ```sh
-sh install.sh --version 0.9.1 --prefix "$HOME/.local" --no-setup
-sh install.sh --version 0.9.1 --setup --yes
+sh install.sh --version 0.9.2 --prefix "$HOME/.local" --no-setup
+sh install.sh --version 0.9.2 --setup --yes
 ```
 
 `--yes` follows the existing noninteractive setup defaults and readiness checks;
