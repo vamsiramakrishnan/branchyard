@@ -2305,7 +2305,10 @@ impl<'a> TokenProxyContext<'a> {
     /// Validate the argument before passing it to the proxy.
     pub fn parse(ctx: &'a str) -> Result<Self, String> {
         if ctx.len() > 64
-            || !ctx.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            || !ctx
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
             || ctx.chars().any(|c| c.is_whitespace() || c.is_control())
         {
             return Err(format!(
