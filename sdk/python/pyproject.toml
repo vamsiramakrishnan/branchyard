@@ -2,7 +2,7 @@
 # or the same from the extracted `branchyard-sdk-<version>.zip`. Two
 # top-level modules, standard library only. The version is the workspace's
 # (`Cargo.toml`) in PEP 440's spelling; tools/release_version.py checks it.
-# Not published to PyPI yet: install from a checkout or the release's wheel.
+# The PyPI package and release wheel contain the SDK. Install the CLI separately.
 # The license is an SPDX expression, which setuptools reads from 77 on (the
 # table form it replaces stops building in 2027). See README.md here and
 # docs/sdk.md#install.
@@ -14,11 +14,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "branchyard"
 version = "0.9.1"
-description = "Run and coordinate agent tasks from Python, with optional tools for documents, data and evidence."
+description = "Delegate tasks to coding agents from Python. Run locally or on a Branchyard server, stream progress and check the combined patch."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "Apache-2.0"
-keywords = ["branchyard", "coding agents", "git", "harness", "sdk"]
+keywords = ["branchyard", "coding agents", "git", "worktrees", "delegation", "parallel agents", "code review", "sdk"]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Intended Audience :: Developers",

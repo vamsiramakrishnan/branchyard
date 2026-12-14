@@ -2,7 +2,7 @@
   "name": "branchyard",
   "displayName": "Branchyard",
   "version": "0.9.1",
-  "description": "Guided setup, delegated code and knowledge work, and skills for documents, data and evidence. Follow branch progress and review results. Requires the by CLI.",
+  "description": "Split tasks across coding agents or compare fixes. Run locally, in sandboxes or on a server. Requires the by CLI.",
   "author": {
     "name": "Branchyard contributors"
   },

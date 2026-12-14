@@ -4,21 +4,23 @@ The canonical [`plugins/branchyard/skills/setup`](../plugins/branchyard/skills/s
 
 ## Install `by`
 
-Install and enter the guided setup with one command:
+Install the CLI on Linux or macOS. Use `--no-setup` to install the binaries and configure a repository later.
 
 ```sh
-curl -fsSL https://github.com/vamsiramakrishnan/branchyard/releases/latest/download/install.sh | sh -s -- --setup
+curl -fsSL https://github.com/vamsiramakrishnan/branchyard/releases/latest/download/install.sh | sh -s -- --no-setup
+export PATH="$HOME/.local/bin:$PATH"
+by --version
 ```
 
 The installer downloads prebuilt `by`, `branchyard-server` and `branchyard-bridge`
 from the latest stable GitHub release. It verifies archive checksums through the
-pinned dist-generated installers, installs into `~/.local/bin` and starts
-`by setup --guided` using the controlling terminal. It needs Git, curl or wget,
+pinned dist-generated installers and installs into `~/.local/bin`. It needs Git, curl or wget,
 and a SHA-256 tool; it does not need Rust, Python or a source checkout to install
-and use local or existing remote backends. Guided cloud provisioning reports its
-additional tools before creating resources.
+and use local or existing remote backends. Run `by setup` from your repository,
+or use `--setup` in the installer to start `by setup --guided` in the controlling
+terminal. Guided cloud provisioning reports its additional tools before creating resources.
 
-To install a particular version or prepare a headless machine:
+From a checkout, use `install.sh` to pin a release or prepare a headless machine.
 
 ```sh
 sh install.sh --version 0.9.1 --prefix "$HOME/.local" --no-setup

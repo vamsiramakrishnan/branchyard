@@ -2,7 +2,13 @@
 
 # Branchyard
 
-Run several coding agents at once. Each one works on its own branch. You merge what passes.
+**Split work across agents. Ship one change.**
+
+Give one coding agent the API, another the UI and a third the review. Let a lead agent delegate the work and bring the patches together. Or give two agents the same bug and compare their fixes. When you configure a check, Branchyard runs it on the combined code before it lands.
+
+Start on your laptop with a Git worktree per agent. Add a sandbox when you need isolation. Leave long jobs on a persistent Branchyard server and review them from your phone.
+
+[Try it without a model](docs/getting-started.md#compare-two-patches-without-a-model) · [Delegate a feature](#delegate-a-feature) · [Choose where to run](#choose-where-to-run) · [Connect AIPlex](#use-a-team-access-point)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/console-branches-dark.png">
@@ -11,50 +17,87 @@ Run several coding agents at once. Each one works on its own branch. You merge w
 
 <sub>A scripted agent made this demo data. No model ran. [Regenerate the screenshots](assets/screenshots/README.md).</sub>
 
-## Why
-
-One agent in one checkout works. Two agents in one checkout overwrite each other's files. You lose track of which change came from which request. When a task ends, you still have to find its changes, run the tests and decide.
-
-Branchyard fixes that:
-
-- **Each task gets its own branch and worktree.** You can compare and test each change independently.
-- **Your agent runs as it is.** Antigravity, Claude Code, Codex and others keep their own login and tools.
-- **You see everything in one place.** The terminal or the browser shows what each agent said, changed and spent, and which files two branches both touched.
-- **Nothing lands until it passes.** `by merge` runs your check on the merged result first.
-
 ## Install
 
-Run this from your repository:
+On macOS or Linux, install the CLI without modifying a repository.
 
 ```sh
-curl -fsSL https://github.com/vamsiramakrishnan/branchyard/releases/latest/download/install.sh | sh -s -- --setup
+curl -fsSL https://github.com/vamsiramakrishnan/branchyard/releases/latest/download/install.sh | sh -s -- --no-setup
+export PATH="$HOME/.local/bin:$PATH"
+by --version
 ```
 
-Setup finds the agents you have and connects them. It lists any login or trust step left for you. `by up --plan` checks readiness and changes nothing. [Install options](docs/distribution.md#install-by) covers pinned versions and headless machines.
+[Install options](docs/distribution.md#install-by) cover pinned releases and headless machines.
 
-If your team uses AIPlex, [connect your repository](#use-a-team-access-point) before the first agent run. To try Branchyard without a provider account, [run the fake agent](docs/getting-started.md#5-try-it-without-a-model) from a source checkout.
+## Try it without a model
 
-## Run a task
+From a [Branchyard checkout](docs/getting-started.md#compare-two-patches-without-a-model), run the local demo with Git, Python 3 and the installed CLI.
 
 ```sh
-by run "Make the flaky parser test deterministic. Add a regression test." \
-  --name parser-fix --harness antigravity \
-  --check "cargo test" --yes --allow-unapproved-tools
-by status
-by explain parser-fix
-by diff parser-fix --stat
-by merge parser-fix
+sh examples/compare-local.sh
 ```
 
-The agent works on `by/parser-fix`. `by status` shows active branches and spend. `by explain` summarizes the recorded activity, cost and next step for one branch. `by diff` shows its changes. `by merge` runs `cargo test` on the merged result and merges only if it passes. Use your own test command.
+Two scripted agents finish. One writes HTTP status 500, the other 200. Watch the first merge fail and the second pass. The demo deletes its temporary repository on exit. No model login, Rust build or server required.
 
-`--yes` approves the requests that reach Branchyard. `--allow-unapproved-tools` lets Antigravity apply its own tool rules. A local agent runs as you and can read your files. [Execution modes](docs/modes.md) lists the stronger isolation options.
+## Delegate a feature
 
-`by run --issue 42` starts from an issue ([issues](docs/pull-requests.md#by-issue-and-starting-from-an-issue-on-a-server)), and `by run --base parser-fix` stacks a follow-up pull request on another branch's candidate ([stacked pull requests](docs/pull-requests.md#stacked-pull-requests)). `by watch` follows running tasks in the terminal. [Cooperative teams](docs/cooperative-teams.md) splits building and reviewing across agents.
+Say you’re adding CSV export. One agent builds the endpoint while another adds the download button. Have a third review the combined change once both patches are in. You can [keep your current session in charge](docs/cooperative-teams.md) or [let a lead agent delegate](docs/delegation.md#turning-it-on).
+
+In a trusted Rust repository with Claude Code signed in, give the lead a budget and a check.
+
+```sh
+by run "Delegate the CSV export endpoint and download button. Integrate both patches, then delegate review of the combined change." \
+  --name csv-export --harness claude-code --delegate \
+  --budget-usd 3 --max-turns 5 --check "cargo test" --ask
+```
+
+- **Divide the work.** Give each agent a brief, a budget and the paths it owns. [Set dependencies](docs/graph.md) so the reviewer starts after the lead integrates both patches.
+- **Inspect the team.** Use `by ls` for the branch tree and `by diff csv-export` for the lead’s combined patch. When it’s ready and you’ve reviewed it, `by merge csv-export` runs the check on the proposed merge.
+- **Reuse the team.** Save the roles, models and checks in a [team file](docs/rigs.md). Preview the [example](examples/rigs/feature.toml) with `by rig check examples/rigs/feature.toml` from a Branchyard checkout.
+
+Working with [documents and data](#work-with-documents-and-data)? Split the research and charts across agents, then have one assemble the deck.
+
+## Compare two fixes
+
+In a trusted Rust project, give Claude Code and Codex the same bug. This example uses private homes so Codex can enforce the permission policy. Configure [credentials for isolated runs](docs/harness-lifecycle.md#logging-in) first. Your usual login files stay outside those homes. Both runs can incur model charges.
+
+```sh
+by setup --dry-run
+by setup
+by fan "Reject invalid dates in the parser. Add a regression test." \
+  --name dates --harness claude-code,codex \
+  --isolated=true --permissions edit-worktree --check "cargo test"
+by compare --fan dates --check
+by compare --fan dates --diff dates-claude-code dates-codex
+```
+
+`ready` means there is a patch to review. Look at the **CHECK** column for each candidate's test result. Review the diff against the base and the recorded activity before choosing. If you prefer the Codex change, for example, run these one at a time.
+
+```sh
+by diff dates-codex
+by explain dates-codex
+by merge dates-codex
+```
+
+If the target moved, the combined code can fail even after the candidate passed. A failed check leaves the target unchanged. The other worktree stays available for review.
+
+**Worktrees separate edits.** Local agents and checks still run as your user. The [permission preset](docs/egress.md#permission-presets) allows edits and denies command requests routed through Branchyard. Review untrusted code before running checks and use [sandboxed execution](docs/modes.md) for stronger isolation.
+
+## Choose where to run
+
+| If you want to… | Start here |
+| --- | --- |
+| Work on your laptop | Use [local Git worktrees](docs/modes.md#local). Each agent edits its own copy. No server required. |
+| Keep personal settings separate | Give each agent a [private home directory](docs/modes.md#isolated). It still runs as your OS user. |
+| Isolate execution | Run each turn in a [local container with gVisor](docs/container-sandbox.md) or a [configured Kubernetes sandbox](docs/cloud-execution.md). Branchyard brings the files back and removes the sandbox. |
+| Close your laptop mid-task | Connect to a [remote host over SSH](docs/remote-ssh.md) or a [persistent Branchyard server](docs/server.md). Work continues on that host after you disconnect. |
+| Share work across machines | Connect [workers to a PostgreSQL queue](docs/modes.md#postgres) and choose an execution environment for each job. |
+
+A server keeps the work and its history. You choose separately whether the worker runs the agent directly or in a sandbox.
 
 ## Follow work in the browser
 
-`by serve --app` serves the console. `by serve token new --link` prints a sign-in link.
+`by serve --app` serves the console. For phone access, run it on a host your phone can reach over HTTPS. `by serve token new --link --public-url https://branchyard.example` prints a one-time pairing link and QR code using your server’s address. See the [pairing guide](docs/companion.md#setting-it-up).
 
 Home is a board. Every open branch sits on one clock. Each turn is a bar and each tool call a tick. Amber means it waits on you.
 
@@ -120,8 +163,8 @@ The preview shows what will change in `branchyard.toml`. The write configures mo
 
 If validation reports ignored project settings, review the file. Run `by config trust` only if you approve all sensitive settings. Then check `by models`. Changing a trusted destination requires another review.
 
-- **Track a model call.** Run `by explain parser-fix`. When a model call has an AIPlex request ID, the Ledger line gives you the `aiplex usage records` command to look it up. See [model routing and budgets](docs/model-gateway.md#aiplex-as-the-backend).
-- **Share sandbox capacity.** [Set up SandboxPlex](docs/sandboxplex.md) with AIPlex 1.2.0 to budget concurrent runs, CPU, memory and ephemeral storage across Docker and GKE Agent Sandbox runners. Each delegated child needs a separate slot. Branchyard starts and stops each sandbox. Connecting models alone leaves your execution environment unchanged.
+- **Track a model call.** Run `by explain dates-codex`. When a model call has an AIPlex request ID, the Ledger line gives you the `aiplex usage records` command to look it up. See [model routing and budgets](docs/model-gateway.md#aiplex-as-the-backend).
+- **Share sandbox capacity.** [Set up SandboxPlex](docs/sandboxplex.md) with AIPlex 1.2.0 or 1.2.1 to budget concurrent runs, CPU, memory and ephemeral storage across Docker and GKE Agent Sandbox runners. Each delegated child needs a separate slot. Branchyard starts and stops each sandbox. Connecting models alone leaves your execution environment unchanged.
 
 ## Work with documents and data
 
@@ -166,7 +209,6 @@ Branchyard's own code is [Apache-2.0](LICENSE). Bundled dependencies keep their 
 
 ## Related projects
 
-- [aiplex](https://github.com/vamsiramakrishnan/aiplex). Multi-tenant team access points, declarative org blueprints (`aiplex org`), multi-window budgets, WIF/STS credentials, shared skills and agents, and graduated trust across models and harnesses.
-- [anvil](https://github.com/vamsiramakrishnan/anvil). Capability-scoped connector gateway, encrypted credential vault, and lean tool/skill packages plugged into Branchyard and AIPlex ([contract](docs/anvil-contract-v2.md)).
-- [straitjacket](https://github.com/vamsiramakrishnan/straitjacket). Capture and retrieve command evidence within a coding agent's session.
-
+- [AIPlex](https://github.com/vamsiramakrishnan/aiplex) applies budgets to routed model calls and reserves capacity for managed sandboxes. [Configure each separately](#use-a-team-access-point).
+- [Anvil](https://github.com/vamsiramakrishnan/anvil) enforces per-turn grants for connector operations without giving upstream credentials to the agent. The [gateway contract](docs/connectors.md) has been tested against Anvil with a simulated harness.
+- [Straitjacket](https://github.com/vamsiramakrishnan/straitjacket) can store long check logs and review diffs. If the sidecar is available, follow the printed `ctx get` command for the full text. When a run ID is available, [Branchyard can tag routed requests](docs/model-gateway.md#what-is-sent) with `sj_run`. The AIPlex operator must allow that tag to retain it.

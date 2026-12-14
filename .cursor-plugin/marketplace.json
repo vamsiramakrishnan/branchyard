@@ -4,14 +4,14 @@
     "name": "Branchyard contributors"
   },
   "metadata": {
-    "description": "Branchyard for Cursor: guided setup, delegation and artifact skills.",
+    "description": "Delegate tasks, compare patches and merge checked changes. Branchyard for Cursor.",
     "version": "0.9.1"
   },
   "plugins": [
     {
       "name": "branchyard",
       "source": "./plugins/branchyard",
-      "description": "Guided setup, delegated code and knowledge work, and skills for documents, data and evidence. Follow branch progress and review results. Requires the by CLI."
+      "description": "Split tasks across coding agents or compare fixes. Run locally, in sandboxes or on a server. Requires the by CLI."
     }
   ]
 }

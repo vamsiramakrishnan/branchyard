@@ -1,6 +1,10 @@
 # Documentation
 
-If you are new to Branchyard, start with [Getting started](getting-started.md) and [Concepts](concepts.md). To see what is tested and working today, check [Status](status.md). Every documentation page in this directory is indexed below by topic.
+**Split work across agents. Ship one change.**
+
+[Split a feature across agents](delegation.md) or [compare two fixes without a model](getting-started.md#compare-two-patches-without-a-model). Start in local worktrees, [add a sandbox](container-sandbox.md) or [keep jobs running on a server](server.md). Review the result from the [browser console](companion.md).
+
+[How worktrees and checks fit together](concepts.md) · [What we’ve tested](status.md)
 
 ## Get started
 
@@ -8,7 +12,7 @@ Read these pages in order when setting up Branchyard for the first time.
 
 | Guide | What it covers |
 |---|---|
-| [Getting started](getting-started.md) | Install `by`, run `by setup`, delegate your first task, inspect its diff, merge the result, and compare multiple harnesses. |
+| [Getting started](getting-started.md) | Compare two patches without a model, see a failing merge leave the target unchanged, then set up your own agents. |
 | [Setup](setup.md) | Configure a repository with `by setup` or the interactive `by init` wizard, write `branchyard.toml`, and install harness hooks and skills. |
 | [Doctor](doctor.md) | Check whether your machine, repository, configuration, harnesses, sandbox provider, and server connection are ready, without modifying any state. |
 | [Up](up.md) | Bring a repository's configured backends up in one command (`by up`), install allowed harnesses, start the connector gateway, and run readiness checks. |

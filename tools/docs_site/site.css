@@ -163,7 +163,7 @@ mark { background: none; color: inherit; font-weight: 650; text-decoration: unde
 
 .doc { min-width: 0; padding: 40px 56px 80px; }
 .crumb { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--green-text); letter-spacing: .01em; }
-.prose { max-width: 72ch; }
+.prose, .doc-foot, .pager { max-width: max(36rem, 72ch); }
 .toc {
   position: sticky; top: var(--top); align-self: start;
   max-height: calc(100vh - var(--top)); overflow-y: auto;
@@ -222,9 +222,9 @@ tr:last-child td { border-bottom: 0; }
 td code { white-space: nowrap; }
 tbody tr:hover td { background: color-mix(in srgb, var(--sunk) 55%, transparent); }
 
-.doc-foot { max-width: 72ch; margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--line-soft); font-size: 13px; }
+.doc-foot { margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--line-soft); font-size: 13px; }
 .doc-foot a { color: var(--ink-3); }
-.pager { max-width: 72ch; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 20px; }
+.pager { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 20px; }
 .pager a {
   display: flex; flex-direction: column; gap: 2px; padding: 14px 16px;
   background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-3);

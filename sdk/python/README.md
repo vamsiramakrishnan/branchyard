@@ -1,30 +1,34 @@
 # Branchyard for Python
 
-Two Python modules for [Branchyard](https://github.com/vamsiramakrishnan/branchyard), which runs coding-agent
-harnesses (Claude Code, Codex, Gemini CLI and others) on git branches. Standard library only, Python 3.9 or newer.
+**Split work across agents. Ship one change.**
+
+Split a feature into tasks from Python. Delegate each part to an agent, stream progress and check the combined patch. Run locally or connect to a persistent Branchyard server.
+
+[Try a checked merge without a model](https://github.com/vamsiramakrishnan/branchyard/blob/main/docs/getting-started.md#compare-two-patches-without-a-model)
+with the Branchyard CLI first. Both Python modules use only the standard library and require Python 3.9 or newer.
 
 | Module | For code that runs | How it reaches Branchyard |
 |---|---|---|
 | `branchyard_client` | anywhere: a script, a bot, a service | `by serve`'s HTTP API, or a `by serve` it starts itself (`Client.local`) |
 | `branchyard` | inside a harness turn that Branchyard runs, delegating work to child branches | `by ... --json`, acting as that turn's branch |
 
-Not on PyPI yet, so there is no `pip install branchyard` to run today. Both modules need a `by` to talk to.
-
 ## Install
 
-Install the released CLI without a Rust toolchain or source checkout:
+Install the [Python package](https://pypi.org/project/branchyard/) in your Python environment. It includes both modules.
+
+```sh
+python3 -m pip install branchyard
+```
+
+For local runs, install the CLI separately on macOS or Linux. A client connecting to an existing server only needs the Python package.
 
 ```sh
 curl -fsSL https://github.com/vamsiramakrishnan/branchyard/releases/latest/download/install.sh | sh -s -- --no-setup
+export PATH="$HOME/.local/bin:$PATH"
 by --version
 ```
 
-Download `branchyard-sdk-<version>.zip` from the [latest release](https://github.com/vamsiramakrishnan/branchyard/releases/latest)
-and extract it, then install both Python modules:
-
-```sh
-python3 -m pip install ./branchyard-sdk
-```
+For an offline install, download the wheel from the [release page](https://github.com/vamsiramakrishnan/branchyard/releases/latest) and pass its path to `python3 -m pip install`.
 
 From an existing checkout, use `python3 -m pip install ./sdk/python`. To build the CLI from that checkout instead,
 run `cargo install --locked --path crates/branchyard-cli` with the repository's pinned Rust toolchain.

@@ -304,7 +304,7 @@ pub fn unset_blank_env() {
 #[command(
     name = "by",
     version,
-    about = "Run agent tasks on Git branches. Review changes and collect artifacts.",
+    about = "Split work across coding agents. Review changes and collect artifacts.",
     after_help = GENERAL_AFTER_HELP,
     // Commands without a `display_order` go under "Other commands".
     next_display_order = None,

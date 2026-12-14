@@ -239,6 +239,29 @@ class Walkthrough(unittest.TestCase):
         for block, expected in pairs:
             self.assertIsNotNone(expected, f"docs/getting-started.md:{block.first}: add the output after this block")
 
+    def test_scripted_comparison_refuses_one_merge_and_accepts_the_other(self):
+        by, _ = need_binaries()
+        with tempfile.TemporaryDirectory() as temp:
+            script = ROOT / "examples" / "compare-local.sh"
+            self.assertIn("sh examples/compare-local.sh", GETTING_STARTED.read_text())
+            run = subprocess.run(
+                ["sh", str(script)],
+                cwd=temp,
+                env={"PATH": f"{by.resolve().parent}{os.pathsep}{os.environ['PATH']}", "TMPDIR": temp},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=RUN_TIMEOUT,
+            )
+            self.assertEqual(run.returncode, 0, run.stdout)
+            self.assertRegex(run.stdout, r"health-gemini-cli +ready .* failed ")
+            self.assertRegex(run.stdout, r"health-qwen-code +ready .* passed ")
+            self.assertIn("nothing was merged", run.stdout)
+            self.assertIn("The failing candidate left main unchanged.", run.stdout)
+            self.assertIn("Verified on main: HTTP 200, body ok", run.stdout)
+            self.assertEqual(list(Path(temp).iterdir()), [])
+
     def test_every_tested_block_runs_and_prints_what_the_page_shows(self):
         by, fake = need_binaries()
         pairs = tested_blocks(GETTING_STARTED.read_text())
