@@ -16,8 +16,8 @@ pub struct Bundle {
     /// fleet folds it (`shipping/v2` is `shipping_v2`).
     pub id: String,
     pub path: PathBuf,
-    /// The bundle's content hash (BLAKE3 of its files, hex), which keys the
-    /// package cache.
+    /// The bundle's content hash (BLAKE3 of its files, hex), paired with
+    /// the connector ID in the package cache.
     pub hash: String,
 }
 
@@ -159,8 +159,8 @@ const SKIP: &[&str] = &["node_modules", "target", "dist"];
 /// How deep under the root a bundle may be.
 const DEPTH: usize = 4;
 
-/// Every bundle under `root`, as Anvil's fleet discovers them: a directory
-/// holding `air.yaml` or `air.json`, not looked into further. Sorted by id.
+/// Discover the bundle at `root` or the bundles beneath it, sorted by ID.
+/// A directory that holds `air.yaml` or `air.json` ends the search there.
 pub fn discover(root: &Path) -> Result<Vec<Bundle>, String> {
     if !root.is_dir() {
         return Err(format!(
@@ -171,22 +171,44 @@ pub fn discover(root: &Path) -> Result<Vec<Bundle>, String> {
     let mut out = Vec::new();
     walk(root, root, 0, &mut out)?;
     out.sort_by(|a, b| a.id.cmp(&b.id));
+    for pair in out.windows(2) {
+        if pair[0].id == pair[1].id {
+            return Err(format!(
+                "connector ID {} is ambiguous: {} and {} fold to the same name",
+                pair[0].id,
+                pair[0].path.display(),
+                pair[1].path.display()
+            ));
+        }
+    }
     Ok(out)
 }
 
 fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Bundle>) -> Result<(), String> {
-    if dir != root && (dir.join("air.yaml").is_file() || dir.join("air.json").is_file()) {
-        let rel = dir
-            .strip_prefix(root)
-            .map_err(|e| e.to_string())?
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/");
+    if dir.join("air.yaml").is_file() || dir.join("air.json").is_file() {
+        // Anvil names an explicitly selected single bundle by its directory,
+        // even if the generated runtime beneath it embeds another AIR file.
+        let rel = if dir == root {
+            std::path::absolute(root)
+                .map_err(|e| format!("resolve {}: {e}", root.display()))?
+                .file_name()
+                .ok_or("the bundle root has no directory name")?
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            dir.strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/")
+        };
         let id = branchyard_provision::connectors::fold_connector(&rel);
         if branchyard_provision::connectors::check_connector(&id).is_ok() {
             out.push(Bundle {
-                hash: hash_dir(dir)?,
+                // At a repository root the yard writes its database and
+                // packages beside the AIR. Anvil also keeps private state.
+                hash: hash_tree(dir, &[".branchyard", ".anvil"])?,
                 id,
                 path: dir.to_path_buf(),
             });
@@ -216,8 +238,12 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Bundle>) -> Result<
 /// BLAKE3 over a directory's regular files: each relative path, length and
 /// content, in path order. Links are not followed.
 pub fn hash_dir(dir: &Path) -> Result<String, String> {
+    hash_tree(dir, &[])
+}
+
+fn hash_tree(dir: &Path, skip_at_root: &[&str]) -> Result<String, String> {
     let mut files = Vec::new();
-    collect(dir, dir, &mut files)?;
+    collect(dir, dir, &mut files, skip_at_root)?;
     files.sort();
     let mut hasher = blake3::Hasher::new();
     for rel in files {
@@ -259,7 +285,7 @@ pub(crate) fn hash_dir_cached(dir: &Path) -> Result<(String, bool), String> {
 /// What a stat of every file [`hash_dir`] reads says, hashed.
 fn fingerprint(dir: &Path) -> Result<String, String> {
     let mut files = Vec::new();
-    collect(dir, dir, &mut files)?;
+    collect(dir, dir, &mut files, &[])?;
     files.sort();
     let mut hasher = blake3::Hasher::new();
     for rel in files {
@@ -277,16 +303,21 @@ fn fingerprint(dir: &Path) -> Result<String, String> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
-fn collect(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
+fn collect(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<String>,
+    skip_at_root: &[&str],
+) -> Result<(), String> {
     for entry in fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
         let kind = entry.file_type().map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if kind.is_dir() {
-            if name == "node_modules" || name == ".git" {
+            if name == "node_modules" || name == ".git" || skip_at_root.contains(&name.as_str()) {
                 continue;
             }
-            collect(root, &entry.path(), out)?;
+            collect(root, &entry.path(), out, &[])?;
         } else if kind.is_file() {
             let rel = entry
                 .path()
@@ -342,6 +373,70 @@ mod tests {
         mk("github", "air.yaml", "service: github2");
         assert_ne!(discover(root.path()).unwrap()[0].hash, before);
         assert!(discover(&root.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn an_explicit_bundle_root_is_served_once_as_anvils_fleet_names_it() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().join("payments.v2");
+        fs::create_dir_all(root.join("runtime")).unwrap();
+        // Generated bundles may embed the same AIR in their runtime.
+        fs::write(root.join("air.yaml"), "service: payments").unwrap();
+        fs::write(root.join("runtime/air.json"), "{}").unwrap();
+        let bundles = discover(&root).unwrap();
+        assert_eq!(bundles.len(), 1);
+        assert_eq!(bundles[0].id, "payments_v2");
+        assert_eq!(bundles[0].path, root);
+    }
+
+    #[test]
+    fn a_repository_bundle_ignores_yard_state_but_tracks_its_sources() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().join("payments");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("air.json"), "{}").unwrap();
+        let served_hash = || discover(&root.join(".")).unwrap().remove(0).hash;
+        let admitted = served_hash();
+        for path in [
+            ".branchyard/state.db",
+            ".branchyard/state.db-wal",
+            ".branchyard/connectors/cache/payments@old/harness.json",
+            ".branchyard/tools-publish-cache/payments@old/harness.json",
+            ".anvil/approvals.jsonl",
+        ] {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, "first").unwrap();
+            assert_eq!(served_hash(), admitted, "{path}");
+            fs::write(&file, "changed").unwrap();
+            assert_eq!(served_hash(), admitted, "{path}");
+        }
+        // A published store entry still accounts for every packaged file.
+        assert_ne!(hash_dir(&root).unwrap(), admitted);
+        let mut configured = admitted;
+        for source in [".config", "src/.branchyard/config", "src/.anvil/config"] {
+            let file = root.join(source);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "active").unwrap();
+            let changed = served_hash();
+            assert_ne!(changed, configured, "{source}");
+            configured = changed;
+        }
+        fs::write(root.join("air.json"), r#"{"service":"payments"}"#).unwrap();
+        assert_ne!(served_hash(), configured);
+    }
+
+    #[test]
+    fn two_bundle_paths_cannot_share_a_fleet_connector_id() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["team/orders", "team_orders"] {
+            let dir = root.path().join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("air.yaml"), "service: orders").unwrap();
+        }
+        let error = discover(root.path()).unwrap_err();
+        assert!(error.contains("team_orders"), "{error}");
+        assert!(error.contains("team/orders"), "{error}");
     }
 
     #[test]

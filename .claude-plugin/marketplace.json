@@ -5,14 +5,14 @@
   },
   "metadata": {
     "description": "Delegate tasks, compare patches and merge checked changes. Branchyard for Claude Code.",
-    "version": "0.9.2"
+    "version": "0.10.0"
   },
   "plugins": [
     {
       "name": "branchyard",
       "source": "./plugins/branchyard",
       "description": "Split tasks across coding agents or compare fixes. Run locally, in sandboxes or on a server. Requires the by CLI.",
-      "version": "0.9.2",
+      "version": "0.10.0",
       "license": "Apache-2.0",
       "category": "development"
     }

@@ -13,7 +13,7 @@
 //! BLAKE3 content hash [`crate::connectors::packager::hash_dir`] gives a
 //! directory, so a pulled entry is checked against the index
 //! ([`verify`]). A connector's `<bundle-hash>` is the hash of the bundle's
-//! source, the key of the package cache, so a changed bundle is a new entry.
+//! source. Together with the connector ID it keys the package cache.
 //!
 //! The engine uses an entry when the store has one for the turn's skill
 //! or granted connector and the turn's provider sees the store at the same
@@ -78,13 +78,43 @@ impl ToolStore {
 
     /// The store's package of connector `id` built from the bundle with
     /// hash `bundle_hash`, when it has one.
-    pub(crate) fn connector(&self, id: &str, bundle_hash: &str) -> Option<PathBuf> {
+    pub(crate) fn connector(&self, id: &str, bundle_hash: &str) -> Result<Option<PathBuf>, String> {
         let dir = self
             .root
             .join(CONNECTORS_DIR)
             .join(format!("{id}@{bundle_hash}"));
-        dir.is_dir().then_some(dir)
+        if !dir.is_dir() {
+            return Ok(None);
+        }
+        check_connector_manifest(&dir, id)?;
+        Ok(Some(dir))
     }
+}
+
+/// A pre-upgrade store may contain the wrong connector's SDK even when
+/// its digest matches the index. Never relabel an immutable entry.
+fn check_connector_manifest(dir: &Path, id: &str) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct Harness {
+        connector: String,
+    }
+    let path = dir.join("harness.json");
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        // Custom Packager implementations need not emit Anvil's manifest.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("read {}: {e}", path.display())),
+    };
+    let manifest: Harness = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("invalid connector manifest {}: {e}", path.display()))?;
+    if manifest.connector != id {
+        return Err(format!(
+            "{} names connector {:?}, expected {id}; publish to a fresh tool store",
+            path.display(),
+            manifest.connector
+        ));
+    }
+    Ok(())
 }
 
 /// The store a turn of `record` may link to: the yard's, when its root
@@ -173,7 +203,7 @@ pub fn skill_digest(skill: &Skill) -> String {
 
 /// Fill the store at `store` with the built-in skills and, given
 /// `connectors` (a packager and the cache it packages through, keyed by
-/// bundle hash), the packages of every bundle it serves, then write the
+/// connector ID and bundle hash), the packages of every bundle it serves, then write the
 /// index. An entry already there is kept, so
 /// publishing twice changes nothing. Entries from earlier versions stay
 /// until removed by hand; the index lists only what is current.
@@ -235,9 +265,11 @@ fn publish_connector(
     if !dir.is_dir() {
         let package = crate::connectors::cached_package(packager, cache, bundle)?;
         let tmp = temp_beside(&dir)?;
-        let copied = packager::copy_tree(&package, &tmp);
+        let copied = packager::copy_tree(&package, &tmp)
+            .and_then(|()| check_connector_manifest(&tmp, &bundle.id));
         settle(copied, &tmp, &dir)?;
     }
+    check_connector_manifest(&dir, &bundle.id)?;
     Ok(Entry {
         id: bundle.id.clone(),
         kind: Kind::Connector,
@@ -352,6 +384,9 @@ pub fn verify(store: &Path, index: &Index) -> Result<(), String> {
                 "{} does not match its digest in {INDEX_FILE}",
                 dir.display()
             ));
+        }
+        if entry.kind == Kind::Connector {
+            check_connector_manifest(&dir, &entry.id)?;
         }
     }
     Ok(())
