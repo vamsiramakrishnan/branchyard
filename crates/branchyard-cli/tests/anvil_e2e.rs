@@ -338,6 +338,9 @@ fn by(root: &Path) -> Command {
             "BRANCHYARD_USER_CONFIG",
             "/nonexistent/branchyard-config.toml",
         )
+        // This fixture includes approved mutations. Anvil requires a real
+        // exporter even for a read-only grant. Keep records in gateway.log.
+        .env("ANVIL_OTEL_EXPORTER", "stdout")
         // The mock upstream is on loopback; Anvil refuses other hosts
         // unless allowed.
         .env("ANVIL_ALLOWED_HOSTS", "127.0.0.1");

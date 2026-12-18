@@ -66,8 +66,8 @@ by compute gce \
   --name=branchyard-worker \
   --directory="$PWD" \
   --tunnel-through-iap \
-  --version=0.9.2 \
-  --image=ghcr.io/vamsiramakrishnan/branchyard-agy:0.9.2
+  --version=0.10.0 \
+  --image=ghcr.io/vamsiramakrishnan/branchyard-agy:0.10.0
 ```
 
 The planner contacts no cloud service, runs no provider commands and creates no

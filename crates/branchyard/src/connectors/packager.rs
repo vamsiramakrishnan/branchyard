@@ -16,8 +16,8 @@ pub struct Bundle {
     /// fleet folds it (`shipping/v2` is `shipping_v2`).
     pub id: String,
     pub path: PathBuf,
-    /// The bundle's content hash (BLAKE3 of its files, hex), which keys the
-    /// package cache.
+    /// The bundle's content hash (BLAKE3 of its files, hex), paired with
+    /// the connector ID in the package cache.
     pub hash: String,
 }
 
@@ -159,8 +159,8 @@ const SKIP: &[&str] = &["node_modules", "target", "dist"];
 /// How deep under the root a bundle may be.
 const DEPTH: usize = 4;
 
-/// Every bundle under `root`, as Anvil's fleet discovers them: a directory
-/// holding `air.yaml` or `air.json`, not looked into further. Sorted by id.
+/// Discover the bundle at `root` or the bundles beneath it, sorted by ID.
+/// A directory that holds `air.yaml` or `air.json` ends the search there.
 pub fn discover(root: &Path) -> Result<Vec<Bundle>, String> {
     if !root.is_dir() {
         return Err(format!(
@@ -171,18 +171,38 @@ pub fn discover(root: &Path) -> Result<Vec<Bundle>, String> {
     let mut out = Vec::new();
     walk(root, root, 0, &mut out)?;
     out.sort_by(|a, b| a.id.cmp(&b.id));
+    for pair in out.windows(2) {
+        if pair[0].id == pair[1].id {
+            return Err(format!(
+                "connector ID {} is ambiguous: {} and {} fold to the same name",
+                pair[0].id,
+                pair[0].path.display(),
+                pair[1].path.display()
+            ));
+        }
+    }
     Ok(out)
 }
 
 fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Bundle>) -> Result<(), String> {
-    if dir != root && (dir.join("air.yaml").is_file() || dir.join("air.json").is_file()) {
-        let rel = dir
-            .strip_prefix(root)
-            .map_err(|e| e.to_string())?
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/");
+    if dir.join("air.yaml").is_file() || dir.join("air.json").is_file() {
+        // Anvil names an explicitly selected single bundle by its directory,
+        // even if the generated runtime beneath it embeds another AIR file.
+        let rel = if dir == root {
+            std::path::absolute(root)
+                .map_err(|e| format!("resolve {}: {e}", root.display()))?
+                .file_name()
+                .ok_or("the bundle root has no directory name")?
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            dir.strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/")
+        };
         let id = branchyard_provision::connectors::fold_connector(&rel);
         if branchyard_provision::connectors::check_connector(&id).is_ok() {
             out.push(Bundle {
@@ -342,6 +362,33 @@ mod tests {
         mk("github", "air.yaml", "service: github2");
         assert_ne!(discover(root.path()).unwrap()[0].hash, before);
         assert!(discover(&root.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn an_explicit_bundle_root_is_served_once_as_anvils_fleet_names_it() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().join("payments.v2");
+        fs::create_dir_all(root.join("runtime")).unwrap();
+        // Generated bundles may embed the same AIR in their runtime.
+        fs::write(root.join("air.yaml"), "service: payments").unwrap();
+        fs::write(root.join("runtime/air.json"), "{}").unwrap();
+        let bundles = discover(&root).unwrap();
+        assert_eq!(bundles.len(), 1);
+        assert_eq!(bundles[0].id, "payments_v2");
+        assert_eq!(bundles[0].path, root);
+    }
+
+    #[test]
+    fn two_bundle_paths_cannot_share_a_fleet_connector_id() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["team/orders", "team_orders"] {
+            let dir = root.path().join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("air.yaml"), "service: orders").unwrap();
+        }
+        let error = discover(root.path()).unwrap_err();
+        assert!(error.contains("team_orders"), "{error}");
+        assert!(error.contains("team/orders"), "{error}");
     }
 
     #[test]

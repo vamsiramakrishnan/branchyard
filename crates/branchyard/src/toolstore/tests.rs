@@ -133,7 +133,71 @@ fn a_skill_is_named_by_the_hash_of_its_files() {
     assert_eq!(size_of(&dir).unwrap(), find.size);
     let store = ToolStore::new(scratch.path());
     assert_eq!(store.skill(skill), Some(dir));
-    assert_eq!(store.connector("github", "nothing"), None);
+    assert_eq!(store.connector("github", "nothing").unwrap(), None);
+}
+
+#[test]
+fn identical_bundles_under_distinct_connector_ids_keep_their_own_packages() {
+    let scratch = Scratch::new("toolstore-connector-id");
+    let (store, cache) = (scratch.join("store"), scratch.join("cache"));
+    let mut packager = fake(&["orders_eu", "orders_au"]);
+    // The same AIR can be served through two fleet connectors. Anvil
+    // compiles the connector ID into the CLI name and SDK routing defaults.
+    packager.bundles[1].hash = packager.bundles[0].hash.clone();
+    let index = publish(&store, Some((&packager, &cache))).unwrap();
+    for bundle in &packager.bundles {
+        let entry = ToolStore::new(&store)
+            .connector(&bundle.id, &bundle.hash)
+            .unwrap()
+            .unwrap();
+        assert!(entry.join("bin").join(&bundle.id).is_file(), "{entry:?}");
+        let skill = fs::read_to_string(entry.join("SKILL.md")).unwrap();
+        assert!(skill.contains(&format!("name: {}\n", bundle.id)), "{skill}");
+    }
+    verify(&store, &index).unwrap();
+}
+
+#[test]
+fn a_legacy_store_with_another_connectors_package_is_never_reused_or_relabelled() {
+    let scratch = Scratch::new("toolstore-stale-harness");
+    let (store, cache) = (scratch.join("store"), scratch.join("cache"));
+    let packager = fake(&["orders_eu"]);
+    let bundle = &packager.bundles[0];
+    let mut index = publish(&store, Some((&packager, &cache))).unwrap();
+    let entry = index
+        .entries
+        .iter_mut()
+        .find(|e| e.kind == Kind::Connector)
+        .unwrap();
+    let dir = store.join(&entry.path);
+    let manifest = dir.join("harness.json");
+    // The old publisher indexed the wrong SDK faithfully. Its digest alone
+    // cannot tell a consuming turn which connector the package calls.
+    let wrong = r#"{"connector":"orders_au"}"#;
+    fs::write(&manifest, wrong).unwrap();
+    entry.digest = packager::hash_dir(&dir).unwrap();
+    entry.size = size_of(&dir).unwrap();
+    write_index(&store, &index).unwrap();
+    let lookup = || ToolStore::new(&store).connector(&bundle.id, &bundle.hash);
+    for reason in [
+        lookup().unwrap_err(),
+        verify(&store, &index).unwrap_err(),
+        publish(&store, Some((&packager, &cache))).unwrap_err(),
+    ] {
+        assert!(
+            reason.contains("orders_eu") && reason.contains("orders_au"),
+            "{reason}"
+        );
+        assert!(reason.contains("fresh tool store"), "{reason}");
+    }
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), wrong);
+    assert_eq!(read_index(&store).unwrap(), index);
+    for invalid in ["{", "{}", r#"{"connector":null}"#] {
+        fs::write(&manifest, invalid).unwrap();
+        assert!(lookup().unwrap_err().contains("harness.json"));
+    }
+    fs::write(&manifest, r#"{"connector":"orders_eu"}"#).unwrap();
+    assert_eq!(lookup().unwrap(), Some(dir));
 }
 
 #[test]
@@ -156,7 +220,9 @@ fn publishing_builds_connector_entries_by_bundle_hash_and_twice_changes_nothing(
     );
     assert!(store.join(&connectors[0].path).join("bin/github").is_file());
     assert_eq!(
-        ToolStore::new(&store).connector("github", &github.hash),
+        ToolStore::new(&store)
+            .connector("github", &github.hash)
+            .unwrap(),
         Some(store.join(&connectors[0].path))
     );
     let before = fs::read_to_string(store.join(INDEX_FILE)).unwrap();

@@ -636,7 +636,7 @@ pub(crate) fn prepare(
             // the store; else the cached package, copied.
             if let Some(entry) = tool_store
                 .as_ref()
-                .and_then(|s| s.connector(&bundle.id, &bundle.hash))
+                .map_or(Ok(None), |s| s.connector(&bundle.id, &bundle.hash))?
             {
                 if let Some(admitted) = admitted {
                     crate::bundles::verify_linked(admitted, &bundle.id, &entry)
@@ -848,14 +848,14 @@ pub(crate) fn turn_claims(token: TurnToken<'_>) -> Result<Claims, String> {
     })
 }
 
-/// A bundle's package from the cache, packaged first if needed; keyed by
-/// the bundle's hash, so a changed bundle is packaged again.
+/// Anvil bakes the fleet connector ID into the SDKs and CLI. Two connectors
+/// serving identical AIR must never share a generated package.
 pub(crate) fn cached_package(
     packager: &dyn Packager,
     cache: &Path,
     bundle: &Bundle,
 ) -> Result<PathBuf, String> {
-    let dir = cache.join(&bundle.hash);
+    let dir = cache.join(format!("{}@{}", bundle.id, bundle.hash));
     if dir.is_dir() {
         return Ok(dir);
     }

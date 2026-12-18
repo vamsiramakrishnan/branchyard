@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.10.0 - 2026-12-18
+
+- Keep each Anvil connector’s CLI and SDK defaults tied to its own ID, even when two connectors serve identical bundles.
+- Use the configured bundle directory as a single connector when it contains `air.yaml` or `air.json`. Rename paths such as `team/orders` and `team_orders` if they produce the same connector ID.
+- Branchyard rejects malformed or mislabelled connector manifests in shared tool stores. If an older store reused another connector’s package, run `by tools publish --store NEW_DIR` and point new turns at the rebuilt store. The old entries stay untouched.
+
 ## 0.9.2 - 2026-12-14
 
 - Reject invalid token proxy context names before launch. Names must fit in 64 bytes.
