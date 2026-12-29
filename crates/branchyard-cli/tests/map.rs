@@ -361,6 +361,15 @@ printf '```json\n{"k": %s}\n```\n' "$k"
     // How each item ended and what its branch said, for an attempt made twice.
     let report = repo.json(&["map", "show", "pairs", "--json"]);
     let rows = &report["rows"];
+    // An item asked twice runs the probe twice, and the fifth probe waits for
+    // a sixth. Show the log: it has the first reply, how the command ended
+    // and what the follow-up said was wrong.
+    for row in rows.as_array().unwrap() {
+        let log = repo.json(&["log", row["branch"].as_str().unwrap(), "--json"]);
+        let events = log.as_array().unwrap();
+        let prompts = events.iter().filter(|e| e["activity"] == "prompt").count();
+        assert_eq!(prompts, 1, "{row} was asked again:\n{log:#}");
+    }
     assert!(!peaks.contains("timeout"), "{peaks}\n{rows}");
     let peaks: Vec<&str> = peaks.lines().collect();
     assert_eq!(peaks.len(), 4, "{peaks:?}\n{rows}");
