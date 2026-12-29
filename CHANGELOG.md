@@ -2,9 +2,21 @@
 
 ## Unreleased
 
+## 0.12.1 - 2026-12-29
+
+This release makes releases themselves more dependable. It adds no commands and changes none, so you can stay on 0.12.0.
+
+If you come from 0.10.0, you also get everything in 0.11.0, which we never published: runs that survive crashes, full disks and power cuts, and a warning to agents before their time runs out.
+
 **Changed**
 
-- A release no longer stops when GitHub has no Mac free. Every 15 minutes GitHub re-runs the Mac jobs it dropped, up to 20 attempts. A job that failed for any other reason still stops the release. [When no Mac is free](https://github.com/vamsiramakrishnan/branchyard/blob/main/docs/distribution.md#when-no-mac-is-free).
+- A release no longer stops when GitHub has no Mac free. Every 15 minutes GitHub re-runs the Mac jobs it dropped, up to 20 attempts. A job that failed for any other reason still stops the release. [When no Mac is free](https://github.com/vamsiramakrishnan/branchyard/blob/v0.12.1/docs/distribution.md#when-no-mac-is-free).
+
+**Fixed**
+
+- One of our crash tests could fail on a busy machine and hide the reason. It now runs reliably and shows the engine's own error.
+
+Evidence: tests with a stand-in for GitHub, all 72 crash tests, and the retry's rule read against our past releases. Not done: a retry of a real dropped Mac job on GitHub.
 
 ## 0.12.0 - 2026-12-29
 

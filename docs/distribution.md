@@ -23,8 +23,8 @@ terminal. Guided cloud provisioning reports its additional tools before creating
 From a checkout, use `install.sh` to pin a release or prepare a headless machine.
 
 ```sh
-sh install.sh --version 0.12.0 --prefix "$HOME/.local" --no-setup
-sh install.sh --version 0.12.0 --setup --yes
+sh install.sh --version 0.12.1 --prefix "$HOME/.local" --no-setup
+sh install.sh --version 0.12.1 --setup --yes
 ```
 
 `--yes` follows the existing noninteractive setup defaults and readiness checks;
@@ -294,6 +294,22 @@ ever ran on pull requests are rejected. Rehearsals via `workflow_dispatch`
 
 Then review the draft GitHub release and publish it; publication is manual.
 
+The cut moves the body of `## Unreleased` under `## VERSION - DATE` (today's
+date unless `--date`) and leaves a fresh empty `## Unreleased` above it, runs
+`release_version.py --set VERSION` and `docs_facts.py --write`, and prints the
+files it changed and these steps. It refuses a version that is not `X.Y.Z` (or
+`-alpha.N`, `-beta.N`, `-rc.N`), one not greater than the newest released
+section (so a second cut of the same version), a date in the future, and an
+empty Unreleased section; a refusal writes nothing.
+
+`python3 tools/release_cut.py --check` is the gate `tools/check.py` runs
+(`release_cut`): it writes nothing and fails when CHANGELOG.md's newest released
+heading is not the workspace version, when a released date is malformed or in
+the future, when the released versions are not newest first, or when
+`## Unreleased` is missing or not first. Notes under Unreleased are fine: that
+is work after the release. A release commit that sets the version and forgets
+the changelog fails here, before the Release workflow does.
+
 #### When no Mac is free
 
 GitHub drops a macOS job that waits too long for a runner, and the Release run
@@ -314,22 +330,6 @@ now, run `python3 tools/retry_macos_jobs.py --repo OWNER/NAME --dry-run`.
 Evidence: hermetic tests with a fake `gh`, whose dropped job is recorded from the
 0.11.0 release. Not done: a retry on GitHub itself, because a schedule runs only
 from `main`.
-
-The cut moves the body of `## Unreleased` under `## VERSION - DATE` (today's
-date unless `--date`) and leaves a fresh empty `## Unreleased` above it, runs
-`release_version.py --set VERSION` and `docs_facts.py --write`, and prints the
-files it changed and these steps. It refuses a version that is not `X.Y.Z` (or
-`-alpha.N`, `-beta.N`, `-rc.N`), one not greater than the newest released
-section (so a second cut of the same version), a date in the future, and an
-empty Unreleased section; a refusal writes nothing.
-
-`python3 tools/release_cut.py --check` is the gate `tools/check.py` runs
-(`release_cut`): it writes nothing and fails when CHANGELOG.md's newest released
-heading is not the workspace version, when a released date is malformed or in
-the future, when the released versions are not newest first, or when
-`## Unreleased` is missing or not first. Notes under Unreleased are fine: that
-is work after the release. A release commit that sets the version and forgets
-the changelog fails here, before the Release workflow does.
 
 ### Release maintenance
 
