@@ -15,6 +15,7 @@ Run: `python3 tests/test_skill_eval.py`.
 
 import dataclasses
 import importlib.util
+import io
 import json
 import os
 import re
@@ -23,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -514,13 +516,17 @@ class Fixtures(unittest.TestCase):
             self.assertEqual(first, second, name)
             self.assertGreater(len(first), 200, name)
 
+    def test_a_generated_file_does_not_carry_the_time_it_was_made(self):
+        for name in ("forecast.xlsx", "contract.docx"):
+            with zipfile.ZipFile(io.BytesIO(skill_eval.FIXTURE_BUILDERS[name]())) as bundle:
+                core = bundle.read("docProps/core.xml").decode()
+            self.assertRegex(core, r"<dcterms:modified[^>]*>2026-11-07T09:00:00Z<", name)
+
     def test_sixteen_scenarios_get_their_inputs(self):
         # The thirteen that named binary inputs, reference-pdf-render-review, and two workflow distractors.
         self.assertEqual(sum(1 for s in SCENARIOS.values() if s.fixtures), 16)
 
     def test_the_files_open_with_the_libraries_that_made_them(self):
-        import io
-
         import docx
         import openpyxl
         import pptx

@@ -957,14 +957,21 @@ FIXTURE_SUFFIXES = {".docx", ".xlsx", ".pptx", ".pdf", ".csv"}
 
 
 def stable_zip(data: bytes) -> bytes:
-    """`data`, an OOXML zip, rewritten with one timestamp and its members in order, so it is reproducible."""
+    """`data`, an OOXML zip, rewritten with one timestamp and its members in order, so it is reproducible.
+
+    openpyxl writes the time of the save over the `modified` it was given, so that is set here too."""
     out = io.BytesIO()
+    modified = rb"(<dcterms:modified[^>]*>)[^<]*"
+    fixed = rb"\g<1>" + FIXED_TIME.strftime("%Y-%m-%dT%H:%M:%SZ").encode()
     with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target:
         for info in source.infolist():
             member = zipfile.ZipInfo(info.filename, FIXED_TIME.timetuple()[:6])
             member.compress_type = zipfile.ZIP_DEFLATED
             member.external_attr = 0o644 << 16
-            target.writestr(member, source.read(info.filename))
+            content = source.read(info.filename)
+            if info.filename == "docProps/core.xml":
+                content = re.sub(modified, fixed, content)
+            target.writestr(member, content)
     return out.getvalue()
 
 
