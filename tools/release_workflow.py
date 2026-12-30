@@ -319,6 +319,40 @@ def require_green_check(text: str) -> str:
     return text[:start] + plan + text[end:]
 
 
+RETRY_JOB = """  retry-dropped-macs:
+    needs:
+      - plan
+      - build-local-artifacts
+      - custom-microsandbox-runtime
+      - custom-agy-image
+      - build-global-artifacts
+      - custom-release-extras
+      - custom-release-smoke
+      - host
+      - announce
+    # A draft that did not come out: retry-macos.yml waits for this run to end and re-runs it when
+    # missing Macs are all that stopped it. It needs every job, so a re-run of any brings it back.
+    if: ${{ always() && needs.plan.outputs.publishing == 'true' && needs.host.result != 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Ask for a retry if GitHub dropped a Mac job
+        run: gh workflow run retry-macos.yml --repo "$GITHUB_REPOSITORY" --ref main -f run="$GITHUB_RUN_ID"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+"""
+
+
+def retry_dropped_macs(text: str) -> str:
+    """End a release that produced no draft by asking for a retry of its dropped Mac jobs."""
+    existing = re.search(r"\n  retry-dropped-macs:\n.*?(?=\n  [\w-]+:\n|\Z)", text, re.S)
+    if existing:
+        text = text[: existing.start()] + text[existing.end() :]
+    return text.rstrip("\n") + "\n\n" + RETRY_JOB
+
+
 def main() -> None:
     """Generate pinned dist configuration and apply the publication guard."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -337,6 +371,7 @@ def main() -> None:
             config.write_text(original)
     text = path.read_text()
     guarded = require_green_check(python_runtime(runtime_artifacts(rehearsals(require_smoke(text)))))
+    guarded = retry_dropped_macs(guarded)
     if args.check:
         if guarded != text:
             raise SystemExit("release workflow guards are stale; run tools/release_workflow.py")

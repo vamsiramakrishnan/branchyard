@@ -46,7 +46,12 @@ with open(os.environ["FAKE_GH_LOG"], "a") as log:
     log.write(key + "\\n")
 if key not in answers:
     sys.exit(f"HTTP 404: {key}")
-print(json.dumps(answers[key]))
+answer = answers[key]
+if isinstance(answer, list) and "/annotations" not in key:
+    # A run asked for again and again: one answer for each look, and the last one from then on.
+    looks = open(os.environ["FAKE_GH_LOG"]).read().splitlines().count(key)
+    answer = answer[min(looks, len(answer)) - 1]
+print(json.dumps(answer))
 """
 
 
@@ -54,6 +59,7 @@ def release(**changes: Any) -> dict[str, Any]:
     """A failed Release run on a tag, an hour old."""
     return {
         "id": 9,
+        "path": ".github/workflows/release.yml",
         "event": "workflow_dispatch",
         "head_branch": "v0.11.0",
         "status": "completed",
@@ -65,11 +71,13 @@ def release(**changes: Any) -> dict[str, Any]:
 
 
 class RetryMacosJobs(unittest.TestCase):
-    def sweep(self, runs, jobs, notes=NOTES, total=None, refuse=False, args=()):
+    def sweep(self, runs, jobs, notes=NOTES, total=None, refuse=False, args=(), looks=()):
         """Run the tool; its exit status, its output and the runs it re-ran."""
         answers = {
             f"repos/{REPO}/actions/workflows/release.yml/runs?status=failure&per_page=50": {"workflow_runs": runs},
         }
+        if looks:
+            answers = {f"repos/{REPO}/actions/runs/9": list(looks)}
         for run in runs:
             path = f"repos/{REPO}/actions/runs/{run['id']}"
             count = len(jobs) if total is None else total
@@ -155,6 +163,33 @@ class RetryMacosJobs(unittest.TestCase):
         self.assertEqual((status, reruns), (0, []), output)
         self.assertIn("only 1 could be read", output)
 
+    def test_a_named_run_is_waited_for_and_then_re_run_alone(self):
+        # The job that starts the retry is still part of the run when the first look comes.
+        going = release(status="in_progress", conclusion=None)
+        args = ["--run", "9", "--every", "0"]
+        status, output, reruns = self.sweep([release()], [DROPPED], args=args, looks=[going, going, release()])
+        self.assertEqual((status, reruns), (0, ["9"]), output)
+        self.assertEqual(output.count("re-ran: "), 1, output)
+
+    def test_a_named_run_that_a_person_cancelled_or_that_failed_is_left_alone(self):
+        args = ["--run", "9", "--every", "0"]
+        broken = {**DROPPED, "id": 4, "name": "build", "conclusion": "failure", "runner_id": 7}
+        for run, jobs in [(release(conclusion="cancelled"), [DROPPED]), (release(), [DROPPED, broken])]:
+            with self.subTest(run=run["conclusion"]):
+                status, output, reruns = self.sweep([run], jobs, args=args, looks=[run])
+                self.assertEqual((status, reruns), (0, []), output)
+
+    def test_a_named_run_that_never_ends_or_is_no_release_fails_the_job(self):
+        args = ["--run", "9", "--every", "0"]
+        for run, said in [
+            (release(status="in_progress", conclusion=None), "had not ended"),
+            (release(path=".github/workflows/check.yml"), "not .github/workflows/release.yml"),
+        ]:
+            with self.subTest(said=said):
+                status, output, reruns = self.sweep([run], [DROPPED], args=args, looks=[run])
+                self.assertEqual((status, reruns), (1, []), output)
+                self.assertIn(said, output)
+
     def test_a_dry_run_changes_nothing(self):
         status, output, reruns = self.sweep([release()], [DROPPED], args=["--dry-run"])
         self.assertEqual((status, reruns), (0, []), output)
@@ -173,9 +208,26 @@ class RetryMacosJobs(unittest.TestCase):
             "    permissions:\n      contents: read\n      actions: write\n      checks: read\n    steps:\n", text
         )
         self.assertIn("    if: github.ref == 'refs/heads/main'\n", text)
-        self.assertIn('python3 tools/retry_macos_jobs.py --repo "$GITHUB_REPOSITORY"', text)
+        self.assertIn('--repo "$GITHUB_REPOSITORY" ${RUN:+--run "$RUN"}\n', text)
+        self.assertIn("          RUN: ${{ inputs.run }}\n", text)
+        # GitHub starts this repository's schedules hours late: the release starts the retry.
+        self.assertNotIn("schedule:", text)
         for use in re.findall(r"uses:\s*(\S+)", text):
             self.assertRegex(use, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$")
+
+    def test_a_release_without_a_draft_starts_the_retry_after_every_other_job(self):
+        text = (ROOT / ".github/workflows/release.yml").read_text().split("\njobs:\n", 1)[1]
+        jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", text, re.M | re.S))
+        retry = jobs.pop("retry-dropped-macs")
+        needs = re.findall(r"^      - ([\w-]+)$", retry.split("    needs:\n", 1)[1].split("    #", 1)[0], re.M)
+        # Only a rehearsal has no draft to make.
+        self.assertEqual(set(needs), set(jobs) - {"rehearsal"})
+        self.assertIn(
+            "if: ${{ always() && needs.plan.outputs.publishing == 'true' && needs.host.result != 'success' }}", retry
+        )
+        self.assertIn("    permissions:\n      actions: write\n    steps:\n", retry)
+        self.assertIn('gh workflow run retry-macos.yml --repo "$GITHUB_REPOSITORY" --ref main', retry)
+        self.assertIn('-f run="$GITHUB_RUN_ID"', retry)
 
 
 if __name__ == "__main__":

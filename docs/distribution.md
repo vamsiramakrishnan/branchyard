@@ -313,9 +313,10 @@ the changelog fails here, before the Release workflow does.
 #### When no Mac is free
 
 GitHub drops a macOS job that waits too long for a runner, and the Release run
-fails with nothing wrong in it. [Retry dropped Mac jobs](../.github/workflows/retry-macos.yml)
-looks every 15 minutes and re-runs those jobs, so you do not have to. It
-re-runs a release only when missing Macs are the one thing that stopped it:
+fails with nothing wrong in it. The last job of that run starts
+[Retry dropped Mac jobs](../.github/workflows/retry-macos.yml), which re-runs the
+dropped jobs, so you do not have to. It re-runs a release only when missing Macs
+are the one thing that stopped it:
 
 - Any job that failed for another reason stops the retry, and the run stays red
   until you look at it.
@@ -325,11 +326,15 @@ re-runs a release only when missing Macs are the one thing that stopped it:
 
 To stop it for one release, cancel the Release run while the job waits. After it
 gives up, press "Re-run failed jobs" on the run yourself. To see what it would do
-now, run `python3 tools/retry_macos_jobs.py --repo OWNER/NAME --dry-run`.
+now, run `python3 tools/retry_macos_jobs.py --repo OWNER/NAME --dry-run`. To
+start it yourself, as a release tagged 0.12.1 or older needs, run
+`gh workflow run retry-macos.yml --ref main`.
 
 Evidence: hermetic tests with a fake `gh`, whose dropped job is recorded from the
-0.11.0 release. Not done: a retry on GitHub itself, because a schedule runs only
-from `main`.
+0.11.0 release; and live on 30 December 2026, when it re-ran two dropped Mac jobs
+of [the 0.12.1 release](https://github.com/vamsiramakrishnan/branchyard/actions/runs/52645257660),
+started by hand both times. Not done: a release that starts the retry itself,
+which the next release will be the first to do.
 
 ### Release maintenance
 

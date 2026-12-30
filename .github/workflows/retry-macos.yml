@@ -2,21 +2,24 @@ name: Retry dropped Mac jobs
 # GitHub drops a macOS job that waits too long for a runner, and the release
 # stops there. tools/retry_macos_jobs.py re-runs those jobs, and only those.
 #
-# On a schedule rather than on `workflow_run`: Cut release starts Release with
-# GITHUB_TOKEN, and GitHub starts no workflow from such a run's events.
+# The last job of a Release run that made no draft starts this with its own run
+# id. It has no cron: GitHub starts this repository's scheduled runs hours late.
 on:
-  schedule:
-    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
+    inputs:
+      run:
+        description: 'A Release run to retry once it has ended; empty for every recent failed release'
+        type: string
+        default: ''
 permissions: {}
 concurrency:
-  group: retry-macos
+  group: retry-macos-${{ inputs.run || 'all' }}
   cancel-in-progress: false
 jobs:
   retry:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: write
@@ -26,6 +29,7 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
-      - run: python3 tools/retry_macos_jobs.py --repo "$GITHUB_REPOSITORY"
+      - run: python3 tools/retry_macos_jobs.py --repo "$GITHUB_REPOSITORY" ${RUN:+--run "$RUN"}
         env:
+          RUN: ${{ inputs.run }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

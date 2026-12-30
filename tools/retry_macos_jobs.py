@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Re-run the macOS jobs of a release that GitHub dropped because no Mac was free.
 
-    python3 tools/retry_macos_jobs.py --repo OWNER/NAME             re-run what qualifies
+    python3 tools/retry_macos_jobs.py --repo OWNER/NAME             every release that qualifies
+    python3 tools/retry_macos_jobs.py --repo OWNER/NAME --run ID    this run, once it has ended
     python3 tools/retry_macos_jobs.py --repo OWNER/NAME --dry-run   say what it would re-run
 
 GitHub cancels a job that waits too long for a macOS runner, and the whole
-Release run then fails with nothing wrong in it. `.github/workflows/retry-macos.yml`
-runs this every 15 minutes. It re-runs a Release run only when all of this holds:
+Release run then fails with nothing wrong in it. The last job of such a run
+starts `.github/workflows/retry-macos.yml`, which runs this with `--run`. A run
+cannot re-run itself while that job is still going, so this waits for its end.
+It re-runs a Release run only when all of this holds:
 
 - the run is on a version tag, started in the last three days, and failed;
 - every job that did not pass is a macOS job that never started and carries
@@ -24,6 +27,7 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -32,6 +36,8 @@ from release_version import VERSION
 NOT_ACQUIRED = "The job was not acquired by Runner"
 MAX_ATTEMPTS = 20
 MAX_AGE = timedelta(days=3)
+RELEASE = ".github/workflows/release.yml"
+POLLS = 60
 PASSED = {"success", "skipped", "neutral"}
 
 
@@ -41,6 +47,18 @@ def gh(*args: str) -> Any:
     if done.returncode != 0:
         raise RuntimeError(f"gh api {' '.join(args)} failed: {done.stderr.strip() or done.stdout.strip()}")
     return json.loads(done.stdout) if done.stdout.strip() else None
+
+
+def ended(repo: str, run_id: int, every: float) -> dict[str, Any]:
+    """The run once GitHub has ended it, asked for every `every` seconds."""
+    for _ in range(POLLS):
+        run: dict[str, Any] = gh(f"repos/{repo}/actions/runs/{run_id}")
+        if run["path"].split("@")[0] != RELEASE:
+            raise RuntimeError(f"run {run_id} is of {run['path']}, not {RELEASE}")
+        if run["status"] == "completed":
+            return run
+        time.sleep(every)
+    raise RuntimeError(f"run {run_id} had not ended after {POLLS} looks; run this again when it has")
 
 
 def is_recent_release(run: dict[str, Any], now: datetime) -> bool:
@@ -86,10 +104,17 @@ def blocker(repo: str, run: dict[str, Any]) -> str | None:
     return None
 
 
-def retry(repo: str, now: datetime, dry_run: bool) -> list[str]:
-    """Re-run every release that only waits for a Mac; one line for each release looked at."""
+def failed_releases(repo: str) -> list[dict[str, Any]]:
+    """The latest failed Release runs."""
+    runs: list[dict[str, Any]] = gh(f"repos/{repo}/actions/workflows/release.yml/runs?status=failure&per_page=50")[
+        "workflow_runs"
+    ]
+    return runs
+
+
+def retry(repo: str, runs: list[dict[str, Any]], now: datetime, dry_run: bool) -> list[str]:
+    """Re-run each release that only waits for a Mac; one line for each release looked at."""
     lines = []
-    runs = gh(f"repos/{repo}/actions/workflows/release.yml/runs?status=failure&per_page=50")["workflow_runs"]
     for run in runs:
         if not is_recent_release(run, now):
             continue
@@ -109,10 +134,13 @@ def main() -> int:
     """Print one line for each release; 1 when GitHub refused a request."""
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--repo", required=True, metavar="OWNER/NAME")
+    parser.add_argument("--run", type=int, metavar="ID", help="look at this run alone, and wait for it to end")
+    parser.add_argument("--every", type=float, default=5, metavar="SECONDS", help="how often --run looks (default 5)")
     parser.add_argument("--dry-run", action="store_true", help="say what it would re-run, and re-run nothing")
     args = parser.parse_args()
     try:
-        print("\n".join(retry(args.repo, datetime.now(UTC), args.dry_run)))
+        runs = failed_releases(args.repo) if args.run is None else [ended(args.repo, args.run, args.every)]
+        print("\n".join(retry(args.repo, runs, datetime.now(UTC), args.dry_run)))
     except RuntimeError as error:
         print(error, file=sys.stderr)
         return 1
