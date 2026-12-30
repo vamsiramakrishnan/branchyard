@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Fixed**
+
+- A release now starts the retry of its dropped Mac jobs itself. The 0.12.1 notes say GitHub does that every 15 minutes, but GitHub first ran that schedule four and a half hours late, so we started the retry by hand. [When no Mac is free](docs/distribution.md#when-no-mac-is-free).
+
 ## 0.12.1 - 2026-12-29
 
 This release makes releases themselves more dependable. It adds no commands and changes none, so you can stay on 0.12.0.

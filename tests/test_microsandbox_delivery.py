@@ -49,7 +49,7 @@ class RuntimeDelivery(unittest.TestCase):
         stale = re.sub(r"\n  custom-microsandbox-runtime:\n.*?(?=\n  custom-agy-image:)", "", text, flags=re.S)
         stale = stale.replace("      - custom-microsandbox-runtime\n", "")
         stale = stale.replace(" && needs.custom-microsandbox-runtime.result == 'success'", "")
-        repaired = workflow.runtime_artifacts(stale)
+        repaired = workflow.retry_dropped_macs(workflow.runtime_artifacts(stale))
         self.assertEqual(repaired, text)
         self.assertEqual(workflow.runtime_artifacts(repaired), repaired)
         stale_permissions = text.replace("      attestations: write\n", "", 1)

@@ -830,6 +830,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(module.require_smoke(self.text), self.text)
         self.assertEqual(module.rehearsals(self.text), self.text)
         self.assertEqual(module.python_runtime(self.text), self.text)
+        self.assertEqual(module.retry_dropped_macs(self.text), self.text)
+        self.assertEqual(module.retry_dropped_macs(self.text.replace("\n" + module.RETRY_JOB, "")), self.text)
         checked = subprocess.run(
             [sys.executable, str(ROOT / "tools/release_workflow.py"), "--check"], capture_output=True, text=True
         )

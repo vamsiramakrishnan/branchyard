@@ -526,3 +526,27 @@ jobs:
           name: release
           path: release/*
           if-no-files-found: error
+
+  retry-dropped-macs:
+    needs:
+      - plan
+      - build-local-artifacts
+      - custom-microsandbox-runtime
+      - custom-agy-image
+      - build-global-artifacts
+      - custom-release-extras
+      - custom-release-smoke
+      - host
+      - announce
+    # A draft that did not come out: retry-macos.yml waits for this run to end and re-runs it when
+    # missing Macs are all that stopped it. It needs every job, so a re-run of any brings it back.
+    if: ${{ always() && needs.plan.outputs.publishing == 'true' && needs.host.result != 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Ask for a retry if GitHub dropped a Mac job
+        run: gh workflow run retry-macos.yml --repo "$GITHUB_REPOSITORY" --ref main -f run="$GITHUB_RUN_ID"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
