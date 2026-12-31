@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::git::{self, failed, identity_args, is_object_id, Git, GitError};
-use crate::BranchName;
+use crate::{moving, BranchName};
 
 /// Config key (under `branch.by/<name>.`) holding the commit a workspace
 /// branch was created from. `git branch -D` removes it with the branch.
@@ -669,6 +669,7 @@ impl Workspace {
                 actual: branch,
             });
         }
+        moving::finish(&self.path)?;
         self.add_all()?.run()?;
         let unchanged = Git::new(&self.path)
             .args(["diff", "--cached", "--quiet", "--no-ext-diff"])
@@ -778,6 +779,7 @@ impl Workspace {
     /// Writes the working tree (tracked, untracked, not ignored) as a tree
     /// object through a private copy of the index.
     fn working_tree(&self) -> Result<String, GitError> {
+        moving::finish(&self.path)?;
         let index = Git::new(&self.path)
             .args(["rev-parse", "--path-format=absolute", "--git-path", "index"])
             .run()?;

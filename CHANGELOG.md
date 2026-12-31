@@ -4,6 +4,8 @@
 
 **Fixed**
 
+- A crash in the middle of a merge no longer undoes the merge. Git moves the branch first and the files after it. In between, the folder still has the old files, and the next commit there took the merged work out again. Now whatever uses that folder next brings its files along first, and keeps the changes you made since.
+- An agent that is stopped while it runs `git` keeps its work. Git left its lock behind, so the commit at the end of the turn failed and the branch ended `failed` with nothing saved. Branchyard now removes such a lock from the agent's folder, never from yours.
 - A release now starts the retry of its dropped Mac jobs itself. The 0.12.1 notes say GitHub does that every 15 minutes, but GitHub first ran that schedule four and a half hours late, so we started the retry by hand. [When no Mac is free](docs/distribution.md#when-no-mac-is-free).
 
 ## 0.12.1 - 2026-12-29

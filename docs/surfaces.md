@@ -1352,3 +1352,9 @@ Shared skills (`Source::Aiplex`, `aiplex:<name>`), `[skills]` fail-closed trust 
 | `by combine FAN\|BRANCH... [--note TEXT] [--harness ID] [-n NAME] [run's limits, permissions, launch and provisioning flags] [--json]` | none | runs each attempt's check, then builds one answer from them on `<fan>-combined`; the attempts stay. Local only ([fleet](fleet.md#combine-attempts)) |
 | `Yard::plan_split`, `Yard::run_split`, `Yard::split`, `Yard::split_name`, `Yard::combine` | none | the same from Rust: `SplitSpec`, `SplitPlan`, `SplitPiece`, `SplitReport`, `SplitPieceReport`, `CombineReport` |
 | `.branchyard/splits/<name>/split.json` | none | the split's plan, options and progress |
+
+## Changed since split: work that was cut off
+
+| Surface | Before | Now |
+| --- | --- | --- |
+| the end of a turn whose worktree a killed `git` left locked | `failed: snapshot failed: ...` | the work is committed, with a warning |

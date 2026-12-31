@@ -171,6 +171,10 @@ pub(crate) const STEP_SUBMIT: &str = "submit";
 pub(crate) const STEP_TURN_END: &str = "turn_end";
 pub(crate) const STEP_SNAPSHOT: &str = "snapshot";
 
+/// How the reason of a turn begins whose work could not be committed: it is
+/// in the worktree still.
+pub(crate) const UNSAVED: &str = "snapshot failed";
+
 /// The limits and policy a turn actually runs under: the caller's, narrowed
 /// by whatever a delegating parent imposed on the branch.
 struct Bounds {
@@ -2963,6 +2967,14 @@ pub(crate) fn conclude(
                     "large files were not stored as chunks: {error}"
                 )))?;
             }
+            // The harness has stopped, so no git command works here any more.
+            if branchyard_workspace::unlock(&info.worktree) {
+                recorder.record(Activity::Warning(
+                    "a git command was killed in its worktree and left the index locked; the lock \
+                     was removed, so what the turn wrote is kept"
+                        .into(),
+                ))?;
+            }
             let snapshot = {
                 let _lock = git::lock();
                 let branch = names::validate(&info.name)?;
@@ -2987,7 +2999,7 @@ pub(crate) fn conclude(
                 },
                 Err(error) => Snapshotted {
                     candidate: None,
-                    error: Some(format!("snapshot failed: {error}")),
+                    error: Some(format!("{UNSAVED}: {error}")),
                 },
             }
         }

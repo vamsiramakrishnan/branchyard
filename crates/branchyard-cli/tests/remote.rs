@@ -252,11 +252,7 @@ fn json_send_reports_harness_failure_with_one_sent_object() {
 
 #[test]
 fn json_send_reports_snapshot_failure_with_one_sent_object() {
-    assert_json_send_outcome(
-        "SH touch \"$(git rev-parse --git-path index.lock)\"",
-        "failed",
-        1,
-    );
+    assert_json_send_outcome("SH git checkout -q --detach", "failed", 1);
 }
 
 #[test]

@@ -335,6 +335,26 @@ fn a_cut_off_turn_says_whether_it_may_be_gone_on_with() {
     }
 }
 
+/// An agent stopped while its `git` ran leaves the index of its worktree
+/// locked, which used to fail the commit at the turn's end: `failed`, with
+/// none of its work saved.
+#[test]
+fn a_git_command_killed_in_the_worktree_does_not_cost_the_turn_its_work() {
+    let f = Fixture::new();
+    let leave = "touch \"$(git rev-parse --git-path index.lock)\"";
+    let branch = f
+        .task(&format!("SH echo one > made.txt; {leave}"))
+        .policy(Policy::allow_all())
+        .name("locked")
+        .run()
+        .unwrap();
+    assert_eq!(branch.info().status, BranchStatus::Ready);
+    assert_eq!(f.git(&["show", "by/locked:made.txt"]), "one\n");
+    let said = events(&f.yard, "locked");
+    assert!(said.iter().any(|e| matches!(&e.activity,
+        Activity::Warning(w) if w.contains("left the index locked"))));
+}
+
 #[test]
 fn a_crash_before_the_prompt_was_submitted_says_the_turn_never_ran() {
     let f = Fixture::new();
