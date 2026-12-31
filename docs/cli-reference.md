@@ -453,6 +453,8 @@ by split resume [OPTIONS] <NAME>
 |---|---|
 | `<NAME>` | The split's name |
 | `-y, --yes` | Start the planned pieces without asking |
+| `--budget-usd <DOLLARS>` | If the money ran out, go on until the whole split has cost this many dollars, what it spent before included |
+| `--max-turns <N>` | If the lead's turns ran out, let it run this many in all |
 
 ## `by send`
 

@@ -131,13 +131,15 @@ Examples:
   by split \"move the API to v2\" --pieces 6 --yes
   by split \"add CSV export\" --piece \"the export service\" --piece \"the button\"
   by split resume add-csv-export-to-invoices
+  by split resume add-csv-export-to-invoices --budget-usd 40
 
 The lead (--harness) reads the code and plans the pieces. You see the plan
 before anything starts. Each piece gets its own branch, its own files and the
 next helper in the list. Branchyard joins the pieces in the lead's branch,
 runs --check on the joined result, and has the lead fix what fails. You get
 one branch to diff and merge. by split resume goes on after a crash or a
-closed laptop. Local mode only. See docs/split.md.";
+closed laptop, and with --budget-usd or --max-turns after the money or the
+lead's turns ran out. Local mode only. See docs/split.md.";
 
 pub(crate) const COMBINE_EXAMPLES: &str = "\
 Examples:

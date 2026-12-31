@@ -190,6 +190,43 @@ fn a_piece_cut_off_at_a_limit_is_joined_and_finished() {
     }
 }
 
+/// A limit that counts over the lead's turns stops every later one too. The
+/// split says how to raise it, and goes on once it is raised.
+#[test]
+fn a_split_whose_limit_is_spent_goes_on_with_more() {
+    let repo = repo();
+    let finish = repo.dir.join("finish");
+    fs::write(&finish, "SH echo whole > button.txt").unwrap();
+    let command = format!(
+        "env FAKE_ACP_SPLIT_FINISH={} {}",
+        finish.display(),
+        planner(
+            &repo,
+            r#"[{"name": "button", "prompt": "WRITE button.txt=half"}]"#,
+        )
+    );
+    let mut args = split_args(&command, "grep whole button.txt");
+    args.truncate(args.len() - 2);
+    // Its first turn made the plan.
+    args.extend(["--max-turns", "1", "--yes"]);
+    let spent = "not finished: the lead used up its turns (--max-turns)";
+    let more = "by split resume export --max-turns <MORE>";
+    for again in [args.as_slice(), &["split", "resume", "export"]] {
+        let out = by(&repo, again);
+        let (stdout, stderr) = text(&out);
+        assert!(!out.status.success(), "{stdout}\n{stderr}");
+        for said in [spent, more] {
+            assert!(
+                stdout.contains(said),
+                "{said:?} is not in {stdout}\n{stderr}"
+            );
+        }
+    }
+    let done = ok(&repo, &["split", "resume", "export", "--max-turns", "2"]);
+    let ready = "export: one change, ready to merge; the check passes on the result";
+    assert!(done.contains(ready), "{done}");
+}
+
 #[test]
 fn a_split_killed_in_the_middle_goes_on_where_it_was() {
     let repo = repo();

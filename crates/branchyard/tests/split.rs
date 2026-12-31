@@ -322,12 +322,15 @@ fn cut_off_work_that_cannot_join_stays_on_its_branch_and_the_lead_hears_why() {
 #[test]
 fn a_lead_that_stopped_goes_on_and_still_knows_which_piece_is_half_done() {
     let f = Fixture::new();
+    // `page` needs the whole of `button`.
     let pieces = r#"[
       {"name": "service", "prompt": "WRITE service.txt=service"},
-      {"name": "button", "prompt": "LIMIT WRITE button.txt=half"}]"#;
+      {"name": "button", "prompt": "LIMIT WRITE button.txt=half"},
+      {"name": "page", "prompt": "SH grep -q whole button.txt && echo page > page.txt",
+       "depends_on": ["button"]}]"#;
     let opts = options(&f, &plan(pieces), "", "EXIT");
     f.yard
-        .plan_split(spec("grep whole button.txt"), &opts)
+        .plan_split(spec("grep whole button.txt && test -f page.txt"), &opts)
         .unwrap();
     // The lead's agent dies once the half is joined, and no turn follows.
     let report = f.yard.run_split("export", &opts).unwrap();
@@ -338,8 +341,9 @@ fn a_lead_that_stopped_goes_on_and_still_knows_which_piece_is_half_done() {
     assert_eq!(button.stopped.as_deref(), Some(CUT));
     assert_eq!(on(&f, "export", "button.txt"), "half\n");
 
-    // The next run goes on from there. Its first turn reaches a limit of its
-    // own with part of the work done, and the second has a fresh one.
+    // The next run goes on from there, and does not start `page` on the half.
+    // Its first turn reaches a limit of its own with part of the work done,
+    // and the second has a fresh one.
     let script = f.dir.join("finish");
     let last = f.dir.join("last");
     fs::write(
@@ -359,6 +363,8 @@ fn a_lead_that_stopped_goes_on_and_still_knows_which_piece_is_half_done() {
     let report = f.yard.run_split("export", &opts).unwrap();
     assert!(report.done, "{report:?}");
     assert_eq!(report.finishing_turns, 2);
+    let page = &report.pieces[2];
+    assert!(page.joined && !page.taken_over, "{page:?}");
     let asked = prompts(&f, "export");
     for turn in &asked[asked.len() - 2..] {
         assert!(turn.contains("### button"), "{turn}");

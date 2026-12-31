@@ -2,7 +2,7 @@
 
 `by split` divides one task among several agents and gives you one change back. One agent reads your code and plans the pieces. You look at the plan and say go. Every piece runs at the same time on its own branch. Branchyard joins them, runs your check on the joined result, and has the first agent fix what fails.
 
-> **Status.** Implemented in local mode, 29 December 2026; work that was cut off is kept since 31 December 2026. Tested hermetically with the fake ACP agent: the plan and the question, pieces that wait for each other, a piece whose agent stopped at a limit with part of its work done, a failed piece, a failed check, and a `by` that is killed, or whose disk or `git` fails, at every commit and `git` call of a split, and is then run again. Run live on 29 December 2026 with Claude Code 2.1.358 and Antigravity 1.6.5 on a small project ([record](dogfood/round8/README.md)): planned, killed, resumed, and finished by the lead when Antigravity went silent. Not done: `--remote`.
+> **Status.** Implemented in local mode, 29 December 2026; work that was cut off is kept since 31 December 2026. Tested hermetically with the fake ACP agent: the plan and the question, pieces that wait for each other, a piece whose agent stopped at a limit with part of its work done, a failed piece, a failed check, and a `by` that is killed, or whose disk or `git` fails, at every commit and `git` call of a split, and is then run again. Run live on 29 December 2026 with Claude Code 2.1.358 and Antigravity 1.6.5 on a small project ([record](dogfood/round8/README.md)): planned, killed, resumed, and finished by the lead when Antigravity went silent. Run live on 31 December 2026 with Claude Code 2.1.358 on a library of 112 unfinished modules ([record](dogfood/round9/README.md)): 16 pieces, 11 of them stopped at their spending limit, then joined, resumed twice and finished with the check passing. Not done: `--remote`, and a crash in a split of that size.
 
 ## Try it
 
@@ -74,7 +74,8 @@ Branchyard uses the options you started with. It keeps the pieces that finished,
 - **A piece cannot join.** It clashes with another piece, or it changed files it does not own. Its work stays on its own branch, and the lead gets the reason and brings it in. The other pieces join as usual.
 - **The check fails.** The lead gets the output and up to two turns to fix it.
 - **An agent goes silent.** Give the split `--max-minutes`, and Branchyard stops that agent at the limit.
-- **It still fails.** `by split` exits 1, shows the end of the check's output and leaves everything in place. Run `by split resume csv-export` for another try, or tell the lead what to do with `by send csv-export "..."`. If the lead ran out of money, give it more: `by send csv-export "finish it" --budget-usd 40`.
+- **It still fails.** `by split` exits 1, shows the end of the check's output and leaves everything in place. Run `by split resume csv-export` for another try, or tell the lead what to do with `by send csv-export "..."`.
+- **The money runs out.** Add some, and the lead goes on where it stopped: `by split resume csv-export --budget-usd 40`. The amount is for the whole split, with what it spent before.
 
 The result says which pieces the lead finished, and why:
 

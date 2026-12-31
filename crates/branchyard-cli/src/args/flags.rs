@@ -1606,6 +1606,13 @@ pub enum SplitAction {
         /// Start the planned pieces without asking
         #[arg(long, short = 'y')]
         yes: bool,
+        /// If the money ran out, go on until the whole split has cost this many dollars, what it
+        /// spent before included
+        #[arg(long, value_name = "DOLLARS", value_parser = usd, allow_negative_numbers = true)]
+        budget_usd: Option<f64>,
+        /// If the lead's turns ran out, let it run this many in all
+        #[arg(long, value_name = "N", value_parser = positive_turns, allow_negative_numbers = true)]
+        max_turns: Option<u32>,
     },
 }
 

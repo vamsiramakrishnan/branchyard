@@ -1358,6 +1358,7 @@ Shared skills (`Source::Aiplex`, `aiplex:<name>`), `[skills]` fail-closed trust 
 | Surface | Before | Now |
 | --- | --- | --- |
 | `by split`, its closing table | `done by the lead`, or the piece's status | also `finished by the lead: its agent ran out of money (--budget-usd)` and `not finished: its agent ...; what it wrote is joined` |
+| `by split resume NAME [--budget-usd USD] [--max-turns N]` | the limits that the split started with, so one whose money or turns were spent could not go on | goes on with more: in all, what was spent before included. The closing lines name the option when the lead ran out |
 | `SplitPieceReport::stopped`, `pieces[].stopped` in `--json` | none | why the piece's agent stopped before it finished, when what it wrote was kept for the lead |
 | `Landing::unfinished` (`Unfinished`: `why`, `turn`), `landing.unfinished` on a branch | none | its agent stopped before it finished, and its parent joins and finishes that work; what waits for it stays `blocked` meanwhile |
 | `operations::stop_text(status)` | none | how a branch's agent stopped, in words that follow it: `ran out of money (--budget-usd)` |

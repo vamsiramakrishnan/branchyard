@@ -23148,9 +23148,40 @@
                 "null"
               ],
               "description": "The candidate its reviewer approved, so it is not reviewed again\nuntil its work changes (`crate::review`)."
+            },
+            "unfinished": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Unfinished"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Its agent stopped before it finished, and its parent joins what it\nhad written and finishes it. What waits for this branch goes on\nwaiting meanwhile."
             }
           },
           "description": "What became of a child its parent left to the engine to land, as\n`inspect` shows it."
+        },
+        "Unfinished": {
+          "type": "object",
+          "properties": {
+            "why": {
+              "type": "string",
+              "description": "Why, in words that follow it: `ran out of money (--budget-usd)`."
+            },
+            "turn": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "The turn that stopped. A branch that ran again since is judged by how\nthat later turn ended."
+            }
+          },
+          "required": [
+            "why",
+            "turn"
+          ],
+          "description": "How a child's agent stopped before it finished."
         }
       }
     },
@@ -25112,9 +25143,40 @@
                 "null"
               ],
               "description": "The candidate its reviewer approved, so it is not reviewed again\nuntil its work changes (`crate::review`)."
+            },
+            "unfinished": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Unfinished"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Its agent stopped before it finished, and its parent joins what it\nhad written and finishes it. What waits for this branch goes on\nwaiting meanwhile."
             }
           },
           "description": "What became of a child its parent left to the engine to land, as\n`inspect` shows it."
+        },
+        "Unfinished": {
+          "type": "object",
+          "properties": {
+            "why": {
+              "type": "string",
+              "description": "Why, in words that follow it: `ran out of money (--budget-usd)`."
+            },
+            "turn": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "The turn that stopped. A branch that ran again since is judged by how\nthat later turn ended."
+            }
+          },
+          "required": [
+            "why",
+            "turn"
+          ],
+          "description": "How a child's agent stopped before it finished."
         },
         "MapReport": {
           "type": "object",
@@ -27254,9 +27316,40 @@
                 "null"
               ],
               "description": "The candidate its reviewer approved, so it is not reviewed again\nuntil its work changes (`crate::review`)."
+            },
+            "unfinished": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Unfinished"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Its agent stopped before it finished, and its parent joins what it\nhad written and finishes it. What waits for this branch goes on\nwaiting meanwhile."
             }
           },
           "description": "What became of a child its parent left to the engine to land, as\n`inspect` shows it."
+        },
+        "Unfinished": {
+          "type": "object",
+          "properties": {
+            "why": {
+              "type": "string",
+              "description": "Why, in words that follow it: `ran out of money (--budget-usd)`."
+            },
+            "turn": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "The turn that stopped. A branch that ran again since is judged by how\nthat later turn ended."
+            }
+          },
+          "required": [
+            "why",
+            "turn"
+          ],
+          "description": "How a child's agent stopped before it finished."
         },
         "MapReport": {
           "type": "object",
@@ -29427,9 +29520,40 @@
                 "null"
               ],
               "description": "The candidate its reviewer approved, so it is not reviewed again\nuntil its work changes (`crate::review`)."
+            },
+            "unfinished": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Unfinished"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Its agent stopped before it finished, and its parent joins what it\nhad written and finishes it. What waits for this branch goes on\nwaiting meanwhile."
             }
           },
           "description": "What became of a child its parent left to the engine to land, as\n`inspect` shows it."
+        },
+        "Unfinished": {
+          "type": "object",
+          "properties": {
+            "why": {
+              "type": "string",
+              "description": "Why, in words that follow it: `ran out of money (--budget-usd)`."
+            },
+            "turn": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "The turn that stopped. A branch that ran again since is judged by how\nthat later turn ended."
+            }
+          },
+          "required": [
+            "why",
+            "turn"
+          ],
+          "description": "How a child's agent stopped before it finished."
         },
         "MapReport": {
           "type": "object",
@@ -37387,9 +37511,40 @@
                 "null"
               ],
               "description": "The candidate its reviewer approved, so it is not reviewed again\nuntil its work changes (`crate::review`)."
+            },
+            "unfinished": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Unfinished"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Its agent stopped before it finished, and its parent joins what it\nhad written and finishes it. What waits for this branch goes on\nwaiting meanwhile."
             }
           },
           "description": "What became of a child its parent left to the engine to land, as\n`inspect` shows it."
+        },
+        "Unfinished": {
+          "type": "object",
+          "properties": {
+            "why": {
+              "type": "string",
+              "description": "Why, in words that follow it: `ran out of money (--budget-usd)`."
+            },
+            "turn": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "The turn that stopped. A branch that ran again since is judged by how\nthat later turn ended."
+            }
+          },
+          "required": [
+            "why",
+            "turn"
+          ],
+          "description": "How a child's agent stopped before it finished."
         },
         "MapReport": {
           "type": "object",
@@ -55357,9 +55512,40 @@
                 "null"
               ],
               "description": "The candidate its reviewer approved, so it is not reviewed again\nuntil its work changes (`crate::review`)."
+            },
+            "unfinished": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Unfinished"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Its agent stopped before it finished, and its parent joins what it\nhad written and finishes it. What waits for this branch goes on\nwaiting meanwhile."
             }
           },
           "description": "What became of a child its parent left to the engine to land, as\n`inspect` shows it."
+        },
+        "Unfinished": {
+          "type": "object",
+          "properties": {
+            "why": {
+              "type": "string",
+              "description": "Why, in words that follow it: `ran out of money (--budget-usd)`."
+            },
+            "turn": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "The turn that stopped. A branch that ran again since is judged by how\nthat later turn ended."
+            }
+          },
+          "required": [
+            "why",
+            "turn"
+          ],
+          "description": "How a child's agent stopped before it finished."
         },
         "MapReport": {
           "type": "object",
@@ -59032,9 +59218,40 @@
                 "null"
               ],
               "description": "The candidate its reviewer approved, so it is not reviewed again\nuntil its work changes (`crate::review`)."
+            },
+            "unfinished": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Unfinished"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Its agent stopped before it finished, and its parent joins what it\nhad written and finishes it. What waits for this branch goes on\nwaiting meanwhile."
             }
           },
           "description": "What became of a child its parent left to the engine to land, as\n`inspect` shows it."
+        },
+        "Unfinished": {
+          "type": "object",
+          "properties": {
+            "why": {
+              "type": "string",
+              "description": "Why, in words that follow it: `ran out of money (--budget-usd)`."
+            },
+            "turn": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "The turn that stopped. A branch that ran again since is judged by how\nthat later turn ended."
+            }
+          },
+          "required": [
+            "why",
+            "turn"
+          ],
+          "description": "How a child's agent stopped before it finished."
         }
       }
     },

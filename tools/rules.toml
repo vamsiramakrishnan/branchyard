@@ -193,10 +193,18 @@ find = '''        let actual = self.read_ref(target_ref)?;
         }
         // Again: a checkout may have changed while the check ran.
         let checkouts = self.refuse_dirty_checkouts(target_ref, expected, Some(merged))?;
+        let mut moves = Vec::new();
+        for worktree in &checkouts {
+            moves.push(Move::begin(worktree, expected, merged)?);
+        }
         let (out, args) = Git::new(&self.root)
             .args(["update-ref", "-m", reason, target_ref])
             .args([merged.as_str(), expected.as_str()])'''
 replace = '''        let checkouts = self.refuse_dirty_checkouts(target_ref, expected, Some(merged))?;
+        let mut moves = Vec::new();
+        for worktree in &checkouts {
+            moves.push(Move::begin(worktree, expected, merged)?);
+        }
         let (out, args) = Git::new(&self.root)
             .args(["update-ref", "-m", reason, target_ref])
             .args([merged.as_str()])'''
@@ -697,3 +705,112 @@ replace = '''                && (quiet || true)
 '''
 package = "branchyard"
 tests = ["a_stall_is_never_declared_for_time_the_engine_spends"]
+
+# ---- Work that was cut off ----
+
+[[rule]]
+id = "a-merge-cut-off-before-its-files-is-finished"
+what = "A merge that stopped between moving the branch and the files of its checkout is finished before anything is committed there, so the next commit does not take the merge out again."
+contract = ["T2", "T4"]
+file = "crates/branchyard-workspace/src/moving.rs"
+find = '''    if note.metadata()?.len() == 0 {'''
+replace = '''    if note.metadata()?.len() < u64::MAX {'''
+package = "branchyard"
+tests = ["fault_sweep::a_merge_survives_a_crash_after_every_git_call"]
+
+[[rule]]
+id = "a-killed-gits-lock-is-removed"
+what = "The lock that a killed git command left in a branch's worktree is removed at the end of the turn, so what the turn wrote is committed."
+contract = ["T2"]
+file = "crates/branchyard/src/engine.rs"
+find = '''if branchyard_workspace::unlock(&info.worktree) {'''
+replace = '''if false && branchyard_workspace::unlock(&info.worktree) {'''
+package = "branchyard"
+tests = ["durable::a_git_command_killed_in_the_worktree_does_not_cost_the_turn_its_work"]
+
+[[rule]]
+id = "a-lease-whose-last-write-failed-is-given-up"
+what = "A branch whose last write failed is free at once, not busy until its lease runs out."
+contract = ["O1"]
+file = "crates/branchyard/src/state.rs"
+find = '''        if matches!(ended, Ok(()) | Err(Error::Fenced(_))) {
+            self.dropped = None;
+        }'''
+replace = '''        self.dropped = None;'''
+package = "branchyard"
+tests = ["state::drop_tests::a_lease_whose_last_write_failed_is_not_held_any_longer"]
+
+[[rule]]
+id = "half-finished-work-does-not-land"
+what = "What a child had written when its engine died does not land until its agent has run again."
+contract = ["T2"]
+file = "crates/branchyard/src/land.rs"
+find = '''    record.retry.is_some()'''
+replace = '''    record.retry.is_some() && false'''
+package = "branchyard"
+tests = ["graph::work_cut_off_with_its_engine_lands_only_once_its_agent_ran_again"]
+
+[[rule]]
+id = "what-a-stopped-agent-wrote-is-joined"
+what = "What an agent of a split wrote before a limit stopped it is joined, and the lead goes on from it."
+contract = []
+file = "crates/branchyard/src/split.rs"
+find = '''            crate::land::stopped(&record).is_some() || record.info.status == BranchStatus::Ready;'''
+replace = '''            record.info.status == BranchStatus::Ready;'''
+package = "branchyard"
+tests = ["split::the_lead_goes_on_from_what_an_agent_wrote_before_its_limit_stopped_it"]
+
+[[rule]]
+id = "nothing-starts-from-half-finished-work"
+what = "What waits for a piece whose agent was cut off does not start from its half-finished work, though that is joined, when a split whose lead had stopped goes on."
+contract = []
+file = "crates/branchyard/src/graph.rs"
+find = '''if let Some(why) = crate::land::unfinished(&prerequisite) {'''
+replace = '''if let Some(why) = crate::land::unfinished(&prerequisite).filter(|_| false) {'''
+package = "branchyard"
+tests = ["split::a_lead_that_stopped_goes_on_and_still_knows_which_piece_is_half_done"]
+
+[[rule]]
+id = "a-piece-starts-once-the-lead-finished-what-it-waits-for"
+what = "A piece that waits for one that was cut off starts once the lead has finished that one."
+contract = []
+file = "crates/branchyard/src/split.rs"
+find = '''    if waited.is_empty() {'''
+replace = '''    if waited.is_empty() || true {'''
+package = "branchyard"
+tests = ["split::a_piece_that_waits_for_a_cut_off_one_starts_once_the_lead_has_finished_it"]
+
+[[rule]]
+id = "joined-work-is-marked-unfinished-first"
+what = "That a piece is unfinished is recorded before its work is joined, so a crash in between leaves none that looks done."
+contract = ["T4"]
+file = "crates/branchyard/src/land.rs"
+find = '''    for name in names {
+        let record = yard.store().read(name)?;
+        if let Some(why) = stopped(&record) {
+            let turn = record.info.turns;
+            update_landing(yard, name, |l| {
+                l.unfinished = Some(Unfinished { why, turn })
+            })?;
+        }
+    }
+    let (held, lease) = crate::ops::hold(yard, parent)?;
+    let joined = join_each(yard, &held, names);
+    let_go(yard, &held, lease)?;
+    joined'''
+replace = '''    let mut stops = Vec::new();
+    for name in names {
+        let record = yard.store().read(name)?;
+        if let Some(why) = stopped(&record) {
+            stops.push((name, Unfinished { why, turn: record.info.turns }));
+        }
+    }
+    let (held, lease) = crate::ops::hold(yard, parent)?;
+    let joined = join_each(yard, &held, names);
+    let_go(yard, &held, lease)?;
+    for (name, stop) in stops {
+        update_landing(yard, name, |l| l.unfinished = Some(stop.clone()))?;
+    }
+    joined'''
+package = "branchyard"
+tests = ["fault_sweep::split::a_split_survives_a_crash_after_its_commits", "fault_sweep::split::a_split_survives_a_crash_before_its_commits"]
