@@ -380,12 +380,11 @@ impl Branch {
             argv: argv.clone(),
             timeout: crate::ops::CHECK_TIMEOUT,
         };
-        let verified = {
-            let _lock = git::lock();
-            self.yard()
-                .repo
-                .verify(&branchyard_workspace::Commit(candidate.commit), &check)
-        };
+        let commit = branchyard_workspace::Commit(candidate.commit);
+        let verified = git::lend(
+            || self.yard().repo.worktree_at(&commit),
+            |worktree| worktree.check(&check),
+        );
         let verified = verified.map_err(|error| match error {
             branchyard_workspace::IntegrationError::CheckNotStarted(e) => Error::CheckNotStarted {
                 reason: e.to_string(),

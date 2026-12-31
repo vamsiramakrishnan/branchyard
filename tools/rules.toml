@@ -151,23 +151,13 @@ tests = ["durable::a_merge_cut_short_after_moving_the_target_is_recognised_not_r
 
 [[rule]]
 id = "a-failed-check-does-not-move-the-target"
-what = "A candidate whose check fails on the merge leaves the target where it was."
+what = "Work whose check fails on the merge, one branch's or that of several merged together, leaves the target where it was."
 contract = []
-file = "crates/branchyard-workspace/src/integrate.rs"
-find = '''Ok((CheckOutcome::Exited(status), tail)) if status.success() => Some(tail),'''
-replace = '''Ok((CheckOutcome::Exited(_), tail)) => Some(tail),'''
-package = "branchyard-workspace"
-tests = ["check_failure_leaves_target_untouched"]
-
-[[rule]]
-id = "a-failed-combined-check-moves-nothing"
-what = "Several candidates merged together are refused together when a check fails on the result."
-contract = []
-file = "crates/branchyard-workspace/src/integrate.rs"
+file = "crates/branchyard-workspace/src/staged.rs"
 find = '''Ok((CheckOutcome::Exited(status), tail)) if status.success() => {'''
 replace = '''Ok((CheckOutcome::Exited(_), tail)) => {'''
 package = "branchyard-workspace"
-tests = ["integrate_many_refuses_a_failed_combined_check_and_cleans_up"]
+tests = ["check_failure_leaves_target_untouched", "integrate_many_refuses_a_failed_combined_check_and_cleans_up"]
 
 [[rule]]
 id = "a-merge-does-not-overwrite-local-edits"
@@ -216,12 +206,225 @@ id = "integrating-refuses-paths-outside-the-scope"
 what = "A child's changes outside the paths it owns are refused before anything merges."
 contract = []
 file = "crates/branchyard/src/integrate.rs"
-find = '''        if !outside.is_empty() {
-            return Err(crate::scope::refusal('''
-replace = '''        if !outside.is_empty() && false {
-            return Err(crate::scope::refusal('''
+find = '''stray.filter(|stray| !stray.paths().is_empty() || !stray.of.iter().all(here))'''
+replace = '''stray.filter(|stray| stray.paths().is_empty() && !stray.of.iter().all(here))'''
 package = "branchyard"
 tests = ["ownership::a_child_in_its_scope_lands_and_one_that_strays_is_refused_with_its_paths"]
+
+[[rule]]
+id = "integrating-takes-a-siblings-work-only-with-the-sibling"
+what = "A child that has merged a sibling's work, in paths only the sibling owns, is refused unless that work goes in too."
+contract = []
+file = "crates/branchyard/src/integrate.rs"
+find = '''stray.filter(|stray| !stray.paths().is_empty() || !stray.of.iter().all(here))'''
+replace = '''stray.filter(|stray| !stray.paths().is_empty() || !stray.of.iter().all(here) && false)'''
+package = "branchyard"
+tests = ["ownership::a_child_that_merged_a_siblings_work_goes_in_with_that_sibling"]
+
+[[rule]]
+id = "a-siblings-work-is-not-a-childs-own-change"
+what = "What a child has from merging a sibling's branch does not count as its own change outside the paths it owns."
+contract = []
+file = "crates/branchyard/src/scope.rs"
+find = '''        into.extend(siblings.iter().map(|sibling| sibling.head.as_str()));'''
+replace = '''        into.extend(siblings.iter().map(|sibling| sibling.head.as_str()).take(0));'''
+package = "branchyard"
+tests = ["ownership::a_child_that_merged_a_siblings_work_goes_in_with_that_sibling"]
+
+[[rule]]
+id = "undoing-a-siblings-work-is-a-childs-own-change"
+what = "A child that merges a sibling's branch and takes the sibling's files back is refused: integrated with both, the sibling's work would be gone without a conflict."
+contract = []
+file = "crates/branchyard/src/scope.rs"
+find = '''    if changed.is_empty() && brings.len() < 2 {'''
+replace = '''    if changed.is_empty() {'''
+package = "branchyard"
+tests = ["ownership::undoing_a_siblings_work_is_the_childs_own_change", "landing::undoing_a_change_to_a_siblings_work_keeps_that_work"]
+
+# ---- Landing together ----
+
+[[rule]]
+id = "landing-refuses-paths-outside-the-scope"
+what = "A child that lands with others and changed paths outside those it owns is kept out, and the others land."
+contract = []
+file = "crates/branchyard/src/integrate.rs"
+find = '''                if let Some(stray) = stray {'''
+replace = '''                if let Some(stray) = stray.filter(|_| false) {'''
+package = "branchyard"
+tests = ["landing::children_that_cannot_merge_do_not_hold_up_the_others"]
+
+[[rule]]
+id = "a-child-is-blamed-only-for-a-failure-of-its-own"
+what = "When a check fails on several children together, the last one suspected is tried alone before it is blamed."
+contract = []
+file = "crates/branchyard/src/land/search.rs"
+find = '''            self.left.push_back(child);'''
+replace = '''            self.faulty.push_back((child, self.landings));'''
+package = "branchyard"
+tests = ["land::search::tests::everyone_lands_is_refused_or_is_at_fault"]
+
+[[rule]]
+id = "a-child-that-needed-a-later-one-is-tried-again"
+what = "A child whose check failed before others landed is tried once more after them, because it may have needed one of them."
+contract = []
+file = "crates/branchyard/src/land/search.rs"
+find = '''        if at == self.landings || faults > FEW && 2 * faults > self.landed {'''
+replace = '''        if at <= self.landings || faults > FEW && 2 * faults > self.landed {'''
+package = "branchyard"
+tests = ["land::search::tests::a_child_that_needs_a_later_one_lands_after_it"]
+
+[[rule]]
+id = "a-check-that-fails-without-the-children-blames-none"
+what = "When the check that children share fails without their work too, none of them is sent back for it."
+contract = []
+file = "crates/branchyard/src/land.rs"
+find = '''                if let Some(true) = check'''
+replace = '''                if let Some(true | false) = check'''
+package = "branchyard"
+tests = ["landing::a_check_that_passes_only_with_every_sibling_blames_none_of_them"]
+
+[[rule]]
+id = "children-that-may-need-each-other-go-to-their-parent"
+what = "When several children fail the check they share, each alone, and none lands, their parent decides: none is sent back."
+contract = []
+file = "crates/branchyard/src/land/group.rs"
+find = '''        if self.shared && self.landed.is_empty() && faults.len() > 1 {'''
+replace = '''        if self.shared && self.landed.is_empty() && faults.len() > 1 && false {'''
+package = "branchyard"
+tests = ["landing::siblings_that_may_need_each_other_are_left_for_their_parent"]
+
+[[rule]]
+id = "a-branch-that-moved-under-a-check-is-merged-again"
+what = "When someone commits to the parent's branch while the check runs, the children are merged and checked again, not given up."
+contract = []
+file = "crates/branchyard/src/land/group.rs"
+find = '''            Err(Error::TargetMoved { .. }) if moves < MOVES => moves += 1,'''
+replace = '''            Err(Error::TargetMoved { .. }) if moves < MOVES && false => moves += 1,'''
+package = "branchyard"
+tests = ["landing::a_branch_that_moves_under_a_check_is_tried_again", "landing::a_branch_that_moves_under_a_check_its_children_share_is_tried_again"]
+
+[[rule]]
+id = "a-failed-check-is-not-run-again-for-nothing"
+what = "A process that cannot send a child a turn runs its failed check again only once its work or its parent's branch changed."
+contract = []
+file = "crates/branchyard/src/land.rs"
+find = '''                true => known.is_some() && known == self.as_it_is(child)?,'''
+replace = '''                true => known.is_some() && known == self.as_it_is(child)? && false,'''
+package = "branchyard"
+tests = ["landing::a_look_that_can_send_no_turn_does_not_repeat_a_failed_check"]
+
+[[rule]]
+id = "merges-into-one-branch-take-turns"
+what = "Of two merges into one branch in one process, the second starts from what the first leaves, though git is free while a check runs."
+contract = []
+file = "crates/branchyard/src/git.rs"
+find = '''    while !taken.insert(key.clone()) {'''
+replace = '''    while !taken.insert(key.clone()) && false {'''
+package = "branchyard"
+tests = ["landing::two_merges_into_one_branch_take_turns"]
+
+[[rule]]
+id = "a-merge-that-fails-leaves-nothing-for-the-next"
+what = "When git cannot undo a candidate that did not merge, the others are merged and checked in a new worktree, without what it left."
+contract = []
+file = "crates/branchyard-workspace/src/staged.rs"
+find = '''if made.is_err() && !undone(&worktree) {'''
+replace = '''if made.is_err() && !undone(&worktree) && false {'''
+package = "branchyard-workspace"
+tests = ["a_conflict_that_git_cannot_undo_leaves_nothing_for_the_check", "a_merge_that_dies_half_way_leaves_nothing_for_the_check"]
+
+[[rule]]
+id = "a-turn-is-committed-after-what-is-being-integrated"
+what = "A turn that ends while a child is integrated into its branch is committed after that, so its candidate has the child's work and the integration is not refused."
+contract = []
+file = "crates/branchyard/src/engine.rs"
+find = '''crate::integrate::turn_to_commit(yard, &info.git_branch, |said| {'''
+replace = '''crate::integrate::turn_to_commit(yard, "", |said| {'''
+package = "branchyard"
+tests = ["landing::a_turn_that_ends_during_an_integration_waits_for_it"]
+
+[[rule]]
+id = "a-parents-work-is-committed-after-what-is-being-integrated"
+what = "What a parent wrote is committed for a child to start from after what is being integrated into its branch, so the integration is not refused."
+contract = []
+file = "crates/branchyard/src/delegation.rs"
+find = '''integrate::turn_to_commit(&self.yard, git_branch, |said| {'''
+replace = '''integrate::turn_to_commit(&self.yard, "", |said| {'''
+package = "branchyard"
+tests = ["landing::a_child_started_during_an_integration_waits_only_for_a_commit"]
+
+[[rule]]
+id = "a-child-that-is-ready-while-others-land-is-not-left-behind"
+what = "Whoever lands a parent's children looks again when one became ready meanwhile, whose own engine found the parent held."
+contract = []
+file = "crates/branchyard/src/land.rs"
+find = '''Ok(Swept::Nothing(seen)) if !landable(&yard.store(), parent).is_subset(&seen) => {}'''
+replace = '''Ok(Swept::Nothing(seen)) if landable(&yard.store(), parent).is_disjoint(&seen) => break,'''
+package = "branchyard"
+tests = [
+    "landing::children_that_are_ready_while_others_land_are_not_left_behind",
+    "landing::a_child_that_is_ready_while_nobody_lands_is_not_left_behind",
+]
+
+[[rule]]
+id = "a-child-is-not-blamed-for-a-siblings-work"
+what = "A child whose check fails, and that has merged the work of a sibling that did not land, waits for the sibling: only the sibling is sent a turn."
+contract = []
+file = "crates/branchyard/src/land/group.rs"
+find = '''            if !on.is_empty() {'''
+replace = '''            if !on.is_empty() && false {'''
+package = "branchyard"
+tests = ["landing::a_child_that_merged_a_siblings_broken_work_waits_for_the_sibling"]
+
+[[rule]]
+id = "a-child-does-not-wait-for-one-that-will-not-land"
+what = "When a sibling whose work a child has merged is left for their parent, so is the child: it does not wait for ever."
+contract = []
+file = "crates/branchyard/src/land.rs"
+find = '''        if !self.all_may_land(&on, name)? {'''
+replace = '''        if !self.all_may_land(&on, name)? && false {'''
+package = "branchyard"
+tests = ["landing::a_child_is_left_with_the_sibling_whose_work_it_merged"]
+
+[[rule]]
+id = "children-that-wait-for-each-other-go-to-their-parent"
+what = "Two children that have merged each other's work go to their parent, who integrates them at once: neither waits for the other."
+contract = []
+file = "crates/branchyard/src/land.rs"
+find = '''            if name == child {'''
+replace = '''            if name == child && false {'''
+package = "branchyard"
+tests = ["landing::children_that_merged_each_other_are_left_for_their_parent"]
+
+[[rule]]
+id = "work-that-is-in-already-is-not-sent-back"
+what = "A child that was at fault, and whose work landed with a sibling that put it right, is recorded as integrated and sent no turn."
+contract = []
+file = "crates/branchyard/src/land/group.rs"
+find = '''            if self.is_in(child)? {'''
+replace = '''            if self.is_in(child)? && false {'''
+package = "branchyard"
+tests = ["landing::a_fault_that_a_sibling_put_right_costs_no_turn"]
+
+[[rule]]
+id = "a-child-that-is-held-is-not-reviewed"
+what = "No reviewer reads the work of a child that something else has now: it may be changing, and the verdict could not be recorded."
+contract = []
+file = "crates/branchyard/src/land.rs"
+find = '''                Err(Error::Running(_)) => continue,'''
+replace = '''                Err(Error::Running(_)) => {}'''
+package = "branchyard"
+tests = ["landing::a_child_that_something_else_holds_is_not_reviewed"]
+
+[[rule]]
+id = "what-landed-before-a-crash-is-in-the-parents-candidate"
+what = "An engine that stops after a child landed in an idle parent, before the parent's record says so, leaves that to recovery: merging the parent does not leave the child's work out."
+contract = []
+file = "crates/branchyard/src/recover.rs"
+find = '''        let landed = crate::land::caught_up(yard, &record)?;'''
+replace = '''        let landed = crate::land::caught_up(yard, &record)?.filter(|_| false);'''
+package = "branchyard"
+tests = ["landing::what_landed_in_an_idle_parent_before_a_crash_goes_where_the_parent_goes"]
 
 # ---- Judging ----
 

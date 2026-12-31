@@ -3944,28 +3944,36 @@ impl Local {
         })
     }
 
-    /// Commit this branch's uncommitted work to its git branch and return
-    /// the branch head.
+    /// Commit this branch's uncommitted work to its git branch, if it has
+    /// any, and return the branch head.
     fn current_work(&self, caller: &Record, why: &str) -> Result<String, Error> {
         let branch = names::validate(&caller.info.name)?;
-        let _lock = git::lock();
-        let workspace = self
-            .yard
-            .repo
-            .workspace(&branch)
-            .map_err(git::error)?
-            .ok_or_else(|| {
-                Error::State(format!(
-                    "no worktree has {} checked out",
-                    caller.info.git_branch
-                ))
+        let git_branch = &caller.info.git_branch;
+        let workspace = {
+            let _lock = git::lock();
+            self.yard.repo.workspace(&branch).map_err(git::error)?
+        };
+        let workspace = workspace
+            .ok_or_else(|| Error::State(format!("no worktree has {git_branch} checked out")))?
+            .excluding(crate::workspace::excluded(caller));
+        // Children start while others land: with nothing to commit, there is
+        // nothing to wait for.
+        let nothing = git::integrating(&self.yard.root, git_branch) && {
+            let _lock = git::lock();
+            !workspace.uncommitted().map_err(git::error)?
+        };
+        if !nothing {
+            let _turn = integrate::turn_to_commit(&self.yard, git_branch, |said| {
+                Recorder::open(&self.store(), &self.branch, self.options.observer.clone())?
+                    .record(said)
             })?;
-        workspace
-            .excluding(crate::workspace::excluded(caller))
-            .snapshot(&format!("{}: {why}", caller.info.git_branch))
-            .map_err(git::error)?;
-        git::local_branch(&self.yard.root, &caller.info.git_branch)?
-            .ok_or_else(|| Error::Git(format!("{} is missing", caller.info.git_branch)))
+            let _lock = git::lock();
+            workspace
+                .snapshot(&format!("{git_branch}: {why}"))
+                .map_err(git::error)?;
+        }
+        git::local_branch(&self.yard.root, git_branch)?
+            .ok_or_else(|| Error::Git(format!("{git_branch} is missing")))
     }
 
     /// The options a child's turn runs with: the parent's policy, observer

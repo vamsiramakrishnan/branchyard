@@ -1,14 +1,19 @@
 //! Integrating delegated children into their parent, several at once and
 //! idempotently, and reconciling recorded statuses with git.
 //!
-//! [`merge_many`] merges every named branch's candidate, in order, in one
-//! temporary worktree, runs the branches' checks once on the result, and
-//! moves the target with one compare-and-swap
-//! ([`branchyard_workspace::Repository::integrate_many`]). Each branch's
-//! merge is journaled as [`crate::ops::merge`] journals one (`merge <target>
-//! <candidate>`, turn 0, intent before the effect), so an engine that
-//! stops after the swap is recognised on the next attempt: a pending step
-//! whose candidate the target contains is recorded as done.
+//! A [`Group`] holds the branches to integrate. An attempt at some of them
+//! ([`Group::integrate`]) merges each one's candidate, in order, in one
+//! temporary worktree, runs their checks once on the result, and moves the
+//! target with one compare-and-swap ([`branchyard_workspace::Staged`]).
+//! [`merge_many`] is one attempt at all of them. Landing (`crate::land`)
+//! makes others with fewer when their check fails. Other branches start,
+//! end their turns and are merged while a check runs: the git lock is held
+//! for what an attempt writes, not for its check.
+//!
+//! Each branch's merge is journaled as [`crate::ops::merge`] journals one
+//! (`merge <target> <candidate>`, turn 0, intent before the effect), so an
+//! engine that stops after the swap is recognised on the next attempt: a
+//! pending step whose candidate the target contains is recorded as done.
 //!
 //! A candidate the target already contains is not an error: the branch is
 //! recorded as merged through the commit that brought it in (`already`,
@@ -21,9 +26,10 @@
 //! included), and moves nothing: what `by check` reports.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use branchyard_support::best_effort;
-use branchyard_workspace::{Candidate, Check, Commit, DiffStat, IntegrationError};
+use branchyard_workspace::{Candidate, Check, Commit, DiffStat, IntegrationError, Staged};
 use serde_json::json;
 
 use crate::ops::{self, CHECK_TIMEOUT};
@@ -45,191 +51,539 @@ pub(crate) fn merge_many(yard: &Yard, names: &[String], target: &str) -> Result<
         ));
     }
     let mut seen = BTreeSet::new();
-    let mut held: Vec<(Record, Lease)> = Vec::new();
+    let mut held = Vec::new();
     for name in names {
         if !seen.insert(name.as_str()) {
             return Err(Error::Denied(format!("{name} is named twice")));
         }
         held.push(ops::hold(yard, name)?);
     }
-    let store = yard.store();
-    let expected = git::local_branch(&yard.root, target)?
-        .ok_or_else(|| Error::Git(format!("no local branch named {target}")))?;
-    // What each branch needs: `Some` is settled already, `None` is merged
-    // in this call.
-    let mut settled: Vec<Option<Merged>> = Vec::new();
-    let mut begun: Vec<String> = vec![String::new(); held.len()];
-    for (index, (record, lease)) in held.iter().enumerate() {
-        let name = &record.info.name;
-        let Some(candidate) = record.info.candidate.clone() else {
-            abandon(&store, &held, &begun);
-            return Err(Error::NoCandidate(name.clone()));
-        };
-        if let BranchStatus::Merged {
-            target: into,
-            commit,
-        } = &record.info.status
-        {
-            if into == target {
-                settled.push(Some(Merged {
-                    branch: name.clone(),
-                    target: target.to_owned(),
-                    previous: expected.clone(),
-                    commit: commit.clone(),
-                    already: true,
-                    via: Some(describe(yard, commit)),
-                }));
-                continue;
-            }
+    let mut group = Group::new(yard, target);
+    for (record, lease) in held {
+        group.add(record, lease)?;
+    }
+    let all: Vec<usize> = (0..names.len()).collect();
+    Ok(group.integrate(&all, Rule::AllOrNone)?.merged)
+}
+
+/// This process's turn at committing to `branch`, whose log `say` writes to.
+/// What is being integrated into the branch comes first, with its check: a
+/// commit meanwhile would have the integration refused, and a candidate taken
+/// meanwhile would lack it.
+pub(crate) fn turn_to_commit(
+    yard: &Yard,
+    branch: &str,
+    say: impl FnOnce(Activity) -> Result<(), Error>,
+) -> Result<git::Target, Error> {
+    if git::integrating(&yard.root, branch) {
+        say(Activity::Warning(format!(
+            "other work is being integrated into {branch}; what was written in its worktree is \
+             committed after that"
+        )))?;
+    }
+    Ok(git::target(&yard.root, branch))
+}
+
+/// Branches held to be integrated into one target.
+pub(crate) struct Group<'a> {
+    yard: &'a Yard,
+    target: &'a str,
+    members: Vec<Member>,
+}
+
+struct Member {
+    record: Record,
+    candidate: Candidate,
+    /// Until it is integrated or given back.
+    lease: Option<Lease>,
+}
+
+/// What an attempt does about a branch that does not go with the others.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rule {
+    /// It integrates none of them, and says why not.
+    AllOrNone,
+    /// It goes on without that one.
+    Each,
+}
+
+/// Why a branch does not go with the others.
+pub(crate) enum Unfit {
+    /// Its work conflicts with the target in `files`.
+    Conflict { files: Vec<String> },
+    /// It changed paths outside those it owns.
+    Stray(crate::scope::Stray),
+    /// It could not be merged for another reason.
+    Failed(Error),
+}
+
+/// What an attempt at some of a [`Group`] came to. Each of them is in one
+/// of these.
+pub(crate) struct Tried {
+    /// Those integrated.
+    pub merged: MergedAll,
+    /// The members that `merged` has, in the same order.
+    pub landed: Vec<usize>,
+    /// Those that cannot be integrated as they are.
+    pub refused: Vec<(usize, Unfit)>,
+    /// Those that have merged the work of these siblings, by name, which the
+    /// target does not have, in paths that only the siblings may change.
+    pub needs: Vec<(usize, Vec<String>)>,
+    /// Those whose work conflicts with that of one before them: whether they
+    /// can be integrated shows once that one is, or is not.
+    pub later: Vec<usize>,
+    /// Those whose checks did not pass on them together, so that none of
+    /// them was integrated, and how.
+    pub failed: Option<(Vec<usize>, Error)>,
+}
+
+/// A target that moved, or that has everything already.
+struct Moved {
+    /// Those that are now in the target, in order.
+    members: Vec<usize>,
+    /// Those whose merge was journaled as done by an earlier attempt.
+    recorded: BTreeMap<usize, Merged>,
+    /// What each was merged onto, and its merge if it needed one.
+    merges: BTreeMap<String, (String, Option<String>)>,
+    /// Each distinct check, with the branches whose check it is.
+    checks: Vec<(Vec<String>, Vec<String>)>,
+    /// The checkouts of the target that could not follow it.
+    stale: Vec<PathBuf>,
+    commit: String,
+}
+
+impl<'a> Group<'a> {
+    fn new(yard: &'a Yard, target: &'a str) -> Group<'a> {
+        Group {
+            yard,
+            target,
+            members: Vec::new(),
         }
-        let step = format!("merge {target} {}", candidate.commit);
-        let intent =
-            json!({ "target": target, "candidate": candidate.commit, "expected": expected });
-        let recorded = match store
-            .backend()
-            .begin_step(lease.fence(), 0, &step, &intent)?
-        {
-            Begun::Done(outcome) => serde_json::from_value::<Merged>(outcome).ok(),
-            Begun::Pending(_) | Begun::Fresh => None,
-        };
-        if recorded.is_none() {
-            begun[index] = step;
-        }
-        settled.push(recorded);
     }
 
-    // Everything still to merge, in the order named.
-    let mut candidates = Vec::new();
-    // Each distinct check, with the branches whose check it is.
-    let mut checks: Vec<(Vec<String>, Vec<String>)> = Vec::new();
-    let mut by_git_branch: BTreeMap<String, String> = BTreeMap::new();
-    for ((record, _), done) in held.iter().zip(&settled) {
-        if done.is_some() {
-            continue;
-        }
-        let Some(candidate) = record.info.candidate.as_ref() else {
-            continue;
-        };
-        let branch = names::validate(&record.info.name)?;
-        by_git_branch.insert(branch.branch(), record.info.name.clone());
-        candidates.push(Candidate {
-            branch,
-            base: Commit(record.info.base.clone()),
-            head: Commit(candidate.commit.clone()),
-            stat: DiffStat {
-                files_changed: candidate.files_changed as usize,
-                insertions: candidate.insertions as usize,
-                deletions: candidate.deletions as usize,
-            },
-        });
-        if let Some(check) = &record.check {
-            match checks.iter_mut().find(|(argv, _)| argv == check) {
-                Some((_, owners)) => owners.push(record.info.name.clone()),
-                None => checks.push((check.clone(), vec![record.info.name.clone()])),
+    /// Hold those of `names` that no other engine holds and that `fit` says
+    /// are still to be integrated into `target`. The others are not in it.
+    pub fn hold(
+        yard: &'a Yard,
+        names: &[String],
+        target: &'a str,
+        fit: impl Fn(&Record) -> bool,
+    ) -> Result<Group<'a>, Error> {
+        let mut group = Group::new(yard, target);
+        for name in names {
+            let (record, lease) = match ops::hold(yard, name) {
+                Ok(held) => held,
+                // Something started a turn of it.
+                Err(Error::Running(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            match fit(&record) {
+                true => group.add(record, lease)?,
+                false => lease.release()?,
             }
         }
+        Ok(group)
     }
-    let owners: Vec<(Vec<String>, Vec<String>)> = checks;
-    let checks: Vec<Check> = owners
-        .iter()
-        .map(|(argv, _)| Check {
-            argv: argv.clone(),
-            timeout: CHECK_TIMEOUT,
-        })
-        .collect();
-    // A branch's changes outside the paths it owns are refused before
-    // anything merges: each candidate is compared with the target and with
-    // the candidates merged before it here ([`crate::scope::outside`]).
-    if let Err(error) = scoped(yard, &held, &settled, &expected) {
-        abandon(&store, &held, &begun);
-        return Err(error);
+
+    fn add(&mut self, record: Record, lease: Lease) -> Result<(), Error> {
+        let info = &record.info;
+        let Some(proposed) = &info.candidate else {
+            return Err(Error::NoCandidate(info.name.clone()));
+        };
+        let candidate = Candidate {
+            branch: names::validate(&info.name)?,
+            base: Commit(info.base.clone()),
+            head: Commit(proposed.commit.clone()),
+            stat: DiffStat {
+                files_changed: proposed.files_changed as usize,
+                insertions: proposed.insertions as usize,
+                deletions: proposed.deletions as usize,
+            },
+        };
+        self.members.push(Member {
+            record,
+            candidate,
+            lease: Some(lease),
+        });
+        Ok(())
     }
-    let integrated = match candidates.is_empty() {
-        true => None,
-        false => {
-            let result = {
-                let _lock = git::lock();
+
+    /// The branches held, some of which may be integrated by now.
+    pub fn len(&self) -> usize {
+        self.members.len()
+    }
+
+    /// The record of member `index` as it was when it was held.
+    pub fn record(&self, index: usize) -> Option<&Record> {
+        self.members.get(index).map(|member| &member.record)
+    }
+
+    /// The place of the member called `name`.
+    pub fn position(&self, name: &str) -> Option<usize> {
+        let mut members = self.members.iter();
+        members.position(|member| member.record.info.name == name)
+    }
+
+    /// Whether member `index` is still held: neither integrated nor given
+    /// back.
+    pub fn holds(&self, index: usize) -> bool {
+        self.members
+            .get(index)
+            .is_some_and(|member| member.lease.is_some())
+    }
+
+    /// Give up member `index`, which is as it was unless it was integrated.
+    pub fn give_back(&mut self, index: usize) -> Result<(), Error> {
+        match self.members.get_mut(index).and_then(|m| m.lease.take()) {
+            Some(lease) => lease.release(),
+            None => Ok(()),
+        }
+    }
+
+    /// Integrate the members `which` together, in that order, as `rule`
+    /// says. An error leaves the target where it was, except one in
+    /// recording what was integrated, which the next attempt repeats.
+    pub fn integrate(&mut self, which: &[usize], rule: Rule) -> Result<Tried, Error> {
+        let (yard, target) = (self.yard, self.target);
+        let _turn = git::target(&yard.root, target);
+        let expected = git::local_branch(&yard.root, target)?
+            .ok_or_else(|| Error::Git(format!("no local branch named {target}")))?;
+        let mut tried = Tried {
+            merged: MergedAll {
+                target: target.to_owned(),
+                previous: expected.clone(),
+                commit: expected.clone(),
+                branches: Vec::new(),
+                checks: Vec::new(),
+                check_results: Vec::new(),
+            },
+            landed: Vec::new(),
+            refused: Vec::new(),
+            needs: Vec::new(),
+            later: Vec::new(),
+            failed: None,
+        };
+        let started = Commit(expected);
+        let moved = git::lend(
+            || {
                 yard.repo
-                    .integrate_many(&candidates, target, &Commit(expected.clone()), &checks)
+                    .stage(target, &started)
+                    .map_err(|error| ops::integration_error(error, target))
+            },
+            |staged| self.attempt(staged, which, rule, &mut tried),
+        )?;
+        if let Some(moved) = moved {
+            self.record_moved(moved, &mut tried)?;
+        }
+        Ok(tried)
+    }
+
+    /// Merge `which` in `staged`, check the result, and move the target to
+    /// it, which is the last thing that can fail. `None` when none of them
+    /// was integrated, for reasons that `tried` has.
+    fn attempt(
+        &self,
+        staged: &mut Staged<'_>,
+        which: &[usize],
+        rule: Rule,
+        tried: &mut Tried,
+    ) -> Result<Option<Moved>, Error> {
+        let members = self.merge(staged, which, rule, tried)?;
+        if members.is_empty() {
+            return Ok(None);
+        }
+        let checks = self.checks(&members);
+        let moves = {
+            let _lock = git::lock();
+            staged.moves()
+        };
+        let moves = moves.map_err(|error| self.error(error, &checks))?;
+        if moves {
+            let argvs: Vec<Check> = checks.iter().map(|(argv, _)| check(argv)).collect();
+            if let Err(error) = staged.check(&argvs) {
+                let error = self.error(error, &checks);
+                let failed = matches!(
+                    error,
+                    Error::CheckFailed { .. } | Error::CheckTimedOut { .. }
+                );
+                if rule == Rule::Each && failed {
+                    tried.failed = Some((members, error));
+                    return Ok(None);
+                }
+                return Err(error);
+            }
+        }
+        let recorded = self.begin(&members, staged)?;
+        let mut stale = Vec::new();
+        if moves {
+            let names: Vec<String> = staged
+                .candidates()
+                .iter()
+                .map(|c| c.branch.clone())
+                .collect();
+            let reason = format!("branchyard: integrate {}", names.join(", "));
+            let promoted = {
+                let _lock = git::lock();
+                staged.promote(&reason)
             };
-            match result {
-                Ok(integrated) => Some(integrated),
+            stale = match promoted {
+                Ok(stale) => stale,
                 Err(error) => {
                     // Refused before the target moved: nothing happened.
-                    abandon(&store, &held, &begun);
-                    return Err(many_error(error, target, &by_git_branch, &owners));
+                    self.abandon(&members);
+                    return Err(self.error(error, &checks));
+                }
+            };
+        }
+        Ok(Some(Moved {
+            members,
+            recorded,
+            // Merges stack, each on the one before it.
+            merges: staged
+                .candidates()
+                .iter()
+                .map(|c| {
+                    let merge = c.merge.as_ref().map(|m| m.0.clone());
+                    (c.branch.clone(), (c.onto.0.clone(), merge))
+                })
+                .collect(),
+            checks: match moves {
+                true => checks,
+                false => Vec::new(),
+            },
+            stale,
+            commit: staged.merged().0.clone(),
+        }))
+    }
+
+    /// Merge `which` in `staged`, in order. Returns those that are in it
+    /// now, or were in the target before; `tried` has the others.
+    fn merge(
+        &self,
+        staged: &mut Staged<'_>,
+        which: &[usize],
+        rule: Rule,
+        tried: &mut Tried,
+    ) -> Result<Vec<usize>, Error> {
+        let head = staged.previous().0.clone();
+        let some = || {
+            which
+                .iter()
+                .filter_map(|i| Some((*i, self.members.get(*i)?)))
+        };
+        // A branch's changes outside the paths it owns are refused before
+        // anything merges: each candidate is compared with the target and
+        // with the candidates merged before it here ([`crate::scope::strays`]).
+        // One that has a sibling's work goes with that sibling.
+        let mut earlier: Vec<String> = Vec::new();
+        if rule == Rule::AllOrNone {
+            for (_, member) in some().filter(|(_, m)| !self.is_merged(m)) {
+                let stray = crate::scope::strays(self.yard, &member.record, &head, &earlier)?;
+                let here = |name: &String| some().any(|(_, m)| m.record.info.name == *name);
+                if let Some(stray) =
+                    stray.filter(|stray| !stray.paths().is_empty() || !stray.of.iter().all(here))
+                {
+                    return Err(stray.refusal(&member.record.info.name));
+                }
+                earlier.push(member.candidate.head.0.clone());
+            }
+            earlier.clear();
+        }
+        let mut merged = Vec::new();
+        for (index, member) in some() {
+            if self.is_merged(member) {
+                merged.push(index);
+                continue;
+            }
+            if rule == Rule::Each {
+                let stray = crate::scope::strays(self.yard, &member.record, &head, &earlier)?;
+                if let Some(stray) = stray {
+                    match stray.paths().is_empty() {
+                        true => tried.needs.push((index, stray.of)),
+                        false => tried.refused.push((index, Unfit::Stray(stray))),
+                    }
+                    continue;
+                }
+            }
+            let added = {
+                let _lock = git::lock();
+                staged.merge(&member.candidate)
+            };
+            match (added, rule) {
+                (Ok(()), _) => {
+                    earlier.push(member.candidate.head.0.clone());
+                    merged.push(index);
+                }
+                (Err(IntegrationError::ConflictWith { merged, files, .. }), Rule::Each) => {
+                    match merged.is_empty() {
+                        true => tried.refused.push((index, Unfit::Conflict { files })),
+                        false => tried.later.push(index),
+                    }
+                }
+                (Err(error), rule) => {
+                    let everyone = matches!(error, IntegrationError::DirtyTarget { .. });
+                    let error = self.error(error, &[]);
+                    if everyone || rule == Rule::AllOrNone {
+                        return Err(error);
+                    }
+                    tried.refused.push((index, Unfit::Failed(error)));
                 }
             }
         }
-    };
-    let after = integrated
-        .as_ref()
-        .map_or_else(|| expected.clone(), |i| i.merged.0.clone());
-    // Each merge's own range: merges stack, each on the one before it.
-    let merges: BTreeMap<String, (String, Option<String>)> = integrated
-        .iter()
-        .flat_map(|i| &i.candidates)
-        .map(|c| {
-            (
-                c.branch.clone(),
-                (c.onto.0.clone(), c.merge.as_ref().map(|m| m.0.clone())),
-            )
-        })
-        .collect();
-    // The checks ran once on the result when the target moved.
-    let check_results: Vec<IntegrationCheck> = match integrated.as_ref() {
-        Some(i) if i.merged != i.previous => verdicts(&owners, owners.len(), CheckVerdict::Passed),
-        _ => Vec::new(),
-    };
-    let checked = check_results.iter().map(|c| c.check.clone()).collect();
+        Ok(merged)
+    }
 
-    let mut branches = Vec::new();
-    for ((mut record, lease), done) in held.into_iter().zip(settled) {
-        let name = record.info.name.clone();
-        let merged = match done {
-            Some(merged) => merged,
-            None => {
-                let git_branch = record.info.git_branch.clone();
-                let head = record
-                    .info
-                    .candidate
-                    .as_ref()
-                    .map(|c| c.commit.clone())
-                    .unwrap_or_default();
-                let merged = match merges.get(&git_branch).cloned() {
-                    Some((onto, Some(commit))) => Merged {
-                        branch: name.clone(),
-                        target: target.to_owned(),
-                        previous: onto,
-                        commit,
-                        already: false,
-                        via: None,
-                    },
-                    _ => {
-                        let via = brought_in_by(yard, &head, target)?.unwrap_or(after.clone());
-                        Merged {
+    /// Whether `member` was recorded as merged into the target before.
+    fn is_merged(&self, member: &Member) -> bool {
+        matches!(&member.record.info.status,
+            BranchStatus::Merged { target, .. } if target == self.target)
+    }
+
+    /// Each distinct check of `members`, with the branches whose it is. One
+    /// that was merged before brings none.
+    fn checks(&self, members: &[usize]) -> Vec<(Vec<String>, Vec<String>)> {
+        let mut checks: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+        for member in members.iter().filter_map(|i| self.members.get(*i)) {
+            let Some(check) = member.record.check.as_ref() else {
+                continue;
+            };
+            if self.is_merged(member) {
+                continue;
+            }
+            let name = member.record.info.name.clone();
+            match checks.iter_mut().find(|(argv, _)| argv == check) {
+                Some((_, owners)) => owners.push(name),
+                None => checks.push((check.clone(), vec![name])),
+            }
+        }
+        checks
+    }
+
+    /// The step that journals the merge of `member`.
+    fn step(&self, member: &Member) -> String {
+        format!("merge {} {}", self.target, member.candidate.head)
+    }
+
+    /// Journal that `members` are about to be in the target. Returns those
+    /// that an earlier attempt journaled as done and that are in it.
+    fn begin(
+        &self,
+        members: &[usize],
+        staged: &Staged<'_>,
+    ) -> Result<BTreeMap<usize, Merged>, Error> {
+        let store = self.yard.store();
+        let mut recorded = BTreeMap::new();
+        for index in members {
+            let Some(member) = self.members.get(*index) else {
+                continue;
+            };
+            let (Some(lease), false) = (&member.lease, self.is_merged(member)) else {
+                continue;
+            };
+            let intent = json!({
+                "target": self.target,
+                "candidate": member.candidate.head.0,
+                "expected": staged.previous().0,
+            });
+            let begun =
+                store
+                    .backend()
+                    .begin_step(lease.fence(), 0, &self.step(member), &intent)?;
+            let contained = staged
+                .candidates()
+                .iter()
+                .any(|c| c.head == member.candidate.head && c.merge.is_none());
+            if let (Begun::Done(outcome), true) = (begun, contained) {
+                if let Ok(merged) = serde_json::from_value::<Merged>(outcome) {
+                    recorded.insert(*index, merged);
+                }
+            }
+        }
+        Ok(recorded)
+    }
+
+    /// Abandon the merges that were journaled: the target did not move.
+    fn abandon(&self, members: &[usize]) {
+        let store = self.yard.store();
+        for member in members.iter().filter_map(|i| self.members.get(*i)) {
+            if let (Some(lease), false) = (&member.lease, self.is_merged(member)) {
+                best_effort(
+                    "abandon the merge step",
+                    store
+                        .backend()
+                        .abandon_step(lease.fence(), 0, &self.step(member)),
+                );
+            }
+        }
+    }
+
+    /// Record each branch that `moved` brought into the target as merged.
+    fn record_moved(&mut self, mut moved: Moved, tried: &mut Tried) -> Result<(), Error> {
+        let (yard, target) = (self.yard, self.target);
+        let store = yard.store();
+        let previous = tried.merged.previous.clone();
+        tried.merged.commit = moved.commit.clone();
+        for index in moved.members {
+            let Some(member) = self.members.get(index) else {
+                continue;
+            };
+            let step = self.step(member);
+            let head = member.candidate.head.0.clone();
+            let was_merged = self.is_merged(member);
+            let Some(member) = self.members.get_mut(index) else {
+                continue;
+            };
+            let (record, Some(lease)) = (&mut member.record, member.lease.take()) else {
+                continue;
+            };
+            let name = record.info.name.clone();
+            if let (BranchStatus::Merged { commit, .. }, true) = (&record.info.status, was_merged) {
+                tried.merged.branches.push(Merged {
+                    branch: name,
+                    target: target.to_owned(),
+                    previous: previous.clone(),
+                    commit: commit.clone(),
+                    already: true,
+                    via: Some(describe(yard, commit)),
+                });
+                tried.landed.push(index);
+                lease.release()?;
+                continue;
+            }
+            let merged = match moved.recorded.remove(&index) {
+                Some(merged) => merged,
+                None => {
+                    let merged = match moved.merges.get(&record.info.git_branch).cloned() {
+                        Some((onto, Some(commit))) => Merged {
                             branch: name.clone(),
                             target: target.to_owned(),
-                            previous: expected.clone(),
-                            via: Some(describe(yard, &via)),
-                            commit: via,
-                            already: true,
+                            previous: onto,
+                            commit,
+                            already: false,
+                            via: None,
+                        },
+                        _ => {
+                            let via = brought_in_by(yard, &head, target)?
+                                .unwrap_or_else(|| moved.commit.clone());
+                            Merged {
+                                branch: name.clone(),
+                                target: target.to_owned(),
+                                previous: previous.clone(),
+                                via: Some(describe(yard, &via)),
+                                commit: via,
+                                already: true,
+                            }
                         }
-                    }
-                };
-                let step = format!("merge {target} {head}");
-                store.backend().finish_step(
-                    lease.fence(),
-                    0,
-                    &step,
-                    &serde_json::to_value(&merged).unwrap_or_default(),
-                )?;
-                merged
-            }
-        };
-        let changed = !matches!(&record.info.status,
-            BranchStatus::Merged { target: into, .. } if into == target);
-        if changed {
+                    };
+                    store.backend().finish_step(
+                        lease.fence(),
+                        0,
+                        &step,
+                        &serde_json::to_value(&merged).unwrap_or_default(),
+                    )?;
+                    merged
+                }
+            };
             record.info.status = BranchStatus::Merged {
                 target: target.to_owned(),
                 commit: merged.commit.clone(),
@@ -241,74 +595,75 @@ pub(crate) fn merge_many(yard: &Yard, names: &[String], target: &str) -> Result<
                      as merged without a merge of its own"
                 )))?;
             }
-            for activity in crate::snapshots::discard_kept(yard, &record, "the branch was merged") {
+            for activity in crate::snapshots::discard_kept(yard, record, "the branch was merged") {
                 recorder.record(activity)?;
             }
-            lease.finish(&Ending::settled(&record))?;
-        } else {
-            lease.release()?;
+            lease.finish(&Ending::settled(record))?;
+            tried.merged.branches.push(merged);
+            tried.landed.push(index);
         }
-        branches.push(merged);
-    }
-    if let Some(integrated) = &integrated {
         // A checkout of the target that could not follow is said where its
         // owner looks: on the first branch's log.
-        if let (false, Some(first)) = (integrated.stale_checkouts.is_empty(), branches.first()) {
+        if let (false, Some(first)) = (moved.stale.is_empty(), tried.merged.branches.first()) {
             if let Ok(mut recorder) = Recorder::open(&store, &first.branch, None) {
-                for worktree in &integrated.stale_checkouts {
+                for worktree in &moved.stale {
                     best_effort(
                         "record a stale checkout",
                         recorder.record(Activity::Warning(format!(
                             "{} still has {target}'s previous files; run `git read-tree -m -u \
-                             {} {}` there",
+                             {previous} {}` there",
                             worktree.display(),
-                            integrated.previous,
-                            integrated.merged
+                            moved.commit
                         ))),
                     );
                 }
             }
         }
+        // The checks ran once, on the result.
+        tried.merged.checks = moved.checks.iter().map(|(argv, _)| argv.clone()).collect();
+        tried.merged.check_results =
+            verdicts(&moved.checks, moved.checks.len(), CheckVerdict::Passed);
+        Ok(())
     }
-    Ok(MergedAll {
-        target: target.to_owned(),
-        previous: expected,
-        commit: after,
-        branches,
-        checks: checked,
-        check_results,
-    })
+
+    /// `error` from integrating members of this group, said with their
+    /// names: a check that stopped it names every check (`owners`, with the
+    /// branches whose check each is) and how each ended.
+    fn error(&self, error: IntegrationError, owners: &[(Vec<String>, Vec<String>)]) -> Error {
+        many_error(
+            error,
+            self.target,
+            |git_branch| {
+                self.members
+                    .iter()
+                    .find(|member| member.record.info.git_branch == git_branch)
+                    .map_or(git_branch, |member| &member.record.info.name)
+                    .to_owned()
+            },
+            owners,
+        )
+    }
 }
 
-/// Refuse the batch when a branch still to merge changed paths outside its
-/// scope: the first such branch, with its paths.
-fn scoped(
-    yard: &Yard,
-    held: &[(Record, Lease)],
-    settled: &[Option<Merged>],
-    target_head: &str,
-) -> Result<(), Error> {
-    let store = yard.store();
-    let mut earlier: Vec<String> = Vec::new();
-    for ((record, _), done) in held.iter().zip(settled) {
-        let (None, Some(candidate)) = (done, record.info.candidate.as_ref()) else {
-            continue;
-        };
-        let chain = crate::scope::chain(&store, record)?;
-        let outside = crate::scope::outside(
-            yard,
-            &chain,
-            &record.info.base,
-            &candidate.commit,
-            target_head,
-            &earlier,
-        )?;
-        if !outside.is_empty() {
-            return Err(crate::scope::refusal(&record.info.name, &chain, &outside));
-        }
-        earlier.push(candidate.commit.clone());
+/// `argv` as a check of an integration.
+fn check(argv: &[String]) -> Check {
+    Check {
+        argv: argv.to_vec(),
+        timeout: CHECK_TIMEOUT,
     }
-    Ok(())
+}
+
+/// Whether the check `argv` passes on `target` as it is, with nothing
+/// merged.
+pub(crate) fn passes(yard: &Yard, target: &str, argv: &[String]) -> Result<bool, Error> {
+    let head = git::local_branch(&yard.root, target)?
+        .ok_or_else(|| Error::Git(format!("no local branch named {target}")))?;
+    git::lend(
+        || yard.repo.worktree_at(&Commit(head)),
+        |worktree| worktree.check(&check(argv)),
+    )
+    .map(|verified| verified.passed)
+    .map_err(|error| ops::integration_error(error, target))
 }
 
 /// Run `record`'s check (its own or inherited) on its current work as
@@ -351,22 +706,12 @@ pub(crate) fn check_work(
         }
         None => (None, work.clone()),
     };
-    // The paths its work changes outside the scope it owns: integrating it
-    // would be refused for them, whatever its check says. Sibling commits the
-    // child merged in (e.g. after `Fix::Conflict` told it to `git merge by/<a>`)
-    // are passed as `earlier` so sibling-owned files are not flagged.
+    // The paths it changed outside the scope it owns: integrating it would be
+    // refused for them, whatever its check says. The work of a sibling that
+    // it merged, as `Fix::Conflict` tells it to, is not among them.
     let outside_scope = match &parent {
-        Some(parent_rec) => {
-            let earlier = merged_sibling_commits(yard, parent_rec, record, &work)?;
-            crate::scope::outside(
-                yard,
-                &crate::scope::chain(&yard.store(), record)?,
-                &info.base,
-                &work,
-                &onto,
-                &earlier,
-            )?
-        }
+        Some(_) => crate::scope::strays_of(yard, record, &work, &onto, &[])?
+            .map_or_else(Vec::new, |stray| stray.paths()),
         None => Vec::new(),
     };
     let mut report = CheckReport {
@@ -472,55 +817,6 @@ fn parent_work(yard: &Yard, parent: &Record) -> Result<String, Error> {
     }
 }
 
-/// Commits of `parent`'s other children that are already ancestors of `work`
-/// (for example after `Fix::Conflict` instructed this branch to run
-/// `git merge by/<sibling>`). Preserves sibling spawn order so multi-sibling
-/// scope checks see the same cumulative merge order as batch landing.
-fn merged_sibling_commits(
-    yard: &Yard,
-    parent: &Record,
-    record: &Record,
-    work: &str,
-) -> Result<Vec<String>, Error> {
-    let store = yard.store();
-    let mut seen = BTreeSet::new();
-    let mut commits = Vec::new();
-    for sibling_name in &parent.info.children {
-        if sibling_name == &record.info.name {
-            continue;
-        }
-        let Some(sibling) = best_effort(
-            "read sibling record for check scope",
-            store.backend().read(sibling_name),
-        )
-        .flatten() else {
-            continue;
-        };
-        let commit = sibling
-            .info
-            .candidate
-            .as_ref()
-            .map(|c| c.commit.clone())
-            .or_else(|| {
-                best_effort(
-                    "read sibling branch head for check scope",
-                    git::local_branch(&yard.root, &sibling.info.git_branch),
-                )
-                .flatten()
-            });
-        let Some(commit) = commit else {
-            continue;
-        };
-        if commit.is_empty() || commit == record.info.base || !seen.insert(commit.clone()) {
-            continue;
-        }
-        if git::test(&yard.root, &["merge-base", "--is-ancestor", &commit, work])? {
-            commits.push(commit);
-        }
-    }
-    Ok(commits)
-}
-
 /// Each check in `owners`, with its branches: those before `stopped`
 /// passed, the one at `stopped` ended `how`, and those after did not run.
 fn verdicts(
@@ -543,33 +839,14 @@ fn verdicts(
         .collect()
 }
 
-/// Abandon the merge steps this call began: the target did not move.
-fn abandon(store: &crate::state::Store, held: &[(Record, Lease)], begun: &[String]) {
-    for ((_, lease), step) in held.iter().zip(begun) {
-        if !step.is_empty() {
-            best_effort(
-                "abandon the merge step",
-                store.backend().abandon_step(lease.fence(), 0, step),
-            );
-        }
-    }
-}
-
-/// `error` from integrating several branches, said with their names: a
-/// check that stopped it names every check (`owners`, with the branches
-/// whose check each is) and how each ended.
+/// `error` from integrating several branches, said with their names, which
+/// `name` gives for a git branch; `owners` as in [`verdicts`].
 fn many_error(
     error: IntegrationError,
     target: &str,
-    names: &BTreeMap<String, String>,
+    name: impl Fn(&str) -> String,
     owners: &[(Vec<String>, Vec<String>)],
 ) -> Error {
-    let name = |git_branch: &str| {
-        names
-            .get(git_branch)
-            .cloned()
-            .unwrap_or_else(|| git_branch.to_owned())
-    };
     match error {
         IntegrationError::ConflictWith {
             candidate,

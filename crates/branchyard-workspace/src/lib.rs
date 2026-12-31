@@ -42,6 +42,7 @@ pub mod materialize;
 mod moving;
 mod power;
 mod repo;
+mod staged;
 mod worktree_list;
 
 pub use branch::{BranchName, InvalidBranchName, BRANCH_PREFIX};
@@ -54,3 +55,4 @@ pub use integrate::{
 pub use moving::unlock;
 pub use power::{mktree, sync_new_objects};
 pub use repo::{Candidate, Commit, DiffStat, Rebased, Repository, Workspace};
+pub use staged::Staged;

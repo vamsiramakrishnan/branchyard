@@ -2978,6 +2978,11 @@ pub(crate) fn conclude(
                 ))?;
             }
             let snapshot = {
+                // A command of the turn that outlived it may be integrating a
+                // child: that is part of what the turn leaves.
+                let _turn = crate::integrate::turn_to_commit(yard, &info.git_branch, |said| {
+                    recorder.record(said)
+                })?;
                 let _lock = git::lock();
                 let branch = names::validate(&info.name)?;
                 match yard.repo.workspace(&branch) {

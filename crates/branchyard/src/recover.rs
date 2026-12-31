@@ -229,7 +229,8 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
     }
     // Held for a merge, a removal or another step outside any turn. That step
     // says itself how it is made again; the branch is as its last turn or
-    // that step left it, and nothing of it was cut off.
+    // that step left it, and nothing of it was cut off. Children may have
+    // landed in it: its candidate has their work then.
     let turn = [run::STEP_CREATE, STEP_START, STEP_SUBMIT, STEP_TURN_END];
     if record.info.status != BranchStatus::Running && turn.iter().all(|name| step(name).is_none()) {
         let reason = format!("{why}, outside any turn: the branch is as it was left");
@@ -237,7 +238,16 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
             reason: reason.clone(),
             killed: killed.clone(),
         };
-        lease.finish(&Ending::changed(&record, &record.info.status).after(recovered))?;
+        let was = record.info.status.clone();
+        let landed = crate::land::caught_up(yard, &record)?;
+        if let Some((now, _)) = &landed {
+            record.clone_from(now);
+        }
+        let mut ending = Ending::changed(&record, &was).after(recovered);
+        if let Some((_, candidate)) = landed {
+            ending = ending.after(Activity::Snapshot(candidate));
+        }
+        lease.finish(&ending)?;
         crate::graph::settled(yard, &row.branch, None);
         return Ok(Some(Recovery {
             branch: row.branch.clone(),

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use branchyard_workspace::{
     BranchName, Candidate, Check, CheckResult, Commit, GitError, IntegrationError, Repository,
+    Staged,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -774,6 +775,174 @@ fn integrate_many_names_the_candidate_that_conflicts_and_moves_nothing() {
     fixture.assert_no_integration_worktrees();
 }
 
+/// In steps, a candidate that conflicts is left out and the others go on as
+/// if it was never tried: its half-made merge is not in the check's worktree
+/// nor on the target.
+#[test]
+fn a_candidate_that_conflicts_does_not_keep_the_others_out() {
+    let fixture = Fixture::new();
+    let expected = fixture.head("main");
+    let left = fixture.candidate("left", "a.txt", "one\nleft\nthree\n");
+    let right = fixture.candidate("right", "a.txt", "one\nright\nthree\n");
+    let last = fixture.candidate("last", "last.txt", "1\n");
+    let mut staged = fixture.repo.stage("main", &expected).unwrap();
+    assert!(!staged.moves().unwrap(), "nothing is merged yet");
+    staged.merge(&left).unwrap();
+    let with_left = staged.merged().clone();
+    match staged.merge(&right) {
+        Err(IntegrationError::ConflictWith {
+            candidate,
+            merged,
+            files,
+        }) => {
+            assert_eq!(candidate, "by/right");
+            assert_eq!(merged, ["by/left"]);
+            assert_eq!(files, ["a.txt"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(staged.merged(), &with_left);
+    staged.merge(&last).unwrap();
+    // One that is in already is no error and makes no commit.
+    staged.merge(&left).unwrap();
+    let merges: Vec<(&str, bool)> = staged
+        .candidates()
+        .iter()
+        .map(|c| (c.branch.as_str(), c.merge.is_some()))
+        .collect();
+    assert_eq!(
+        merges,
+        [("by/left", true), ("by/last", true), ("by/left", false)]
+    );
+    assert!(staged.moves().unwrap());
+    let clean = sh(
+        "grep -q left a.txt && test -f last.txt && test -z \"$(git status --porcelain)\"",
+        Duration::from_secs(30),
+    );
+    staged.check(&[clean]).unwrap();
+    // The target moves with the promotion and not before it.
+    assert_eq!(fixture.head("main"), expected);
+    assert_eq!(staged.promote("test").unwrap(), [] as [PathBuf; 0]);
+    let merged = staged.merged().clone();
+    drop(staged);
+    assert_eq!(fixture.head("main"), merged);
+    let text = fs::read_to_string(fixture.root().join("a.txt")).unwrap();
+    assert_eq!(text, "one\nleft\nthree\n");
+    assert!(fixture.root().join("last.txt").exists());
+    assert_eq!(
+        fixture.repo.brought_in_by(&right.head, "main").unwrap(),
+        None
+    );
+    fixture.assert_no_integration_worktrees();
+
+    // Given up before its promotion, it leaves nothing.
+    let mut staged = fixture.repo.stage("main", &merged).unwrap();
+    let other = fixture.candidate("other", "other.txt", "1\n");
+    staged.merge(&other).unwrap();
+    drop(staged);
+    assert_eq!(fixture.head("main"), merged);
+    fixture.assert_no_integration_worktrees();
+}
+
+/// Some failed merges git cannot undo: here one candidate made a file of the
+/// directory in which the next one changed a file. Nothing of that next one is
+/// where the check runs, and those after it merge.
+#[test]
+fn a_conflict_that_git_cannot_undo_leaves_nothing_for_the_check() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.root().join("conf")).unwrap();
+    let expected = fixture.commit_on_main("conf/x", "1\n");
+    git(&fixture.root(), &["branch", "parent"]);
+    let flat = fixture.workspace("flat");
+    fs::remove_dir_all(flat.path.join("conf")).unwrap();
+    fs::write(flat.path.join("conf"), "x = 1\n").unwrap();
+    let flat = flat.snapshot("flat").unwrap().unwrap();
+    let deep = fixture.workspace("deep");
+    fs::write(deep.path.join("conf/x"), "2\n").unwrap();
+    fs::write(deep.path.join("deep.txt"), "2\n").unwrap();
+    let deep = deep.snapshot("deep").unwrap().unwrap();
+    let last = fixture.candidate("last", "last.txt", "1\n");
+
+    let mut staged = fixture.repo.stage("parent", &expected).unwrap();
+    staged.merge(&flat).unwrap();
+    match staged.merge(&deep) {
+        Err(IntegrationError::ConflictWith {
+            candidate, merged, ..
+        }) => {
+            assert_eq!(candidate, "by/deep");
+            assert_eq!(merged, ["by/flat"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    staged.merge(&last).unwrap();
+    assert_only_what_is_promoted(&fixture, staged, "parent", &["conf", "last.txt"]);
+}
+
+/// A merge may die while it writes its files, as where git's large-file
+/// storage has lost one of them: git then has no merge to undo.
+#[test]
+fn a_merge_that_dies_half_way_leaves_nothing_for_the_check() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    git(&root, &["config", "filter.big.clean", "cat"]);
+    git(&root, &["config", "filter.big.smudge", "grep -v lost"]);
+    git(&root, &["config", "filter.big.required", "true"]);
+    let expected = fixture.commit_on_main(".gitattributes", "*.big filter=big\n");
+    let first = fixture.candidate("first", "first.txt", "1\n");
+    let lost = fixture.workspace("lost");
+    fs::write(lost.path.join("a.txt"), "changed\n").unwrap();
+    fs::write(lost.path.join("b.txt"), "added\n").unwrap();
+    fs::write(lost.path.join("m.big"), "lost\n").unwrap();
+    let lost = lost.snapshot("lost").unwrap().unwrap();
+    let last = fixture.candidate("last", "last.txt", "1\n");
+
+    let mut staged = fixture.repo.stage("main", &expected).unwrap();
+    staged.merge(&first).unwrap();
+    assert!(matches!(
+        staged.merge(&lost),
+        Err(IntegrationError::Git(GitError::Failed { .. }))
+    ));
+    staged.merge(&last).unwrap();
+    assert_only_what_is_promoted(&fixture, staged, "main", &["first.txt", "last.txt"]);
+
+    // The one that failed last: the check still runs, on the others' work.
+    let expected = fixture.head("main");
+    let next = fixture.candidate("next", "next.txt", "1\n");
+    let mut staged = fixture.repo.stage("main", &expected).unwrap();
+    staged.merge(&next).unwrap();
+    staged.merge(&lost).unwrap_err();
+    assert_only_what_is_promoted(&fixture, staged, "main", &["next.txt"]);
+}
+
+/// The check that decides on `staged` runs, where `there` are files and git
+/// sees nothing but the commit to promote; and it can be promoted.
+fn assert_only_what_is_promoted(
+    fixture: &Fixture,
+    mut staged: Staged<'_>,
+    target: &str,
+    there: &[&str],
+) {
+    let commit = staged.merged().clone();
+    let files: String = there
+        .iter()
+        .map(|file| format!("test -f {file} && "))
+        .collect();
+    let clean = sh(
+        &format!(
+            "{files}test -z \"$(git status --porcelain --ignored)\" && \
+             test \"$(git rev-parse HEAD)\" = {commit} && echo it-ran"
+        ),
+        Duration::from_secs(30),
+    );
+    let ran = staged.check(&[clean]).unwrap();
+    assert!(ran[0].contains("it-ran"), "{ran:?}");
+    assert!(staged.moves().unwrap());
+    staged.promote("test").unwrap();
+    drop(staged);
+    assert_eq!(fixture.head(target), commit);
+    fixture.assert_no_integration_worktrees();
+}
+
 /// The conflict3 and depth2 scenarios: a child that merged its sibling's
 /// branch already carries it; the sibling is then contained, not refused.
 #[test]
@@ -1341,6 +1510,26 @@ fn verify_runs_a_check_on_one_commit_without_merging() {
     ));
     // Nothing moved and nothing was left behind.
     assert_eq!(fixture.head("main"), main);
+    fixture.assert_no_integration_worktrees();
+}
+
+/// The commit a check runs on stays what it was when its worktree was made,
+/// however the repository moves on before the check starts.
+#[test]
+fn a_worktree_of_one_commit_keeps_to_it() {
+    let fixture = Fixture::new();
+    let before = fixture.head("main");
+    let at = fixture.repo.worktree_at(&before).unwrap();
+    fixture.commit_on_main("later.txt", "later\n");
+    let alone = sh(
+        "test ! -e later.txt && git rev-parse HEAD",
+        Duration::from_secs(30),
+    );
+    let verified = at.check(&alone).unwrap();
+    assert!(verified.passed, "{}", verified.output_tail);
+    assert_eq!(verified.commit, before);
+    assert_eq!(verified.output_tail.trim(), before.as_str());
+    drop(at);
     fixture.assert_no_integration_worktrees();
 }
 

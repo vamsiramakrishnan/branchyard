@@ -21392,7 +21392,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Paths the work changes outside the paths the branch owns\n([`crate::scope`]): integrating it would be refused for them,\nwhatever its check says. Empty for a branch without a scope."
+          "description": "Paths the work changes outside the paths the branch owns\n([`crate::scope`]): integrating it would be refused for them,\nwhatever its check says. The work of a sibling that it merged is not\namong them. Empty for a branch without a scope."
         },
         "output_tail": {
           "type": "string",
@@ -23159,6 +23159,17 @@
                 }
               ],
               "description": "Its agent stopped before it finished, and its parent joins what it\nhad written and finishes it. What waits for this branch goes on\nwaiting meanwhile."
+            },
+            "waits": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Waits"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The siblings that land before it, or with it."
             }
           },
           "description": "What became of a child its parent left to the engine to land, as\n`inspect` shows it."
@@ -23182,6 +23193,27 @@
             "turn"
           ],
           "description": "How a child's agent stopped before it finished."
+        },
+        "Waits": {
+          "type": "object",
+          "properties": {
+            "on": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The siblings whose work it has merged and its parent's branch does not\nhave yet."
+            },
+            "candidate": {
+              "type": "string",
+              "description": "The candidate that has their work. With another one it is looked at\nagain."
+            }
+          },
+          "required": [
+            "on",
+            "candidate"
+          ],
+          "description": "What a child that is ready waits for before it lands."
         }
       }
     },
@@ -25154,6 +25186,17 @@
                 }
               ],
               "description": "Its agent stopped before it finished, and its parent joins what it\nhad written and finishes it. What waits for this branch goes on\nwaiting meanwhile."
+            },
+            "waits": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Waits"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The siblings that land before it, or with it."
             }
           },
           "description": "What became of a child its parent left to the engine to land, as\n`inspect` shows it."
@@ -25177,6 +25220,27 @@
             "turn"
           ],
           "description": "How a child's agent stopped before it finished."
+        },
+        "Waits": {
+          "type": "object",
+          "properties": {
+            "on": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The siblings whose work it has merged and its parent's branch does not\nhave yet."
+            },
+            "candidate": {
+              "type": "string",
+              "description": "The candidate that has their work. With another one it is looked at\nagain."
+            }
+          },
+          "required": [
+            "on",
+            "candidate"
+          ],
+          "description": "What a child that is ready waits for before it lands."
         },
         "MapReport": {
           "type": "object",
@@ -25446,7 +25510,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "Paths the work changes outside the paths the branch owns\n([`crate::scope`]): integrating it would be refused for them,\nwhatever its check says. Empty for a branch without a scope."
+              "description": "Paths the work changes outside the paths the branch owns\n([`crate::scope`]): integrating it would be refused for them,\nwhatever its check says. The work of a sibling that it merged is not\namong them. Empty for a branch without a scope."
             },
             "output_tail": {
               "type": "string",
@@ -27327,6 +27391,17 @@
                 }
               ],
               "description": "Its agent stopped before it finished, and its parent joins what it\nhad written and finishes it. What waits for this branch goes on\nwaiting meanwhile."
+            },
+            "waits": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Waits"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The siblings that land before it, or with it."
             }
           },
           "description": "What became of a child its parent left to the engine to land, as\n`inspect` shows it."
@@ -27350,6 +27425,27 @@
             "turn"
           ],
           "description": "How a child's agent stopped before it finished."
+        },
+        "Waits": {
+          "type": "object",
+          "properties": {
+            "on": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The siblings whose work it has merged and its parent's branch does not\nhave yet."
+            },
+            "candidate": {
+              "type": "string",
+              "description": "The candidate that has their work. With another one it is looked at\nagain."
+            }
+          },
+          "required": [
+            "on",
+            "candidate"
+          ],
+          "description": "What a child that is ready waits for before it lands."
         },
         "MapReport": {
           "type": "object",
@@ -27619,7 +27715,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "Paths the work changes outside the paths the branch owns\n([`crate::scope`]): integrating it would be refused for them,\nwhatever its check says. Empty for a branch without a scope."
+              "description": "Paths the work changes outside the paths the branch owns\n([`crate::scope`]): integrating it would be refused for them,\nwhatever its check says. The work of a sibling that it merged is not\namong them. Empty for a branch without a scope."
             },
             "output_tail": {
               "type": "string",
@@ -29531,6 +29627,17 @@
                 }
               ],
               "description": "Its agent stopped before it finished, and its parent joins what it\nhad written and finishes it. What waits for this branch goes on\nwaiting meanwhile."
+            },
+            "waits": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Waits"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The siblings that land before it, or with it."
             }
           },
           "description": "What became of a child its parent left to the engine to land, as\n`inspect` shows it."
@@ -29554,6 +29661,27 @@
             "turn"
           ],
           "description": "How a child's agent stopped before it finished."
+        },
+        "Waits": {
+          "type": "object",
+          "properties": {
+            "on": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The siblings whose work it has merged and its parent's branch does not\nhave yet."
+            },
+            "candidate": {
+              "type": "string",
+              "description": "The candidate that has their work. With another one it is looked at\nagain."
+            }
+          },
+          "required": [
+            "on",
+            "candidate"
+          ],
+          "description": "What a child that is ready waits for before it lands."
         },
         "MapReport": {
           "type": "object",
@@ -29823,7 +29951,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "Paths the work changes outside the paths the branch owns\n([`crate::scope`]): integrating it would be refused for them,\nwhatever its check says. Empty for a branch without a scope."
+              "description": "Paths the work changes outside the paths the branch owns\n([`crate::scope`]): integrating it would be refused for them,\nwhatever its check says. The work of a sibling that it merged is not\namong them. Empty for a branch without a scope."
             },
             "output_tail": {
               "type": "string",
@@ -37522,6 +37650,17 @@
                 }
               ],
               "description": "Its agent stopped before it finished, and its parent joins what it\nhad written and finishes it. What waits for this branch goes on\nwaiting meanwhile."
+            },
+            "waits": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Waits"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The siblings that land before it, or with it."
             }
           },
           "description": "What became of a child its parent left to the engine to land, as\n`inspect` shows it."
@@ -37545,6 +37684,27 @@
             "turn"
           ],
           "description": "How a child's agent stopped before it finished."
+        },
+        "Waits": {
+          "type": "object",
+          "properties": {
+            "on": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The siblings whose work it has merged and its parent's branch does not\nhave yet."
+            },
+            "candidate": {
+              "type": "string",
+              "description": "The candidate that has their work. With another one it is looked at\nagain."
+            }
+          },
+          "required": [
+            "on",
+            "candidate"
+          ],
+          "description": "What a child that is ready waits for before it lands."
         },
         "MapReport": {
           "type": "object",
@@ -37814,7 +37974,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "Paths the work changes outside the paths the branch owns\n([`crate::scope`]): integrating it would be refused for them,\nwhatever its check says. Empty for a branch without a scope."
+              "description": "Paths the work changes outside the paths the branch owns\n([`crate::scope`]): integrating it would be refused for them,\nwhatever its check says. The work of a sibling that it merged is not\namong them. Empty for a branch without a scope."
             },
             "output_tail": {
               "type": "string",
@@ -55523,6 +55683,17 @@
                 }
               ],
               "description": "Its agent stopped before it finished, and its parent joins what it\nhad written and finishes it. What waits for this branch goes on\nwaiting meanwhile."
+            },
+            "waits": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Waits"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The siblings that land before it, or with it."
             }
           },
           "description": "What became of a child its parent left to the engine to land, as\n`inspect` shows it."
@@ -55546,6 +55717,27 @@
             "turn"
           ],
           "description": "How a child's agent stopped before it finished."
+        },
+        "Waits": {
+          "type": "object",
+          "properties": {
+            "on": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The siblings whose work it has merged and its parent's branch does not\nhave yet."
+            },
+            "candidate": {
+              "type": "string",
+              "description": "The candidate that has their work. With another one it is looked at\nagain."
+            }
+          },
+          "required": [
+            "on",
+            "candidate"
+          ],
+          "description": "What a child that is ready waits for before it lands."
         },
         "MapReport": {
           "type": "object",
@@ -55815,7 +56007,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "Paths the work changes outside the paths the branch owns\n([`crate::scope`]): integrating it would be refused for them,\nwhatever its check says. Empty for a branch without a scope."
+              "description": "Paths the work changes outside the paths the branch owns\n([`crate::scope`]): integrating it would be refused for them,\nwhatever its check says. The work of a sibling that it merged is not\namong them. Empty for a branch without a scope."
             },
             "output_tail": {
               "type": "string",
@@ -59229,6 +59421,17 @@
                 }
               ],
               "description": "Its agent stopped before it finished, and its parent joins what it\nhad written and finishes it. What waits for this branch goes on\nwaiting meanwhile."
+            },
+            "waits": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Waits"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The siblings that land before it, or with it."
             }
           },
           "description": "What became of a child its parent left to the engine to land, as\n`inspect` shows it."
@@ -59252,6 +59455,27 @@
             "turn"
           ],
           "description": "How a child's agent stopped before it finished."
+        },
+        "Waits": {
+          "type": "object",
+          "properties": {
+            "on": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The siblings whose work it has merged and its parent's branch does not\nhave yet."
+            },
+            "candidate": {
+              "type": "string",
+              "description": "The candidate that has their work. With another one it is looked at\nagain."
+            }
+          },
+          "required": [
+            "on",
+            "candidate"
+          ],
+          "description": "What a child that is ready waits for before it lands."
         }
       }
     },

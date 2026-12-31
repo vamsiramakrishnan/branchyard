@@ -3,9 +3,10 @@
 //! everything that changes branches or worktrees goes through
 //! `branchyard_workspace`'s repository API.
 
-use branchyard_support::LockExt as _;
+use branchyard_support::{CondvarExt as _, LockExt as _};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 use branchyard_workspace::{Git, GitError};
 
@@ -19,6 +20,63 @@ static WRITES: Mutex<()> = Mutex::new(());
 
 pub(crate) fn lock() -> MutexGuard<'static, ()> {
     WRITES.lock_recovering("WRITES")
+}
+
+/// What `make` returns, lent to `work` and then dropped: [`lock`] is held to
+/// make it and to drop it, and free while `work` runs, which takes it for
+/// what it writes. For a temporary worktree that a check runs in for
+/// minutes, while other branches start, end their turns and are merged.
+pub(crate) fn lend<T, R, E>(
+    make: impl FnOnce() -> Result<T, E>,
+    work: impl FnOnce(&mut T) -> Result<R, E>,
+) -> Result<R, E> {
+    let mut made = {
+        let _lock = lock();
+        make()?
+    };
+    let worked = work(&mut made);
+    let _lock = lock();
+    drop(made);
+    worked
+}
+
+/// The branches this process integrates into now: the repository's root and
+/// the branch's name.
+static TARGETS: Mutex<BTreeSet<(PathBuf, String)>> = Mutex::new(BTreeSet::new());
+static TARGET_FREE: Condvar = Condvar::new();
+
+/// This process's turn at integrating into a branch, until it is dropped.
+pub(crate) struct Target((PathBuf, String));
+
+/// Wait for this process's turn at integrating into `branch` of the
+/// repository at `root`, or at committing to it. A check runs between reading
+/// the branch and moving it, with [`lock`] free: of two integrations at once,
+/// the later to end would find that the branch had moved, its check run for
+/// nothing.
+///
+/// Taken before [`lock`], and after the leases of the branches to integrate,
+/// which nobody waits for.
+pub(crate) fn target(root: &Path, branch: &str) -> Target {
+    let key = (root.to_owned(), branch.to_owned());
+    let mut taken = TARGETS.lock_recovering("TARGETS");
+    while !taken.insert(key.clone()) {
+        taken = TARGET_FREE.wait_recovering(taken, "TARGETS");
+    }
+    Target(key)
+}
+
+/// Whether something in this process integrates into `branch` now, so that
+/// [`target`] would wait.
+pub(crate) fn integrating(root: &Path, branch: &str) -> bool {
+    let key = (root.to_owned(), branch.to_owned());
+    TARGETS.lock_recovering("TARGETS").contains(&key)
+}
+
+impl Drop for Target {
+    fn drop(&mut self) {
+        TARGETS.lock_recovering("TARGETS").remove(&self.0);
+        TARGET_FREE.notify_all();
+    }
 }
 
 /// Hold this while running git commands that write a repository's shared
@@ -157,17 +215,27 @@ pub(crate) fn delete_ref(root: &Path, name: &str) -> Result<(), Error> {
 
 /// Every ref under `prefix` (which ends with `/`), with the commit it names.
 pub(crate) fn refs(root: &Path, prefix: &str) -> Result<Vec<(String, String)>, Error> {
-    let out = run(
-        root,
-        &["for-each-ref", "--format=%(refname) %(objectname)", prefix],
-    )?;
-    Ok(out
+    list_refs(root, &[prefix])
+}
+
+/// The refs that `which` picks, each with the commit it names.
+fn list_refs(root: &Path, which: &[&str]) -> Result<Vec<(String, String)>, Error> {
+    let mut list = vec!["for-each-ref", "--format=%(refname) %(objectname)"];
+    list.extend(which);
+    Ok(run(root, &list)?
         .lines()
         .filter_map(|line| {
             let (name, id) = line.split_once(' ')?;
             Some((name.to_owned(), id.to_owned()))
         })
         .collect())
+}
+
+/// Branchyard's branches that have `commit`, by full ref name, each with where
+/// it is.
+pub(crate) fn branches_with(root: &Path, commit: &str) -> Result<Vec<(String, String)>, Error> {
+    let own = format!("refs/heads/{}", branchyard_workspace::BRANCH_PREFIX);
+    list_refs(root, &["--contains", commit, &own])
 }
 
 /// Files changed, lines added and lines removed between two commits.

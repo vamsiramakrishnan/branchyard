@@ -174,6 +174,11 @@ pub(crate) struct Hub {
     /// waiting on its children, by branch: its automatic wake runs under
     /// them (see `crate::wake`).
     pub wake_options: Mutex<HashMap<String, crate::TaskOptions>>,
+    /// Children that need a turn to make their work land, which this process
+    /// has no options to run, by branch: the candidate and the commit of the
+    /// parent's branch it did not land in. Until one of the two changes, its
+    /// check is not run for it again (see `crate::land`).
+    pub unlanded: Mutex<HashMap<String, (String, String)>>,
     /// Set by [`crate::Yard::deny_workspace_scripts`]: workspace setup and
     /// teardown commands never run on this yard.
     scripts_denied: std::sync::atomic::AtomicBool,
@@ -232,6 +237,7 @@ impl Default for Hub {
             messaging: Default::default(),
             graph_options: Default::default(),
             wake_options: Default::default(),
+            unlanded: Default::default(),
             scripts_denied: Default::default(),
             sandbox_provider: Default::default(),
             provider_admission: Default::default(),

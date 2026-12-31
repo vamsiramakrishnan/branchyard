@@ -134,6 +134,7 @@ mod graph;
 pub mod guard;
 pub mod handoff;
 mod harness;
+mod history;
 pub mod images;
 mod inbox;
 mod integrate;
@@ -319,7 +320,7 @@ pub use knowledge::{
     KnowledgeStatus, NewKnowledge, DEFAULT_BUDGET_TOKENS as KNOWLEDGE_DEFAULT_BUDGET_TOKENS,
     TEXT_MAX as KNOWLEDGE_TEXT_MAX,
 };
-pub use land::{Landing, Unfinished, FIXES as LAND_FIXES};
+pub use land::{Landing, Unfinished, Waits, FIXES as LAND_FIXES};
 pub use lifecycle::{Parked, Resting};
 pub use liveness::{Liveness, LivenessState};
 pub use map::{
@@ -4783,7 +4784,8 @@ pub struct CheckReport {
     pub conflicts: Vec<String>,
     /// Paths the work changes outside the paths the branch owns
     /// ([`crate::scope`]): integrating it would be refused for them,
-    /// whatever its check says. Empty for a branch without a scope.
+    /// whatever its check says. The work of a sibling that it merged is not
+    /// among them. Empty for a branch without a scope.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outside_scope: Vec<String>,
     /// The last [`branchyard_workspace::OUTPUT_TAIL_BYTES`] bytes of its

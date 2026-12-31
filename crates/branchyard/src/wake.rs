@@ -212,9 +212,7 @@ pub(crate) fn has_active_work(store: &Store, parent: &str, below: &[crate::Branc
     }) {
         return true;
     }
-    let landable: BTreeSet<String> = crate::land::landable_children(store, parent)
-        .into_iter()
-        .collect();
+    let landable = crate::land::landable_children(store, parent);
     if !landable.is_empty() {
         return true;
     }
@@ -275,9 +273,7 @@ pub(crate) fn park(
     }
     let store = yard.store();
     let below = delegation::descendants(&store, &record.info.name)?;
-    let landable: BTreeSet<String> = crate::land::landable_children(&store, &record.info.name)
-        .into_iter()
-        .collect();
+    let landable = crate::land::landable_children(&store, &record.info.name);
     let running: Vec<String> = below
         .iter()
         .filter(|info| match info.status {
