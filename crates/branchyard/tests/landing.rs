@@ -17,6 +17,11 @@ use branchyard::{
 use branchyard_testkit::wait;
 use common::{edit_record, fake_agent, Fixture};
 
+/// The children that a parent here may have at once, as many as any of these
+/// tests gives it: on a slow machine the first still runs when the last is
+/// spawned.
+const CHILDREN: usize = 8;
+
 /// Options that delegate, with `land` as the fake agent's script for a
 /// turn the engine sends a child to make its work land.
 fn delegating(f: &Fixture, land: Option<&Path>) -> TaskOptions {
@@ -30,7 +35,10 @@ fn delegating(f: &Fixture, land: Option<&Path>) -> TaskOptions {
         None => vec![agent],
     };
     TaskOptions {
-        delegation: Some(Envelope::default()),
+        delegation: Some(Envelope {
+            max_children: CHILDREN as u32,
+            ..Envelope::default()
+        }),
         delegation_server: Some(vec![fake_agent().display().to_string()]),
         policy: Policy::allow_all(),
         command: Some(command),
@@ -546,13 +554,25 @@ fn checking(f: &Fixture, name: &str) -> (Option<Vec<String>>, PathBuf, PathBuf) 
     (check, began, end)
 }
 
+/// Releases the parent when it is dropped.
+struct Release<'a>(&'a Parent);
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
 /// Spawn `children`, all of them ready to land at once: their parent runs a
 /// turn until they are.
 fn all_at_once(f: &Fixture, p: &Parent, children: Vec<Spawn>) {
+    assert!(children.len() <= CHILDREN, "their parent may not have all");
     let names: Vec<String> = children.iter().filter_map(|c| c.name.clone()).collect();
     let prompt = held(&p.go, "true");
     std::thread::scope(|scope| {
         let turn = scope.spawn(|| p.root.send(&prompt, p.options.clone()).unwrap());
+        // Also when something fails before: the scope waits for the turn.
+        let release = Release(p);
         wait::until("the parent to run", || {
             (status(f, "root") == BranchStatus::Running).then_some(())
         });
@@ -562,7 +582,7 @@ fn all_at_once(f: &Fixture, p: &Parent, children: Vec<Spawn>) {
         for name in &names {
             assert_eq!(settled(f, name), BranchStatus::Ready, "{name}");
         }
-        p.release();
+        drop(release);
         turn.join().unwrap();
     });
 }
@@ -1182,14 +1202,7 @@ fn a_fault_that_a_sibling_put_right_costs_no_turn() {
         "SH name=$(git branch --show-current); echo good > ${name#by/}.txt\n",
     )
     .unwrap();
-    let options = TaskOptions {
-        delegation: Some(Envelope {
-            max_children: 8,
-            ..Envelope::default()
-        }),
-        ..delegating(&f, Some(&script))
-    };
-    let p = parent(&f, options);
+    let p = parent(&f, delegating(&f, Some(&script)));
     let check = counted(&f.dir.join("runs"), "! grep -q bad *.txt");
     let bad = ["first", "c", "d", "e", "f", "g"];
     let mut children: Vec<Spawn> = bad.map(|name| writes(name, "bad", check.clone())).into();
@@ -1382,14 +1395,7 @@ fn a_child_started_during_an_integration_waits_only_for_a_commit() {
 fn children_that_are_ready_while_others_land_are_not_left_behind() {
     let f = Fixture::new();
     let count = 7;
-    let options = TaskOptions {
-        delegation: Some(Envelope {
-            max_children: count as u32,
-            ..Envelope::default()
-        }),
-        ..delegating(&f, None)
-    };
-    let p = parent(&f, options);
+    let p = parent(&f, delegating(&f, None));
     let name = |i: usize| format!("kid{i}");
     let go = |i: usize| f.dir.join(format!("go-{i}"));
     let mut checks = Vec::new();
