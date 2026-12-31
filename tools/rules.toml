@@ -367,6 +367,48 @@ tests = [
 ]
 
 [[rule]]
+id = "resuming-the-graph-lands-for-a-parent-that-waits-for-nobody"
+what = "Resuming the graph lands the ready children of an idle parent too, not only those of one that waits for them."
+contract = []
+file = "crates/branchyard/src/wake.rs"
+find = '''let lands = crate::land::idle(record) && to_land.contains(name.as_str());'''
+replace = '''let lands = to_land.contains(name.as_str()) && false;'''
+package = "branchyard"
+tests = ["landing::what_an_engine_left_ready_lands_when_the_graph_is_resumed"]
+
+[[rule]]
+id = "a-branch-that-cannot-go-on-does-not-stop-the-others"
+what = "Resuming the graph looks at every parent, also after one whose turn could not start."
+contract = []
+file = "crates/branchyard/src/wake.rs"
+find = '''            Err(error) => failed = failed.or(Some(error)),'''
+replace = '''            Err(error) => return Err(failed.unwrap_or(error)),'''
+package = "branchyard"
+tests = ["delegation::a_branch_that_cannot_go_on_does_not_stop_the_others"]
+
+[[rule]]
+id = "waiting-here-covers-what-a-turn-led-to"
+what = "A process that waits for its own turns also waits for those they lead to as they end: a child's turn to fix its work leads to its parent's next one."
+contract = []
+file = "crates/branchyard/src/delegation.rs"
+find = '''        if turns.is_empty() {
+            return ran;'''
+replace = '''        if turns.is_empty() || !ran.is_empty() {
+            return ran;'''
+package = "branchyard"
+tests = ["landing::what_an_engine_left_ready_lands_when_the_graph_is_resumed"]
+
+[[rule]]
+id = "by-graph-resume-sees-its-turns-through"
+what = "`by graph resume` stays until the turns it started, and those they led to, have ended: they run in it, so leaving earlier cuts them off."
+contract = []
+file = "crates/branchyard-cli/src/commands/delegation.rs"
+find = '''                        let ran = yard.wait_here();'''
+replace = '''                        let ran = Vec::<String>::new();'''
+package = "branchyard-cli"
+tests = ["by_graph_resume_goes_on_with_a_landing_that_was_killed"]
+
+[[rule]]
 id = "a-child-is-not-blamed-for-a-siblings-work"
 what = "A child whose check fails, and that has merged the work of a sibling that did not land, waits for the sibling: only the sibling is sent a turn."
 contract = []

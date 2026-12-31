@@ -864,6 +864,42 @@ fn parked(f: &Fixture) {
     });
 }
 
+/// What an engine that stopped left ready, one of them breaking the check, is
+/// landed when the graph is resumed, whether their parent waits for them or
+/// is idle. The process then waits for each turn that this led to: the one
+/// that fixes the check, and the one its parent is woken for.
+#[test]
+fn what_an_engine_left_ready_lands_when_the_graph_is_resumed() {
+    for waits in [true, false] {
+        let f = Fixture::new();
+        let script = f.dir.join("land.txt");
+        fs::write(&script, "SH echo good > bad.txt\n").unwrap();
+        let options = delegating(&f, Some(&script));
+        let p = parent(&f, options.clone());
+        let check = || Some(vec!["sh".into(), "-c".into(), "! grep -l bad *.txt".into()]);
+        let children = ["bad", "good"].map(|name| writes(name, name, check()));
+        finished(&f, &p, children.into());
+        left_to_land(&f, &["bad", "good"]);
+        if waits {
+            parked(&f);
+        }
+        let elsewhere = branchyard::Yard::open(&f.root).unwrap();
+        elsewhere.resume_graph(&options).unwrap();
+        let ran = elsewhere.wait_here();
+
+        assert_eq!(landed(&f), ["good", "bad"], "waits: {waits}");
+        let turns = |name: &str| f.yard.branch(name).unwrap().info().turns;
+        assert_eq!((turns("bad"), turns("good")), (2, 1));
+        assert_eq!(status(&f, "root"), BranchStatus::Ready);
+        match waits {
+            true => assert_eq!((ran, turns("root")), (vec!["bad".into(), "root".into()], 2)),
+            false => assert_eq!((ran, turns("root")), (vec!["bad".into()], 1)),
+        }
+        assert!(elsewhere.resume_graph(&options).unwrap().is_empty());
+        assert!(elsewhere.wait_here().is_empty());
+    }
+}
+
 /// A child that is ready during a look that lands nobody: its own engine found
 /// their parent held and left it to that look, which looks once more.
 #[test]

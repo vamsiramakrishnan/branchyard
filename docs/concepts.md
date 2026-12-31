@@ -58,7 +58,7 @@ After every `by run`, `by send`, and `by fork`, the CLI prints `next` lines with
 | `blocked` | blocked: REASON | A child that will not start because a prerequisite failed, was interrupted, hit a limit, is blocked itself or was removed. | Fix or drop the prerequisite; `by graph show PARENT`; `by rm NAME` |
 | `ready` | ready | The last turn completed and produced a candidate. | `by diff NAME`, then `by merge NAME` |
 | `awaiting_plan_approval` | awaiting plan approval | A planning turn proposed a plan, and nothing changes until it is approved, edited or rejected. | `by plan show NAME`; `by plan approve NAME`; `by plan reject NAME --reason "…"` |
-| `waiting_on_children` | waiting on children | A delegating branch whose turn ended while its children still ran. It is parked and starts its next turn by itself when they settle. Not finished. | `by children NAME`; `by wait --all CHILD…` |
+| `waiting_on_children` | waiting on children | A delegating branch whose turn ended while its children still ran. It is parked and starts its next turn by itself when they settle. Not finished. | `by children NAME`; `by wait --all CHILD…`; after a crash, `by graph resume` |
 | `no_changes` | no changes | The last turn completed without changing any file. | `by send NAME "…"` to ask again; `by rm NAME` |
 | `interrupted` | interrupted | The turn stopped before it finished: you cancelled it, or the engine running it stopped. The session is kept. | `by log NAME`; `by send NAME "…"` to continue; `by rm NAME` |
 | `budget_exceeded` | over budget: LIMIT | A limit you set (`--budget-usd`, `--max-turns`, `--max-minutes`) stopped it. | `by diff NAME` for what it has; `by send NAME "…" --max-turns N` with a higher limit |

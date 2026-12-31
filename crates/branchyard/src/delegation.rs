@@ -2329,6 +2329,28 @@ pub(crate) fn wait_subtree(yard: &Yard, name: &str) -> Result<Vec<BranchInfo>, E
     }
 }
 
+/// Wait until no turn runs on a thread of this process, nor one that such a
+/// turn led to as it ended: the first of a branch that waited for it, one
+/// that fixes work which did not land, its parent's next. Returns the
+/// branches that ran them, by name.
+pub(crate) fn wait_here(yard: &Yard) -> BTreeSet<String> {
+    let mut ran = BTreeSet::new();
+    loop {
+        let mut turns: Vec<(String, JoinHandle<()>)> = lock(&yard.hub.running).drain().collect();
+        for (name, ended) in lock(&yard.hub.ending).drain() {
+            turns.extend(ended.into_iter().map(|handle| (name.clone(), handle)));
+        }
+        if turns.is_empty() {
+            return ran;
+        }
+        for (name, handle) in turns {
+            // A panic in it has already been reported by the runtime.
+            branchyard_support::join_reporting("turn", handle);
+            ran.insert(name);
+        }
+    }
+}
+
 /// Whether `span` is a `delegation` span of the trace.
 fn is_delegation_span(span: &tracing::Span) -> bool {
     span.metadata().is_some_and(|m| m.name() == "delegation")

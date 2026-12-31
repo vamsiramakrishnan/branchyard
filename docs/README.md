@@ -168,6 +168,7 @@ Archived plans and dogfooding records.
 | [Dogfood round 7](dogfood/round7/README.md) | Record of real harnesses under crashes (28 December 2026): Claude Code and Gemini CLI with `by` killed mid-turn and retried, a plan's approval cut off, and a server killed mid-turn with `--auto-resume`. |
 | [Dogfood round 8](dogfood/round8/README.md) | Record of `by split` and `by combine` with real agents (29 December 2026): Claude Code and Antigravity, a split killed and resumed, and a fan combined into one answer. |
 | [Dogfood round 9](dogfood/round9/README.md) | Record of one large job split among 16 agents (31 December 2026): 11 of them ran out of money halfway, and `by split resume` finished the job from what they had written. |
+| [Dogfood round 10](dogfood/round10/README.md) | Record of finished work landed in groups with real agents (31 December 2026): Claude Code on six pieces, one that breaks another, and `by` killed in the middle of the check. |
 | [Dogfood round 5](dogfood/round5/README.md) | Delegation battery results and notes from dogfooding round 5 ([checks](dogfood/round5/checks.md), [progress](dogfood/round5/progress.md)). |
 | [Dogfood round 4](dogfood/round4/README.md) | Delegation battery results and notes from dogfooding round 4 ([checks](dogfood/round4/checks.md), [progress](dogfood/round4/progress.md)). |
 

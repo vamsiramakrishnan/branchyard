@@ -462,7 +462,8 @@ impl Yard {
     /// Start the next turn of `branch` under `options` if it is parked on
     /// children that have all settled, as the engine that parked it would
     /// have: for whoever goes on with its work after that engine stopped.
-    /// True when a turn started; wait for it with [`Branch::wait_subtree`].
+    /// True when a turn started; wait for it with [`Branch::wait_subtree`] or
+    /// [`Yard::wait_here`].
     pub fn wake(&self, branch: &str, options: &TaskOptions) -> Result<bool, Error> {
         wake::look(self, branch, Some(options))
     }
@@ -473,11 +474,21 @@ impl Yard {
     /// `blocked` every one a prerequisite failed. The engine that settles a
     /// prerequisite does this for its dependents; this is for a
     /// prerequisite whose engine stopped before it could, and is what a
-    /// server does on its recovery interval. Returns the branches started;
-    /// wait for them before this process exits, as for any child
-    /// ([`Branch::wait_subtree`] on their parent). See `docs/graph.md`.
+    /// server does on its recovery interval. It also lands the children that
+    /// were left to land and are ready, and wakes the parents that waited
+    /// for them. Returns the branches started; a child whose work did not
+    /// land may have a turn too. Wait for all of them before this process
+    /// exits ([`Yard::wait_here`]). See `docs/graph.md`.
     pub fn resume_graph(&self, options: &TaskOptions) -> Result<Vec<String>, Error> {
         graph::resume(self, options)
+    }
+
+    /// Wait until this process runs no turn: neither those it has started,
+    /// nor those they lead to as they end, such as the next turn of a parent
+    /// that waited for them. A process that exits before then cuts them off.
+    /// Returns the branches that ran one, by name.
+    pub fn wait_here(&self) -> Vec<String> {
+        delegation::wait_here(self).into_iter().collect()
     }
 
     /// Block until `branches` have settled, any one of them with `any`,

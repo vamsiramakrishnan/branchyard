@@ -1233,6 +1233,43 @@ fn a_parent_woken_max_wakes_times_settles_without_another_wake() {
     common::assert_no_drift(&f.yard);
 }
 
+/// What ran two branches is gone, and one of them cannot go on, because this
+/// version does not know its harness. The other one does, whether the lost
+/// one waited for its children or for a turn to start.
+#[test]
+fn a_branch_that_cannot_go_on_does_not_stop_the_others() {
+    let parked = "waiting_on_children";
+    for (lost, state, other) in [
+        ("a", parked, "b"),
+        ("b", parked, "a"),
+        ("a", "waiting", "b"),
+    ] {
+        let f = Fixture::new();
+        let options = delegating(&f, Envelope::default());
+        for name in ["lead", "a", "b"] {
+            let task = f.yard.task("say hi").options(options.clone());
+            task.name(name).run().unwrap();
+        }
+        edit_record(&f.root, other, |record| {
+            record["info"]["status"]["state"] = parked.into();
+        });
+        edit_record(&f.root, lost, |record| {
+            record["info"]["status"]["state"] = state.into();
+            record["info"]["profile"] = "gone".into();
+            record["info"]["parent"] = "lead".into();
+        });
+        let elsewhere = branchyard::Yard::open(&f.root).unwrap();
+        let resumed = elsewhere.resume_graph(&options);
+        assert!(
+            matches!(resumed, Err(Error::UnknownHarness(_))),
+            "{state}: {resumed:?}"
+        );
+        assert_eq!(elsewhere.wait_here(), [other]);
+        let turns = |name: &str| f.yard.branch(name).unwrap().info().turns;
+        assert_eq!((turns(lost), turns(other)), (1, 2));
+    }
+}
+
 /// A child's model is refused where its profile cannot deliver it, with
 /// the reason, before anything is created: Gemini CLI's ACP profile takes
 /// one only in its `settings.json`, so only with a private home. A blank

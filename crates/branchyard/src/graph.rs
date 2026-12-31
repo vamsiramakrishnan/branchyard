@@ -881,7 +881,9 @@ pub(crate) fn show(store: &Store, name: &str) -> Result<Graph, Error> {
 
 /// Start every `waiting` branch in the repository whose prerequisites have
 /// all settled, under `options`, and block those one of whose
-/// prerequisites failed. Returns the branches started.
+/// prerequisites failed. Then look at every parent ([`crate::wake::resume`]).
+/// Returns the branches started. What cannot start does not stop the others;
+/// the first error is returned after all were tried.
 pub(crate) fn resume(yard: &Yard, options: &TaskOptions) -> Result<Vec<String>, Error> {
     let store = yard.store();
     let waiting: Vec<String> = store
@@ -895,12 +897,10 @@ pub(crate) fn resume(yard: &Yard, options: &TaskOptions) -> Result<Vec<String>, 
         })
         .map(|r| r.info.name)
         .collect();
-    let mut started: Vec<String> = advance(yard, &waiting, Some(options))?
-        .into_iter()
-        .map(|r| r.info.name)
-        .collect();
-    // And every branch parked on children that have all settled.
-    started.extend(crate::wake::resume(yard, options)?);
+    let dependents = advance(yard, &waiting, Some(options));
+    let woken = crate::wake::resume(yard, options);
+    let mut started: Vec<String> = dependents?.into_iter().map(|r| r.info.name).collect();
+    started.extend(woken?);
     Ok(started)
 }
 

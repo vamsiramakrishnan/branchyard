@@ -5,7 +5,7 @@
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use branchyard_testkit::{fake_agent, wait};
 use serde_json::Value;
@@ -825,6 +825,83 @@ fn a_harness_delegates_a_plan_and_adds_to_its_brief() {
     }
     let log = stdout(&repo.by(&["log", "root"]));
     assert!(log.contains("brief: Rule two: keep the old API."), "{log}");
+}
+
+/// `by run` is killed while it checks the finished work of the lead's
+/// children. `by graph resume` lands what passes, sends the one that breaks
+/// the check a turn, and wakes the lead; it exits once those turns ended,
+/// since they run in it.
+#[test]
+fn by_graph_resume_goes_on_with_a_landing_that_was_killed() {
+    let repo = Repo::new();
+    let file = |name: &str| repo.dir.join(name);
+    let (began, go, fix, plan) = (file("began"), file("go"), file("fix"), file("plan.json"));
+    fs::write(&fix, "SH echo good > bad.txt").unwrap();
+    let check = format!(
+        "touch {}; until [ -f {} ]; do sleep 0.05; done; ! grep -l bad *.txt",
+        began.display(),
+        go.display()
+    );
+    let tasks = ["bad", "good"].map(|name| {
+        serde_json::json!({
+            "name": name,
+            "prompt": format!("WRITE {name}.txt={name}"),
+            "check": ["sh", "-c", check],
+        })
+    });
+    let tasks = serde_json::json!({"land": true, "tasks": tasks}).to_string();
+    fs::write(&plan, tasks).unwrap();
+    let agent = format!(
+        "env FAKE_ACP_LAND={} {}",
+        fix.display(),
+        fake_agent!().display()
+    );
+    let prompt = format!("SH by delegate --plan {} --json", plan.display());
+    let mut first = repo
+        .command(env!("CARGO_BIN_EXE_by"))
+        .args(["run", &prompt, "--name", "lead", "--delegate", "--yes"])
+        .args(["--harness", "gemini-cli", "--command", &agent])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let states = || -> Vec<(String, String, u64)> {
+        let listed = repo.json(&["ls", "--json"]);
+        let of = |branch: &Value| {
+            let text = |value: &Value| value.as_str().unwrap().to_owned();
+            let state = text(&branch["status"]["state"]);
+            (
+                text(&branch["name"]),
+                state,
+                branch["turns"].as_u64().unwrap(),
+            )
+        };
+        let mut states: Vec<_> = listed.as_array().unwrap().iter().map(of).collect();
+        states.sort();
+        states
+    };
+    let is = |name: &str, state: &str, turns| (name.to_owned(), state.to_owned(), turns);
+    let ended = [is("bad", "ready", 1), is("good", "ready", 1)];
+    wait::until("the check of the children", || {
+        began.exists() && states()[..2] == ended
+    });
+    first.kill().unwrap();
+    first.wait().unwrap();
+
+    fs::write(&go, "").unwrap();
+    let out = repo.by(&["graph", "resume", "--yes"]);
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let said = stdout(&out);
+    assert!(said.ends_with("started bad, lead\n"), "{said}");
+    let all = [
+        is("bad", "merged", 2),
+        is("good", "merged", 1),
+        is("lead", "ready", 2),
+    ];
+    assert_eq!(states(), all, "{said}");
+    let again = repo.by(&["graph", "resume", "--yes"]);
+    assert_eq!(stdout(&again), "no branch had a turn to start\n");
 }
 
 /// A plan whose children are left to land: the harness ends its turn, the

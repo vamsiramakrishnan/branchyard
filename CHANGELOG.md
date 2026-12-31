@@ -22,9 +22,10 @@
 - `--land` no longer lands work whose agent died halfway. The parent hears that it was cut off and which branch it is on, and it lands once the agent has finished it.
 - An agent that merges another agent's branch, to resolve a conflict, no longer gets the blame for the other's files and mistakes. Its work goes in with the other's, or after it.
 - A crash right after a piece landed could leave that piece out when you merged its parent. Now recovery takes it in.
+- `by graph resume` finishes the job after a crash. It used to wake the lead and exit at once, which cut the lead off. Now it lands what is finished, wakes the lead and stays until the agents are done.
 - A release now starts the retry of its dropped Mac jobs itself. The 0.12.1 notes say GitHub does that every 15 minutes, but GitHub first ran that schedule four and a half hours late, so we started the retry by hand. [When no Mac is free](docs/distribution.md#when-no-mac-is-free).
 
-Evidence: tests with a fake agent, which cut off a split, and a landing, at every one of their commits and `git` calls. We also finished a real job of 112 modules and 16 agents, 11 of which had run out of money; [the record](docs/dogfood/round9/README.md) says what happened. The landing times are from 0.12.1 and this version on one machine with four cores and fake agents, 31 December 2026. Not done: a crash in a split of that size with real agents, and landing in groups with real agents.
+Evidence: tests with a fake agent, which cut off a split, and a landing, at every one of their commits and `git` calls. We also finished a real job of 112 modules and 16 agents, 11 of which had run out of money ([the record](docs/dogfood/round9/README.md)), and landed the work of six real agents in groups, also with `by` killed in the middle of the check ([the record](docs/dogfood/round10/README.md)). The landing times are from 0.12.1 and this version on one machine with four cores and fake agents, 31 December 2026. Not done: a crash in a split of 16 real agents, and groups of more than three with real agents.
 
 ## 0.12.1 - 2026-12-29
 
