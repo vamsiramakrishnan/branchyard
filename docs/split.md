@@ -2,7 +2,7 @@
 
 `by split` divides one task among several agents and gives you one change back. One agent reads your code and plans the pieces. You look at the plan and say go. Every piece runs at the same time on its own branch. Branchyard joins them, runs your check on the joined result, and has the first agent fix what fails.
 
-> **Status.** Implemented in local mode, 29 December 2026. Tested hermetically with the fake ACP agent: the plan and the question, pieces that wait for each other, a failed piece, a failed check, and a `by` killed in the middle and resumed. Run live the same day with Claude Code 2.1.358 and Antigravity 1.6.5 on a small project ([record](dogfood/round8/README.md)): planned, killed, resumed, and finished by the lead when Antigravity went silent. Not done: a large repository, more than two pieces with real agents, and `--remote`.
+> **Status.** Implemented in local mode, 29 December 2026; work that was cut off is kept since 31 December 2026. Tested hermetically with the fake ACP agent: the plan and the question, pieces that wait for each other, a piece whose agent stopped at a limit with part of its work done, a failed piece, a failed check, and a `by` that is killed, or whose disk or `git` fails, at every commit and `git` call of a split, and is then run again. Run live on 29 December 2026 with Claude Code 2.1.358 and Antigravity 1.6.5 on a small project ([record](dogfood/round8/README.md)): planned, killed, resumed, and finished by the lead when Antigravity went silent. Not done: `--remote`.
 
 ## Try it
 
@@ -65,14 +65,24 @@ Close the laptop, lose power or stop `by` in the middle. Then run:
 by split resume csv-export
 ```
 
-Branchyard uses the options you started with. It keeps the pieces that finished, carries on the ones that were cut off, and starts the ones that never ran. It asks again only if you had not said go.
+Branchyard uses the options you started with. It keeps the pieces that finished, carries on the ones that were cut off, and starts the ones that never ran. If the lead had stopped, it goes on from what it had changed. Branchyard asks again only if you had not said go.
 
 ## When a piece goes wrong
 
-- **A piece fails or cannot join.** The lead gets that piece's task and finishes it on the joined branch.
+- **An agent runs out of money or time halfway.** You keep what it wrote. Branchyard joins that work and tells the lead why the agent stopped, what it changed and what it said last. The lead finishes the piece from there. An agent that fails or dies halfway gets the same treatment.
+- **Another piece was waiting for it.** That piece starts as soon as the lead has finished the first one.
+- **A piece cannot join.** It clashes with another piece, or it changed files it does not own. Its work stays on its own branch, and the lead gets the reason and brings it in. The other pieces join as usual.
 - **The check fails.** The lead gets the output and up to two turns to fix it.
-- **An agent goes silent.** Give the split `--max-minutes`. When a piece hits the limit, the lead takes it over.
-- **It still fails.** `by split` exits 1, shows the end of the check's output and leaves everything in place. Read `by log csv-export`, tell the lead what to do with `by send csv-export "..."`, or run `by split resume csv-export` for another try.
+- **An agent goes silent.** Give the split `--max-minutes`, and Branchyard stops that agent at the limit.
+- **It still fails.** `by split` exits 1, shows the end of the check's output and leaves everything in place. Run `by split resume csv-export` for another try, or tell the lead what to do with `by send csv-export "..."`. If the lead ran out of money, give it more: `by send csv-export "finish it" --budget-usd 40`.
+
+The result says which pieces the lead finished, and why:
+
+```text
+PIECE     HARNESS      RESULT
+endpoint  codex        joined
+button    antigravity  finished by the lead: its agent ran out of money (--budget-usd)
+```
 
 Nothing touches your own branch until you run `by merge`.
 
@@ -85,6 +95,6 @@ Split when the parts touch different files. When you want the best answer to one
 1. **Plan.** The lead runs one read-only turn and answers with JSON: a shared brief and the pieces, each with a name, a prompt, the paths it owns and the pieces it waits for. It sees the list of files, since a read-only turn cannot run commands. Two pieces cannot own the same path unless one waits for the other. An answer that is not a plan is sent back once with the reason. The plan is recorded in `.branchyard/splits/<name>/split.json`.
 2. **Start.** Every piece becomes a child branch of the lead, all or none, named `<name>-<piece>`. A piece that changes a file outside its paths does not join.
 3. **Join.** Each piece merges into the lead's branch when it is done. The check does not run on a piece alone, since half a feature often cannot pass. It runs on the joined result.
-4. **Finish.** The lead takes over what did not join and fixes what the check found.
+4. **Finish.** The lead takes over what is not finished and fixes what the check found. Before Branchyard merges what a stopped agent wrote, it records on that piece's branch that the work is not finished, so a crash in between cannot make it look done, and nothing starts from half of it. A piece that waited starts once the lead's turn ends. Each turn the lead gets covers every unfinished piece; it gets two, and two more after a piece that started late.
 
 A second `by split resume` of a split that is running is refused. The code is [`split.rs`](../crates/branchyard/src/split.rs) and [`split_cmd.rs`](../crates/branchyard-cli/src/split_cmd.rs), tested by [`tests/split.rs`](../crates/branchyard/tests/split.rs) and [the CLI's](../crates/branchyard-cli/tests/split.rs). From Rust, call `Yard::plan_split` and then `Yard::run_split`.

@@ -9,6 +9,12 @@
 //! fails, or a piece could not be done or joined, the lead gets a turn to
 //! finish the work, at most [`FIXES`] of them.
 //!
+//! An agent that stops before it finished (it reached its spending or time
+//! limit, failed or was interrupted) leaves work behind. That is joined as
+//! it is ([`join_left`]), and the lead is told to go on from it. The
+//! pieces that waited for that one start once the lead has finished it
+//! ([`release`]).
+//!
 //! The check belongs to the joined result, so the pieces are started
 //! without it: half of a feature fails a whole test suite. The lead gets it
 //! once they are joined, and `by merge` runs it again on the merge.
@@ -27,8 +33,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::compare::AttemptCheck;
 use crate::{
-    Branch, BranchInfo, BranchStatus, ChildBudget, DelegationPlan, Envelope, Error, SpawnSpec,
-    TaskOptions, Yard,
+    Branch, BranchInfo, BranchStatus, ChildBudget, DelegationPlan, DependencyRef, Envelope, Error,
+    GraphEdit, SpawnSpec, TaskOptions, Yard,
 };
 
 /// Pieces a split plans at most, unless told otherwise.
@@ -55,6 +61,8 @@ const BRIEF_MAX: usize = 6_000;
 const LAYOUT_SHOWN: usize = 12_000;
 /// Characters of a failed check's output the lead is shown.
 const OUTPUT_SHOWN: usize = 6_000;
+/// Characters of an agent's last message the lead is shown.
+const SAID_SHOWN: usize = 1_200;
 
 /// One piece of a split: what one agent does.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -178,6 +186,11 @@ pub struct SplitPieceReport {
     /// The lead took it over, because it could not be done or joined.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub taken_over: bool,
+    /// Why its agent stopped before it finished, when it left work behind,
+    /// in words that follow it: `ran out of money (--budget-usd)`. That work
+    /// is in the lead's branch when `joined`, else on `branch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
     /// Its latest landing: where it landed, or why it has not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -527,28 +540,18 @@ fn ended(info: &BranchInfo) -> Result<(), Error> {
     match &info.status {
         BranchStatus::Ready | BranchStatus::NoChanges | BranchStatus::Merged { .. } => Ok(()),
         status => Err(Error::Harness(format!(
-            "{} stopped before it finished ({}); `by log {}` says why",
+            "{} stopped before it finished: it {}; `by log {}` says more",
             info.name,
-            status_word(status),
+            why(status),
             info.name
         ))),
     }
 }
 
-fn status_word(status: &BranchStatus) -> String {
-    match status {
-        BranchStatus::Failed { reason } => format!("failed: {reason}"),
-        BranchStatus::Blocked { reason } => format!("blocked: {reason}"),
-        BranchStatus::BudgetExceeded { limit } => format!("over its {limit} limit"),
-        BranchStatus::Interrupted => "interrupted".into(),
-        BranchStatus::Discarded { reason } => format!("discarded: {reason}"),
-        BranchStatus::Merged { .. } => "joined".into(),
-        BranchStatus::Ready => "finished, not joined".into(),
-        BranchStatus::NoChanges => "changed nothing".into(),
-        BranchStatus::Running => "running".into(),
-        BranchStatus::Waiting | BranchStatus::WaitingOnChildren => "waiting".into(),
-        BranchStatus::AwaitingPlanApproval => "waiting for plan approval".into(),
-    }
+/// Why a branch that did not end its turn stopped, or why it never started,
+/// in words that follow who ran it.
+fn why(status: &BranchStatus) -> String {
+    crate::operations::stop_text(status).unwrap_or_else(|| "has not finished".to_owned())
 }
 
 /// Plan `asked`, or return its recorded plan: a branch named after the
@@ -606,12 +609,13 @@ pub(crate) fn plan(
             .options(read_only.clone())
             .run()
             .inspect_err(|_| forget(yard, &spec.name))?,
-        // An earlier run was cut off while it planned.
+        // An earlier run was cut off while it planned, or before it kept the
+        // plan. What a turn that was cut off said may not be all of it.
         Some(_) => {
             let lead = yard.branch(&spec.name)?;
-            match answered(&lead, &spec) {
-                Ok(_) => lead,
-                Err(_) => lead.send(&prompt, crate::goal::send_options(&read_only))?,
+            match ended(lead.info()).is_ok() && answered(&lead, &spec).is_ok() {
+                true => lead,
+                false => lead.send(&prompt, crate::goal::send_options(&read_only))?,
             }
         }
     };
@@ -770,18 +774,29 @@ fn start(
     Ok(())
 }
 
-/// Wait until no piece runs or waits, and land those that are ready.
+/// Wait until no piece runs or can start, and land those that are ready.
 fn settle(yard: &Yard, name: &str, options: &TaskOptions) -> Result<(), Error> {
     for _ in 0..=crate::land::FIXES + 1 {
-        crate::delegation::wait_subtree(yard, name)?;
+        run_all(yard, name, options)?;
         // An earlier run's pieces were left ready, with no one to land them.
         if crate::land::pending_children(&yard.store(), name).is_empty() {
-            break;
+            return Ok(());
         }
         crate::land::settle(yard, name, Some(options));
     }
-    crate::delegation::wait_subtree(yard, name)?;
-    Ok(())
+    run_all(yard, name, options)
+}
+
+/// Wait for the pieces that run, starting any that can: an earlier run may
+/// have stopped before it did.
+fn run_all(yard: &Yard, name: &str, options: &TaskOptions) -> Result<(), Error> {
+    loop {
+        crate::delegation::wait_subtree(yard, name)?;
+        let pieces = yard.store().read(name)?.info.children;
+        if crate::graph::advance(yard, &pieces, Some(options))?.is_empty() {
+            return Ok(());
+        }
+    }
 }
 
 /// Change `name`'s record between its turns.
@@ -794,6 +809,17 @@ pub(crate) fn amend(
     change(&mut record);
     yard.store().write_fenced(&record, lease.fence())?;
     lease.release()
+}
+
+/// Record that `name` is ready: the joined result is right, though the
+/// lead's last turn stopped before it said so.
+fn made_ready(yard: &Yard, name: &str) -> Result<(), Error> {
+    if ended(&yard.store().read(name)?.info).is_ok() {
+        return Ok(());
+    }
+    let (mut record, lease) = crate::ops::hold(yard, name)?;
+    let before = std::mem::replace(&mut record.info.status, BranchStatus::Ready);
+    lease.finish(&crate::state::Ending::changed(&record, &before))
 }
 
 /// The check of `name`, run now on exactly what its branch holds.
@@ -824,45 +850,148 @@ pub(crate) fn failure(check: &AttemptCheck, argv: Option<&[String]>) -> Option<S
         _ => return None,
     };
     // The end of the output has the reason.
-    let from = output
-        .char_indices()
-        .rev()
-        .nth(OUTPUT_SHOWN - 1)
-        .map_or(0, |(at, _)| at);
     Some(format!(
         "`{command}` {said} on this branch:\n\n{}\n",
-        crate::untrusted::quote("the check's output", &output[from..])
+        crate::untrusted::quote("the check's output", end_of(output, OUTPUT_SHOWN))
     ))
 }
 
+/// The last `max` characters of `text`.
+fn end_of(text: &str, max: usize) -> &str {
+    let from = text.char_indices().rev().nth(max - 1);
+    &text[from.map_or(0, |(at, _)| at)..]
+}
+
+/// A piece the lead has to finish.
+struct Open<'a> {
+    piece: &'a SplitPiece,
+    report: &'a SplitPieceReport,
+    /// Where its agent worked.
+    folder: PathBuf,
+    /// What its agent had written and said, when it stopped before the end.
+    left: Option<LeftBehind>,
+}
+
+/// What an agent that stopped before it finished left behind.
+struct LeftBehind {
+    /// Why it stopped.
+    why: String,
+    /// The command that shows its work, and how much that is.
+    work: String,
+    /// The end of the last thing it said, which often says what is left to
+    /// do.
+    said: String,
+}
+
+/// What the agent of the piece `report` is about left behind; `None` when
+/// it ended its turn, or stopped with nothing written.
+fn left_behind(yard: &Yard, report: &SplitPieceReport) -> Result<Option<LeftBehind>, Error> {
+    let Some(why) = report.stopped.clone() else {
+        return Ok(None);
+    };
+    let store = yard.store();
+    let info = store.read(&report.branch)?.info;
+    let size = info.candidate.as_ref().map_or_else(String::new, |c| {
+        format!(
+            ": {} file{}, +{} -{}",
+            c.files_changed,
+            if c.files_changed == 1 { "" } else { "s" },
+            c.insertions,
+            c.deletions
+        )
+    });
+    Ok(Some(LeftBehind {
+        why,
+        work: format!(
+            "`git diff {} by/{}`{size}",
+            short(&info.base),
+            report.branch
+        ),
+        said: end_of(
+            &crate::delegation::last_message(&crate::record::read(&store, &report.branch)?),
+            SAID_SHOWN,
+        )
+        .to_owned(),
+    }))
+}
+
+fn short(commit: &str) -> &str {
+    &commit[..commit.len().min(10)]
+}
+
+/// What the lead is told to do about one piece.
+fn how_to_finish(open: &Open<'_>) -> String {
+    let SplitPieceReport {
+        branch,
+        status,
+        note,
+        joined,
+        ..
+    } = open.report;
+    let not_joined = format!(
+        "could not be joined{}. Merge that branch here (`git merge by/{branch}`) and resolve \
+         what conflicts",
+        note.as_ref().map(|n| format!(": {n}")).unwrap_or_default()
+    );
+    let Some(left) = &open.left else {
+        return match status {
+            BranchStatus::Ready => {
+                format!("Its work is on by/{branch} but {not_joined}, or do the piece again.")
+            }
+            BranchStatus::Failed { reason } if reason.contains(crate::engine::UNSAVED) => format!(
+                "What its agent wrote could not be committed ({reason}), and is in its folder \
+                 still: {}. Read it there first, keep what works and finish what is missing.",
+                open.folder.display()
+            ),
+            status => format!("Its agent did not do it: it {}. Do it.", why(status)),
+        };
+    };
+    let mut text = format!(
+        "Its agent stopped before it finished: it {}. {} Read what it wrote first ({}), keep what \
+         works and finish what is missing.",
+        left.why,
+        match joined {
+            true => "What it wrote is joined here already.".to_owned(),
+            false => format!("What it wrote is on by/{branch} but {not_joined}."),
+        },
+        left.work
+    );
+    if !left.said.is_empty() {
+        text.push_str(&format!(
+            "\n\nThe last thing it said:\n{}",
+            crate::untrusted::quote(&format!("the agent of {branch}"), &left.said)
+        ));
+    }
+    text
+}
+
 /// The prompt of a turn that finishes the joined work: the pieces the lead
-/// takes over, and what the check said.
+/// takes over, what the check said, and why the lead's last turn here
+/// stopped, if it did.
 fn finish_prompt(
     spec: &SplitSpec,
-    open: &[(&SplitPiece, &SplitPieceReport)],
+    open: &[Open<'_>],
     failed: Option<&str>,
+    stopped: Option<&str>,
 ) -> String {
     let mut text = format!(
         "{FINISH_HEADER}\nThe pieces you planned are joined in this branch, and you finish the \
          work here, in this worktree. You may change files now. Start no agents.\n"
     );
+    if let Some(why) = stopped {
+        text.push_str(&format!(
+            "\nYour last turn here stopped before you finished: it {why}. What you changed is still \
+             here: go on from it.\n"
+        ));
+    }
     if !open.is_empty() {
-        text.push_str("\n## Pieces to take over\n");
-        for (piece, report) in open {
-            let how = match (&report.status, &report.note) {
-                (BranchStatus::Ready, note) => format!(
-                    "Its work is on by/{} but could not be joined{}. Merge that branch here \
-                     (`git merge by/{}`) and resolve what conflicts, or do the piece again.",
-                    report.branch,
-                    note.as_ref().map(|n| format!(": {n}")).unwrap_or_default(),
-                    report.branch
-                ),
-                (status, _) => format!("Its agent did not do it ({}). Do it.", status_word(status)),
-            };
+        text.push_str("\n## Pieces to finish\n");
+        for open in open {
             text.push_str(&format!(
-                "\n### {}\n{how}\n\n{}\n",
-                piece.name,
-                piece.prompt.trim()
+                "\n### {}\n{}\n\nWhat it was asked to do:\n{}\n",
+                open.piece.name,
+                how_to_finish(open),
+                open.piece.prompt.trim()
             ));
         }
     }
@@ -894,18 +1023,116 @@ fn piece_reports(
                 branch: record.info.name.clone(),
                 harness: record.info.harness.clone(),
                 joined: matches!(record.info.status, BranchStatus::Merged { .. }),
-                status: record.info.status,
                 taken_over: spec.taken_over.contains(&piece.name),
+                stopped: crate::land::unfinished(&record).map(str::to_owned),
+                status: record.info.status,
                 note: record.landing.and_then(|l| l.note),
             })
         })
         .collect()
 }
 
-/// Whether the lead has to finish `piece`: its work is not in the lead's
-/// branch, and there was some to do.
+/// Whether `piece` is still to be finished: its work is not in the lead's
+/// branch, or its agent stopped before the end of it, and there was some to
+/// do.
 fn unfinished(piece: &SplitPieceReport) -> bool {
-    !piece.joined && !piece.taken_over && piece.status != BranchStatus::NoChanges
+    !piece.taken_over
+        && (!piece.joined || piece.stopped.is_some())
+        && piece.status != BranchStatus::NoChanges
+}
+
+/// The pieces the lead finishes now: every unfinished one but those that
+/// never started because they wait for one of these. They start once it is
+/// finished ([`release`]).
+fn open_now<'a>(
+    plan: &'a SplitPlan,
+    reports: &'a [SplitPieceReport],
+) -> Vec<(&'a SplitPiece, &'a SplitPieceReport)> {
+    let open: Vec<_> = plan
+        .pieces
+        .iter()
+        .zip(reports)
+        .filter(|(_, report)| unfinished(report))
+        .collect();
+    let is_open = |name: &String| open.iter().any(|(piece, _)| piece.name == *name);
+    open.iter()
+        .filter(|(piece, report)| {
+            !crate::graph::unstarted(&report.status) || !piece.depends_on.iter().any(is_open)
+        })
+        .copied()
+        .collect()
+}
+
+/// Whether a branch stopped at a limit that each of its turns has anew: the
+/// clock, or one of the harness's own. What it spent and how many turns it
+/// ran count on.
+fn next_turn_has_its_own(status: &BranchStatus) -> bool {
+    matches!(status, BranchStatus::BudgetExceeded { limit }
+        if limit == "max_duration" || limit.starts_with("harness "))
+}
+
+/// Join what the pieces left to join: what the agents that stopped before
+/// they finished had written, so the lead goes on from it instead of doing
+/// it again, and the finished work that did not land, because the lead had
+/// stopped or something failed for the moment.
+fn join_left(yard: &Yard, spec: &SplitSpec, plan: &SplitPlan) -> Result<(), Error> {
+    let mut found = Vec::new();
+    for piece in &plan.pieces {
+        if spec.taken_over.contains(&piece.name) {
+            continue;
+        }
+        let record = yard.store().read(&spec.branch_of(&piece.name))?;
+        let ended =
+            crate::land::stopped(&record).is_some() || record.info.status == BranchStatus::Ready;
+        if ended && record.info.candidate.is_some() {
+            found.push(record.info.name);
+        }
+    }
+    match found.is_empty() {
+        true => Ok(()),
+        false => crate::land::join(yard, &spec.name, &found),
+    }
+}
+
+/// Start the pieces that waited for one the lead has finished: its work is
+/// in the lead's branch, where they start from. True when one started.
+fn release(yard: &Yard, spec: &SplitSpec, options: &TaskOptions) -> Result<bool, Error> {
+    let store = yard.store();
+    let unstarted = |name: &str| -> Result<bool, Error> {
+        Ok(crate::graph::unstarted(&store.read(name)?.info.status))
+    };
+    let done: BTreeSet<String> = spec.taken_over.iter().map(|p| spec.branch_of(p)).collect();
+    let mut waited = Vec::new();
+    for edge in store.graph().dependencies(&spec.name)? {
+        if done.contains(&edge.prerequisite)
+            && !done.contains(&edge.dependent)
+            && unstarted(&edge.dependent)?
+        {
+            waited.push(DependencyRef {
+                dependent: edge.dependent,
+                prerequisite: edge.prerequisite,
+            });
+        }
+    }
+    if waited.is_empty() {
+        return Ok(false);
+    }
+    let delegate = yard.branch(&spec.name)?.delegate(options.clone())?;
+    let edits: Vec<GraphEdit> = waited
+        .iter()
+        .cloned()
+        .map(GraphEdit::RemoveDependency)
+        .collect();
+    for some in edits.chunks(crate::MAX_EDITS) {
+        let revision = delegate.graph(&spec.name)?.revision;
+        delegate.apply_graph(some.to_vec(), revision)?;
+    }
+    for edge in &waited {
+        if !unstarted(&edge.dependent)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Do the planned split `name`: start its pieces, land them, check the
@@ -938,37 +1165,61 @@ pub(crate) fn run(yard: &Yard, name: &str, options: &TaskOptions) -> Result<Spli
         })?;
     }
     let mut turns = 0;
+    // Turns since the last piece ended: one that starts late has its own.
+    let mut tries = 0;
+    // The lead's last turn here stopped, and one more would stop as well. An
+    // earlier run's says nothing about this one.
+    let mut stuck = false;
     loop {
+        join_left(yard, &spec, &plan)?;
+        if release(yard, &spec, &options)? {
+            settle(yard, name, &options)?;
+            tries = 0;
+            continue;
+        }
         let pieces = piece_reports(yard, &spec, &plan)?;
-        let open: Vec<(&SplitPiece, &SplitPieceReport)> = plan
-            .pieces
-            .iter()
-            .zip(&pieces)
-            .filter(|(_, report)| unfinished(report))
-            .collect();
+        let open = open_now(&plan, &pieces);
         let check = match open.is_empty() {
             true => checked(yard, name)?,
             // It would fail for what is missing.
             false => AttemptCheck::NotRun,
         };
         let done = open.is_empty() && passes(&check);
-        let lead = yard.branch(name)?;
-        let stuck = ended(lead.info()).is_err();
-        // Nothing to check: the pieces changed nothing, and no turn helps.
-        if done || stuck || turns == FIXES || matches!(check, AttemptCheck::NoCandidate) {
-            return report(yard, lead, pieces, check, done && !stuck, turns);
+        if done {
+            made_ready(yard, name)?;
         }
+        let lead = yard.branch(name)?;
+        // Nothing to check: the pieces changed nothing, and no turn helps.
+        if done || stuck || tries == FIXES || matches!(check, AttemptCheck::NoCandidate) {
+            return report(yard, lead, pieces, check, done, turns);
+        }
+        let mut told = Vec::new();
+        for (piece, report) in &open {
+            told.push(Open {
+                piece,
+                report,
+                folder: yard.store().read(&report.branch)?.info.worktree,
+                left: left_behind(yard, report)?,
+            });
+        }
+        let stopped = ended(lead.info())
+            .is_err()
+            .then(|| why(&lead.info().status));
         let prompt = finish_prompt(
             &spec,
-            &open,
+            &told,
             failure(&check, spec.check.as_deref()).as_deref(),
+            stopped.as_deref(),
         );
         let taken: Vec<String> = open.iter().map(|(piece, _)| piece.name.clone()).collect();
         turns += 1;
+        tries += 1;
         let lead = lead.send(&prompt, options.clone())?;
+        let finished = ended(lead.info()).is_ok();
+        stuck = !finished && !next_turn_has_its_own(&lead.info().status);
         // Theirs only once the turn that was told of them ended: a run cut
         // off before that tells it again.
-        if ended(lead.info()).is_ok() && !taken.is_empty() {
+        if finished && !taken.is_empty() {
             spec.taken_over.extend(taken);
             save(yard, &spec)?;
         }

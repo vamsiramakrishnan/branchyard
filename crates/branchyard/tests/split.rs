@@ -182,6 +182,216 @@ fn the_lead_takes_over_a_piece_whose_agent_failed() {
     assert!(!asked.contains("### service"), "{asked}");
 }
 
+/// What the fake agent's own limit did to a turn.
+const CUT: &str = "reached a limit of its harness (max_tokens)";
+
+/// `file` as `branch` holds it.
+fn on(f: &Fixture, branch: &str, file: &str) -> String {
+    f.git(&["show", &format!("by/{branch}:{file}")])
+}
+
+#[test]
+fn the_lead_goes_on_from_what_an_agent_wrote_before_its_limit_stopped_it() {
+    let f = Fixture::new();
+    let pieces = r#"[
+      {"name": "service", "prompt": "WRITE service.txt=service"},
+      {"name": "button", "prompt": "LIMIT WRITE button.txt=half", "owns": ["button.txt"]},
+      {"name": "help", "prompt": "LIMIT WRITE help.txt=half"}]"#;
+    // It finishes them only if the halves are there to finish.
+    let finish = "SH grep -q half button.txt && echo whole > button.txt\n\
+                  SH grep -q half help.txt && echo whole > help.txt";
+    let opts = options(&f, &plan(pieces), "", finish);
+    f.yard
+        .plan_split(
+            spec("test -f service.txt && grep whole button.txt && grep whole help.txt"),
+            &opts,
+        )
+        .unwrap();
+    let report = f.yard.run_split("export", &opts).unwrap();
+    assert!(report.done, "{report:?}");
+    assert_eq!(report.finishing_turns, 1);
+    assert_eq!(report.pieces[0].stopped, None);
+    for piece in &report.pieces[1..] {
+        assert!(piece.joined && piece.taken_over, "{piece:?}");
+        assert_eq!(piece.stopped.as_deref(), Some(CUT));
+    }
+    let asked = prompts(&f, "export").pop().unwrap();
+    for said in [
+        "### button",
+        "### help",
+        &format!("stopped before it finished: it {CUT}."),
+        "joined here already",
+        "by/export-button`: 1 file, +1 -0)",
+        "wrote button.txt",
+    ] {
+        assert!(asked.contains(said), "{said:?} is not in {asked}");
+    }
+    assert!(!asked.contains("did not do it"), "{asked}");
+    assert!(!asked.contains("### service"), "{asked}");
+    // The command it is given shows the agent's work, and nothing else.
+    let command = asked.split("`git diff ").nth(1).unwrap();
+    let range: Vec<&str> = command.split('`').next().unwrap().split(' ').collect();
+    let shown = f.git(&["diff", range[0], range[1]]);
+    assert!(shown.contains("+half") && !shown.contains("service"));
+
+    // Asked again, nothing is left to do.
+    let again = f.yard.run_split("export", &opts).unwrap();
+    assert!(again.done && again.finishing_turns == 0, "{again:?}");
+}
+
+#[test]
+fn an_agent_that_wrote_nothing_before_its_limit_leaves_the_piece_to_the_lead() {
+    let f = Fixture::new();
+    let pieces = r#"[
+      {"name": "service", "prompt": "WRITE service.txt=service"},
+      {"name": "button", "prompt": "LIMIT"}]"#;
+    let opts = options(&f, &plan(pieces), "", "WRITE button.txt=by-the-lead");
+    f.yard
+        .plan_split(spec("test -f button.txt"), &opts)
+        .unwrap();
+    let report = f.yard.run_split("export", &opts).unwrap();
+    assert!(report.done, "{report:?}");
+    let button = &report.pieces[1];
+    assert!(button.taken_over && !button.joined, "{button:?}");
+    assert_eq!(button.stopped, None);
+    let asked = prompts(&f, "export").pop().unwrap();
+    assert!(
+        asked.contains(&format!("did not do it: it {CUT}. Do it.")),
+        "{asked}"
+    );
+}
+
+#[test]
+fn a_piece_that_waits_for_a_cut_off_one_starts_once_the_lead_has_finished_it() {
+    let f = Fixture::new();
+    // `page` needs the whole of `api`, and `docs` needs `page`.
+    let pieces = r#"[
+      {"name": "api", "prompt": "LIMIT WRITE api.txt=half"},
+      {"name": "page", "prompt": "SH grep -q whole api.txt && echo page > page.txt",
+       "depends_on": ["api"]},
+      {"name": "docs", "prompt": "SH grep -q page page.txt && echo docs > docs.txt",
+       "depends_on": ["page", "api"]}]"#;
+    let opts = options(&f, &plan(pieces), "", "WRITE api.txt=whole");
+    f.yard.plan_split(spec("test -f docs.txt"), &opts).unwrap();
+    let report = f.yard.run_split("export", &opts).unwrap();
+    assert!(report.done, "{report:?}");
+    assert_eq!(report.finishing_turns, 1);
+    assert!(report.pieces[0].taken_over);
+    for piece in &report.pieces[1..] {
+        assert!(piece.joined && !piece.taken_over, "{piece:?}");
+    }
+    let asked = prompts(&f, "export").pop().unwrap();
+    assert!(!asked.contains("### page"), "{asked}");
+    assert!(!asked.contains("### docs"), "{asked}");
+}
+
+#[test]
+fn cut_off_work_that_cannot_join_stays_on_its_branch_and_the_lead_hears_why() {
+    let f = Fixture::new();
+    let pieces = r#"[
+      {"name": "first", "prompt": "WRITE both.txt=first"},
+      {"name": "clash", "prompt": "LIMIT WRITE both.txt=clash"},
+      {"name": "stray", "prompt": "LIMIT WRITE mine.txt=mine WRITE yours.txt=stray",
+       "owns": ["mine.txt"]},
+      {"name": "fits", "prompt": "LIMIT WRITE fits.txt=half"}]"#;
+    let finish = "SH grep -q half fits.txt && echo whole > fits.txt";
+    let opts = options(&f, &plan(pieces), "", finish);
+    f.yard
+        .plan_split(spec("grep whole fits.txt"), &opts)
+        .unwrap();
+    let report = f.yard.run_split("export", &opts).unwrap();
+    assert!(report.done, "{report:?}");
+    let [first, clash, stray, fits] = report.pieces.as_slice() else {
+        panic!("{report:?}");
+    };
+    // One that cannot join keeps none of the others out.
+    assert!(first.joined && fits.joined, "{report:?}");
+    assert!(!clash.joined && !stray.joined, "{report:?}");
+    assert_eq!(on(&f, "export-clash", "both.txt"), "clash\n");
+    let asked = prompts(&f, "export").pop().unwrap();
+    for said in [
+        "on by/export-clash but could not be joined: it conflicts with by/export in both.txt. \
+         Merge that branch here (`git merge by/export-clash`)",
+        "on by/export-stray but could not be joined: it changes yours.txt outside the paths it \
+         owns (mine.txt)",
+    ] {
+        assert!(asked.contains(said), "{said:?} is not in {asked}");
+    }
+}
+
+#[test]
+fn a_lead_that_stopped_goes_on_and_still_knows_which_piece_is_half_done() {
+    let f = Fixture::new();
+    let pieces = r#"[
+      {"name": "service", "prompt": "WRITE service.txt=service"},
+      {"name": "button", "prompt": "LIMIT WRITE button.txt=half"}]"#;
+    let opts = options(&f, &plan(pieces), "", "EXIT");
+    f.yard
+        .plan_split(spec("grep whole button.txt"), &opts)
+        .unwrap();
+    // The lead's agent dies once the half is joined, and no turn follows.
+    let report = f.yard.run_split("export", &opts).unwrap();
+    assert!(!report.done, "{report:?}");
+    assert_eq!(report.finishing_turns, 1);
+    let button = &report.pieces[1];
+    assert!(button.joined && !button.taken_over, "{button:?}");
+    assert_eq!(button.stopped.as_deref(), Some(CUT));
+    assert_eq!(on(&f, "export", "button.txt"), "half\n");
+
+    // The next run goes on from there. Its first turn reaches a limit of its
+    // own with part of the work done, and the second has a fresh one.
+    let script = f.dir.join("finish");
+    let last = f.dir.join("last");
+    fs::write(
+        &last,
+        "SH grep -q most button.txt && echo whole > button.txt",
+    )
+    .unwrap();
+    fs::write(
+        &script,
+        format!(
+            "LIMIT\nSH grep -q half button.txt && echo most > button.txt\nSH cp {} {}",
+            last.display(),
+            script.display()
+        ),
+    )
+    .unwrap();
+    let report = f.yard.run_split("export", &opts).unwrap();
+    assert!(report.done, "{report:?}");
+    assert_eq!(report.finishing_turns, 2);
+    let asked = prompts(&f, "export");
+    for turn in &asked[asked.len() - 2..] {
+        assert!(turn.contains("### button"), "{turn}");
+        assert!(turn.contains("joined here already"), "{turn}");
+        assert!(turn.contains("Your last turn here stopped"), "{turn}");
+    }
+}
+
+#[test]
+fn a_piece_that_finished_later_is_no_longer_a_half_done_one() {
+    let f = Fixture::new();
+    let pieces = r#"[{"name": "button", "prompt": "LIMIT WRITE button.txt=half"}]"#;
+    let opts = options(&f, &plan(pieces), "", "EXIT");
+    f.yard
+        .plan_split(spec("grep whole button.txt"), &opts)
+        .unwrap();
+    assert!(!f.yard.run_split("export", &opts).unwrap().done);
+    // Someone lets its own agent finish, and the lead has nothing to do.
+    f.yard
+        .branch("export-button")
+        .unwrap()
+        .send("WRITE button.txt=whole", f.options())
+        .unwrap();
+    let report = f.yard.run_split("export", &opts).unwrap();
+    assert!(report.done, "{report:?}");
+    assert_eq!(report.finishing_turns, 0);
+    let button = &report.pieces[0];
+    assert!(button.joined && button.stopped.is_none(), "{button:?}");
+    // The branch says so too, though its last turn failed.
+    assert_eq!(report.lead.status, BranchStatus::Ready);
+    common::assert_no_drift(&f.yard);
+}
+
 #[test]
 fn a_check_that_fails_on_the_joined_result_goes_back_to_the_lead_twice() {
     let f = Fixture::new();

@@ -319,7 +319,7 @@ pub use knowledge::{
     KnowledgeStatus, NewKnowledge, DEFAULT_BUDGET_TOKENS as KNOWLEDGE_DEFAULT_BUDGET_TOKENS,
     TEXT_MAX as KNOWLEDGE_TEXT_MAX,
 };
-pub use land::{Landing, FIXES as LAND_FIXES};
+pub use land::{Landing, Unfinished, FIXES as LAND_FIXES};
 pub use lifecycle::{Parked, Resting};
 pub use liveness::{Liveness, LivenessState};
 pub use map::{

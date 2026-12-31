@@ -1045,7 +1045,7 @@ mod untrusted_framing_tests {
             left: true,
             fixes: 2,
             note: Some(forged.to_owned()),
-            reviewed: None,
+            ..crate::Landing::default()
         });
 
         store.backend().write(&parent, None).unwrap();

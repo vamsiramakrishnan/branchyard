@@ -33,6 +33,12 @@
 //! fails on them together are left for the parent at once, since nothing
 //! says which of them is at fault.
 //!
+//! A child whose agent stopped before it finished (at a limit, failed,
+//! interrupted, or cut off with its engine: [`half_done`]) does not land:
+//! its parent hears what it left behind ([`wake_lines`]). `by split`, which
+//! gives such a piece to its lead to finish, joins what the agent had
+//! written first ([`join`]).
+//!
 //! The parent's lease is held while its children land, so no turn or wake
 //! starts and nothing settles it in between. Whoever looks at the parent
 //! next ([`crate::wake::look`]) lands what is ready first, then wakes it if
@@ -46,7 +52,7 @@ use crate::delegation::Delegate;
 use crate::projection::lock;
 use crate::record::Recorder;
 use crate::review::Verdict;
-use crate::state::{Ending, Record, Store};
+use crate::state::{Ending, Lease, Record, Store};
 use crate::{git, Activity, BranchStatus, CandidateInfo, Error, TaskOptions, Yard};
 
 /// Turns the engine sends one child to make its work land before it leaves
@@ -78,6 +84,22 @@ pub struct Landing {
     /// until its work changes (`crate::review`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed: Option<String>,
+    /// Its agent stopped before it finished, and its parent joins what it
+    /// had written and finishes it. What waits for this branch goes on
+    /// waiting meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<Unfinished>,
+}
+
+/// How a child's agent stopped before it finished.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unfinished {
+    /// Why, in words that follow it: `ran out of money (--budget-usd)`.
+    pub why: String,
+    /// The turn that stopped. A branch that ran again since is judged by how
+    /// that later turn ended.
+    pub turn: u32,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -96,7 +118,35 @@ pub(crate) fn pending(record: &Record) -> bool {
     wanted(record)
         && record.info.status == BranchStatus::Ready
         && record.info.candidate.is_some()
+        && !half_done(record)
         && !record.landing.as_ref().is_some_and(|landing| landing.left)
+}
+
+/// Whether an engine stopped during `record`'s last turn. Recovery leaves it
+/// `ready` with what the turn had written, which may be half of it: it does
+/// not land until its prompt has run again, or its parent takes it as it is.
+pub(crate) fn half_done(record: &Record) -> bool {
+    record.retry.is_some()
+}
+
+/// Why `record`'s agent stopped before it finished, if it did: in its last
+/// turn, however recovery left it.
+pub(crate) fn stopped(record: &Record) -> Option<String> {
+    use crate::operations::stop_text;
+    match &record.info.status {
+        status @ (BranchStatus::BudgetExceeded { .. }
+        | BranchStatus::Interrupted
+        | BranchStatus::Failed { .. }) => stop_text(status),
+        _ if half_done(record) => stop_text(&BranchStatus::Interrupted),
+        _ => None,
+    }
+}
+
+/// Why the agent of `record` stopped before it finished the work that its
+/// parent joins and finishes ([`join`]). No longer so once it ran again.
+pub(crate) fn unfinished(record: &Record) -> Option<&str> {
+    let stop = record.landing.as_ref()?.unfinished.as_ref()?;
+    (stop.turn == record.info.turns).then_some(stop.why.as_str())
 }
 
 /// Whether `record` is idle with its turn ended (`ready` or `no_changes`),
@@ -185,25 +235,131 @@ fn sweep(yard: &Yard, parent: &str, given: Option<&TaskOptions>) -> Result<bool,
         return Ok(false);
     }
     let landed = land(yard, &held, given);
-    // Its branch moved: its candidate is what its branch now holds, so it
-    // is truthful whether it is woken or settles as its turn ended.
-    let moved = match refreshed(yard, &held) {
-        Ok(moved) => moved,
+    let_go(yard, &held, lease)?;
+    landed
+}
+
+/// End the hold on `held`, whose branch its children may have moved: its
+/// candidate is what its branch now holds, so it is truthful whether it is
+/// woken or settles as its turn ended.
+fn let_go(yard: &Yard, held: &Record, lease: Lease) -> Result<(), Error> {
+    match refreshed(yard, held) {
+        // An idle branch that had nothing to integrate has now.
+        Ok(Some((record, candidate))) => lease.finish(
+            &Ending::changed(&record, &held.info.status).after(Activity::Snapshot(candidate)),
+        ),
+        Ok(None) => lease.release(),
         Err(error) => {
             lease.release()?;
-            return Err(error);
+            Err(error)
+        }
+    }
+}
+
+/// Join `names`, children of `parent`, whatever the parent's state and
+/// theirs: work an agent left unfinished, which the parent goes on from,
+/// and finished work that did not land because the parent had stopped. All
+/// at once, else each alone, so one that cannot be joined (it conflicts, or
+/// changed paths it does not own) keeps none of the others out; its landing
+/// says why, and its work stays on its branch.
+///
+/// That a child is unfinished is on its record before its work is in the
+/// parent's branch: an engine that stops in between leaves none that looks
+/// done, and nothing that waits for it starts from half of it.
+pub(crate) fn join(yard: &Yard, parent: &str, names: &[String]) -> Result<(), Error> {
+    for name in names {
+        let record = yard.store().read(name)?;
+        if let Some(why) = stopped(&record) {
+            let turn = record.info.turns;
+            update_landing(yard, name, |l| {
+                l.unfinished = Some(Unfinished { why, turn })
+            })?;
+        }
+    }
+    let (held, lease) = crate::ops::hold(yard, parent)?;
+    let joined = join_each(yard, &held, names);
+    let_go(yard, &held, lease)?;
+    joined
+}
+
+fn join_each(yard: &Yard, parent: &Record, names: &[String]) -> Result<(), Error> {
+    let store = yard.store();
+    let target = &parent.info.git_branch;
+    let mut joined = Vec::new();
+    let mut refused = Vec::new();
+    match crate::integrate::merge_many(yard, names, target) {
+        Ok(merged) => joined = merged.branches,
+        Err(_) => {
+            for name in names {
+                match crate::integrate::merge_many(yard, std::slice::from_ref(name), target) {
+                    Ok(merged) => joined.extend(merged.branches),
+                    Err(error) => refused.push((name, unjoined(yard, target, name, error)?)),
+                }
+            }
+        }
+    }
+    for merged in joined {
+        let short = &merged.commit[..merged.commit.len().min(10)];
+        let text = match unfinished(&store.read(&merged.branch)?) {
+            None => format!("landed in {target} at {short}"),
+            Some(_) => format!("joined, unfinished, in {target} at {short}"),
+        };
+        update_landing(yard, &merged.branch, |l| {
+            l.note = Some(text.clone());
+            l.left = false;
+        })?;
+        note(&store, &parent.info.name, &merged.branch, text, false);
+    }
+    for (name, why) in refused {
+        leave(yard, parent, &store.read(name)?, why)?;
+    }
+    Ok(())
+}
+
+/// Why `name`'s work could not be joined in `target`, in one line.
+fn unjoined(yard: &Yard, target: &str, name: &str, error: Error) -> Result<String, Error> {
+    let files = match error {
+        Error::Conflict { files } | Error::ConflictBetween { files, .. } => files,
+        other => {
+            let head = head_of(yard, target)?;
+            return Ok(
+                match strayed(yard, &yard.store().read(name)?, &head, &[])? {
+                    Some(outside) => outside.reason(target),
+                    None => other.to_string(),
+                },
+            );
         }
     };
-    match moved {
-        Some((record, candidate)) => {
-            // An idle branch that had nothing to integrate has now.
-            lease.finish(
-                &Ending::changed(&record, &held.info.status).after(Activity::Snapshot(candidate)),
-            )?;
-        }
-        None => lease.release()?,
-    }
-    landed
+    let conflict = Fix::Conflict {
+        files,
+        against: Vec::new(),
+    };
+    Ok(conflict.reason(target))
+}
+
+fn head_of(yard: &Yard, target: &str) -> Result<String, Error> {
+    git::local_branch(yard.root(), target)?
+        .ok_or_else(|| Error::Git(format!("{target} is missing")))
+}
+
+/// What `child` changed outside the paths it owns, compared with `head` of
+/// its parent's branch and with the candidates merged before it, `earlier`.
+fn strayed(
+    yard: &Yard,
+    child: &Record,
+    head: &str,
+    earlier: &[String],
+) -> Result<Option<Fix>, Error> {
+    let Some(candidate) = &child.info.candidate else {
+        return Ok(None);
+    };
+    let chain = crate::scope::chain(&yard.store(), child)?;
+    let base = &child.info.base;
+    let paths = crate::scope::outside(yard, &chain, base, &candidate.commit, head, earlier)?;
+    Ok((!paths.is_empty()).then(|| Fix::Scope {
+        paths,
+        scope: crate::scope::describe(&chain),
+    }))
 }
 
 /// Land each batch of `parent`'s children that is ready; see [`sweep`].
@@ -227,33 +383,14 @@ fn land(yard: &Yard, parent: &Record, given: Option<&TaskOptions>) -> Result<boo
         // siblings' candidates in the same batch are excluded so a sibling
         // that merged an earlier sibling to resolve a conflict is not
         // blamed for that sibling's files.
-        let target_head = git::local_branch(yard.root(), &parent.info.git_branch)?
-            .ok_or_else(|| Error::Git(format!("{} is missing", parent.info.git_branch)))?;
+        let target_head = head_of(yard, &parent.info.git_branch)?;
         let mut strays = Vec::new();
         let mut earlier: Vec<String> = Vec::new();
         for child in &batch {
-            let Some(candidate) = &child.info.candidate else {
-                continue;
-            };
-            let chain = crate::scope::chain(&store, child)?;
-            let outside = crate::scope::outside(
-                yard,
-                &chain,
-                &child.info.base,
-                &candidate.commit,
-                &target_head,
-                &earlier,
-            )?;
-            if !outside.is_empty() {
-                strays.push((
-                    *child,
-                    Fix::Scope {
-                        paths: outside,
-                        scope: crate::scope::describe(&chain),
-                    },
-                ));
+            if let Some(why) = strayed(yard, child, &target_head, &earlier)? {
+                strays.push((*child, why));
             }
-            earlier.push(candidate.commit.clone());
+            earlier.extend(child.info.candidate.iter().map(|c| c.commit.clone()));
         }
         if !strays.is_empty() {
             for (child, why) in strays {
@@ -1070,12 +1207,22 @@ pub(crate) fn wake_lines(store: &Store, parent: &Record, waited: &[String]) -> O
         match (&record.info.status, &record.landing) {
             (BranchStatus::Merged { .. }, _) => landed.push(child.clone()),
             (_, Some(landing)) if landing.left => left.push(format!("{child} ({note})")),
-            (status, _) if *status == BranchStatus::Ready => {
+            (status, _) if *status == BranchStatus::Ready && !half_done(&record) => {
                 waiting.push(format!("{child} (ready, not landed yet)"))
             }
             (status, _) => waiting.push(format!(
-                "{child} ({}, nothing to land)",
-                crate::wake::status_text(status)
+                "{child} ({}, {})",
+                match half_done(&record) {
+                    true => "cut off when its engine stopped".to_owned(),
+                    false => crate::wake::status_text(status),
+                },
+                match &record.info.candidate {
+                    Some(_) => format!(
+                        "what it had written is on {}: integrate it, or send it a turn to finish",
+                        record.info.git_branch
+                    ),
+                    None => "nothing to land".to_owned(),
+                }
             )),
         }
     }

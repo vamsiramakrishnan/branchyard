@@ -6,7 +6,9 @@
 
 use std::path::PathBuf;
 
-use branchyard::{AttemptCheck, SplitReport, SplitSpec, TaskOptions, Yard};
+use branchyard::{
+    AttemptCheck, BranchStatus, SplitPieceReport, SplitReport, SplitSpec, TaskOptions, Yard,
+};
 use serde_json::{json, Value};
 
 use crate::args::{CombineArgs, Permissions, SplitAction, SplitArgs, TaskArgs};
@@ -280,6 +282,35 @@ fn next_lines(branch: &str, done: bool, resume: Option<String>) -> String {
     }
 }
 
+/// What became of a piece, for the closing table.
+fn outcome(piece: &SplitPieceReport) -> (String, Tone) {
+    let agent = piece
+        .stopped
+        .as_deref()
+        .map(|why| format!("its agent {why}"));
+    match (piece.taken_over, agent) {
+        (true, Some(agent)) => (format!("finished by the lead: {agent}"), Tone::Green),
+        (false, Some(agent)) => {
+            let work = match piece.joined {
+                true => "joined".to_owned(),
+                false => format!("on by/{}", piece.branch),
+            };
+            let said = format!("not finished: {agent}; what it wrote is {work}");
+            (said, Tone::Red)
+        }
+        (true, None) if !piece.joined => ("done by the lead".to_owned(), Tone::Green),
+        _ if piece.joined => ("joined".to_owned(), Tone::Green),
+        _ => match &piece.status {
+            BranchStatus::NoChanges => ("changed nothing".to_owned(), Tone::Dim),
+            BranchStatus::Ready => {
+                let why = piece.note.as_deref().unwrap_or("it did not land");
+                (format!("not joined: {why}"), Tone::Red)
+            }
+            status => (render::status_text(status).0, Tone::Red),
+        },
+    }
+}
+
 fn finish(report: &SplitReport, style: Style, json: bool) -> Outcome {
     let name = &report.lead.name;
     if json {
@@ -296,21 +327,7 @@ fn finish(report: &SplitReport, style: Style, json: bool) -> Outcome {
             .pieces
             .iter()
             .map(|piece| {
-                let (said, tone) = match (piece.joined, piece.taken_over, &piece.status) {
-                    (true, ..) => ("joined".to_owned(), Tone::Green),
-                    (_, true, _) => ("done by the lead".to_owned(), Tone::Green),
-                    (_, _, branchyard::BranchStatus::NoChanges) => {
-                        ("changed nothing".to_owned(), Tone::Dim)
-                    }
-                    (_, _, branchyard::BranchStatus::Ready) => (
-                        format!(
-                            "not joined: {}",
-                            piece.note.as_deref().unwrap_or("it did not land")
-                        ),
-                        Tone::Red,
-                    ),
-                    (_, _, status) => (render::status_text(status).0, Tone::Red),
-                };
+                let (said, tone) = outcome(piece);
                 vec![
                     Cell::plain(piece.name.clone()),
                     Cell::plain(piece.harness.clone()),
@@ -331,9 +348,11 @@ fn finish(report: &SplitReport, style: Style, json: bool) -> Outcome {
             .cost_usd
             .map(|usd| format!(" ({} reported)", render::usd(usd)))
             .unwrap_or_default();
-        let what = match report.done {
-            true => "one change, ready to merge",
-            false => "not finished",
+        let stopped = branchyard::operations::stop_text(&report.lead.status);
+        let what = match (report.done, stopped) {
+            (true, _) => "one change, ready to merge".to_owned(),
+            (false, None) => "not finished".to_owned(),
+            (false, Some(why)) => format!("not finished: the lead {why}"),
         };
         print(&format!(
             "\n{table}\n{name}: {what}; {}{cost}\n{}\n{}",

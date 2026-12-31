@@ -1153,6 +1153,39 @@ pub fn limit_text(limit: &str) -> String {
     }
 }
 
+/// Why a branch's turn did not end on its own, in words that follow who ran
+/// it: its agent `ran out of money (--budget-usd)`. `None` when it did end,
+/// or has not yet.
+pub fn stop_text(status: &crate::BranchStatus) -> Option<String> {
+    use crate::BranchStatus as S;
+    Some(match status {
+        S::BudgetExceeded { limit } => {
+            let flag = |what: &str| match LIMIT_FLAGS.iter().find(|(name, _)| name == limit) {
+                Some((_, flag)) => format!("{what} ({flag})"),
+                None => what.to_owned(),
+            };
+            match (limit.as_str(), limit.strip_prefix("harness ")) {
+                ("max_usd", _) => flag("ran out of money"),
+                ("max_duration", _) => flag("ran out of time"),
+                ("max_turns", _) => flag("used up its turns"),
+                (_, Some(own)) => format!("reached a limit of its harness ({own})"),
+                (other, None) => format!("reached its {other} limit"),
+            }
+        }
+        S::Failed { reason } => format!("failed: {reason}"),
+        S::Interrupted => "was interrupted".to_owned(),
+        S::Blocked { reason } => format!("was blocked: {reason}"),
+        S::Discarded { reason } => format!("was discarded: {reason}"),
+        S::Running
+        | S::Ready
+        | S::NoChanges
+        | S::Merged { .. }
+        | S::Waiting
+        | S::WaitingOnChildren
+        | S::AwaitingPlanApproval => return None,
+    })
+}
+
 /// Who did something, after a verb: `by alice` for a person, a branch or a
 /// server's principal, and ``with `by cancel` `` for one of `by`'s own
 /// command lines, which the CLI names as the one who asked ("cancelled by
@@ -1454,6 +1487,24 @@ mod tests {
     fn limits_name_their_flags() {
         assert_eq!(limit_text("max_usd"), "max_usd (--budget-usd)");
         assert_eq!(limit_text("other"), "other");
+        let over = |limit: &str| {
+            stop_text(&crate::BranchStatus::BudgetExceeded {
+                limit: limit.into(),
+            })
+        };
+        for (limit, said) in [
+            ("max_usd", "ran out of money (--budget-usd)"),
+            ("max_duration", "ran out of time (--max-minutes)"),
+            ("max_turns", "used up its turns (--max-turns)"),
+            (
+                "harness max_tokens",
+                "reached a limit of its harness (max_tokens)",
+            ),
+            ("other", "reached its other limit"),
+        ] {
+            assert_eq!(over(limit).as_deref(), Some(said));
+        }
+        assert_eq!(stop_text(&crate::BranchStatus::Ready), None);
         assert_eq!(by_tool("integrate").unwrap().name, "integrate");
     }
 

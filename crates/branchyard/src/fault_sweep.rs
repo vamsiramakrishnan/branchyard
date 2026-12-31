@@ -38,6 +38,7 @@ use crate::{Activity, BranchStatus, Error, PlanActivity, PlanPhase, Policy, Task
 #[cfg(target_os = "linux")]
 mod power;
 mod sandbox;
+mod split;
 
 const NAME: &str = "swept";
 
@@ -64,6 +65,8 @@ enum Act {
     Recover,
     /// `by send --retry`, on a branch a container's turn was cut off in.
     Retry,
+    /// `by split`, from its plan to one change ([`split`]).
+    Split,
 }
 
 impl Act {
@@ -80,6 +83,7 @@ impl Act {
             Act::Reject => "reject",
             Act::Recover => "recover",
             Act::Retry => "retry",
+            Act::Split => "split",
         }
     }
 
@@ -102,7 +106,7 @@ impl Act {
     /// The turn the branch has run before this act.
     fn after(self) -> Option<Act> {
         match self {
-            Act::Run | Act::Plan | Act::Recover => None,
+            Act::Run | Act::Plan | Act::Recover | Act::Split => None,
             Act::Approve | Act::Replan | Act::Reject => Some(Act::Plan),
             _ => Some(Act::Run),
         }
@@ -722,6 +726,7 @@ fn engine_child() {
         "replan" => decide(&yard, Act::Replan, Path::new(&agent)).unwrap(),
         "reject" => decide(&yard, Act::Reject, Path::new(&agent)).unwrap(),
         "run" => drop(run(&yard, Path::new(&agent)).unwrap()),
+        "split" => assert!(split::run(&yard, Path::new(&agent)).unwrap().done),
         "send" => {
             let branch = yard.branch(NAME).unwrap();
             drop(

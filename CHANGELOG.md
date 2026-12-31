@@ -4,8 +4,11 @@
 
 **Fixed**
 
+- `by split` keeps what an agent wrote before it ran out of money, time or turns. It used to tell the lead that nothing was done, and the lead started that piece over. Now Branchyard joins the work, and the lead finishes it from there. A piece that waits for it starts once it is whole. [When a piece goes wrong](docs/split.md#when-a-piece-goes-wrong).
+- `by split resume` finishes the job wherever it stopped. After a crash or a failed write it could end at "not finished" with finished work left on a branch, or start one piece from half of another.
 - A crash in the middle of a merge no longer undoes the merge. Git moves the branch first and the files after it. In between, the folder still has the old files, and the next commit there took the merged work out again. Now whatever uses that folder next brings its files along first, and keeps the changes you made since.
 - An agent that is stopped while it runs `git` keeps its work. Git left its lock behind, so the commit at the end of the turn failed and the branch ended `failed` with nothing saved. Branchyard now removes such a lock from the agent's folder, never from yours.
+- `--land` no longer lands work whose agent died halfway. The parent hears that it was cut off and which branch it is on, and it lands once the agent has finished it.
 - A release now starts the retry of its dropped Mac jobs itself. The 0.12.1 notes say GitHub does that every 15 minutes, but GitHub first ran that schedule four and a half hours late, so we started the retry by hand. [When no Mac is free](docs/distribution.md#when-no-mac-is-free).
 
 ## 0.12.1 - 2026-12-29

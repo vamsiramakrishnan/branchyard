@@ -980,8 +980,10 @@ fn a_prerequisite_merged_by_hand_no_longer_blocks_whatever_its_record_says() {
     assert!(parser.info().worktree.join("orphan.log").is_file());
 }
 
-/// The child process of the recovery test: applies a graph whose
+/// The child process of the recovery tests: applies a graph whose
 /// prerequisite writes a file and then hangs, then waits, until killed.
+/// With `BY_GRAPH_LAND` the engine is to land that work, and the parent has
+/// ended its own turn to wait for it.
 #[test]
 #[ignore = "the child process of a graph recovery test"]
 fn graph_crash_work_child() {
@@ -1006,18 +1008,62 @@ fn graph_crash_work_child() {
         .name("root")
         .run()
         .unwrap();
-    root.delegate(options)
+    let land = std::env::var_os("BY_GRAPH_LAND").is_some();
+    // Writes orphan.log in its worktree, then hangs.
+    let mut lexer = spawn("lexer", "ORPHAN", &[]);
+    if let GraphEdit::Spawn(spec) = &mut lexer {
+        spec.land = land;
+    }
+    root.delegate(options.clone())
         .unwrap()
-        .apply_graph(
-            vec![
-                // Writes orphan.log in its worktree, then hangs.
-                spawn("lexer", "ORPHAN", &[]),
-                spawn("parser", "WRITE p.txt=1", &["lexer"]),
-            ],
-            0,
-        )
+        .apply_graph(vec![lexer, spawn("parser", "WRITE p.txt=1", &["lexer"])], 0)
         .unwrap();
+    if land {
+        root.send("say on", options).unwrap();
+    }
     root.wait_subtree().unwrap();
+}
+
+/// Run [`graph_crash_work_child`] and kill it once `lexer` has written its
+/// work and hangs, and what waits for it says so.
+fn killed_after_its_work(f: &Fixture, land: bool) {
+    let child_test = common::child_test_name(module_path!(), "graph_crash_work_child");
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            child_test.as_str(),
+            "--exact",
+            "--ignored",
+            "--test-threads=1",
+        ])
+        .env("BY_GRAPH_ROOT", &f.root)
+        .env("BY_GRAPH_AGENT", fake_agent())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if land {
+        command.env("BY_GRAPH_LAND", "1");
+    }
+    let mut child = Killed(command.spawn().unwrap());
+    wait::until("the prerequisite to write its work", || {
+        let yard = Yard::open(&f.root).unwrap();
+        let is = |name: &str, status: BranchStatus| {
+            yard.branch(name).is_ok_and(|b| b.info().status == status)
+        };
+        yard.branch("lexer").is_ok_and(|b| {
+            b.info().worktree.join("orphan.log").is_file()
+                && b.events().is_ok_and(|evs| {
+                    evs.iter().any(|e| {
+                        matches!(
+                            e.activity,
+                            branchyard::Activity::Harness(branchyard::Event::SessionStarted { .. })
+                        )
+                    })
+                })
+        }) && is("parser", BranchStatus::Waiting)
+            && (!land || is("root", BranchStatus::WaitingOnChildren))
+    });
+    child.0.kill().unwrap();
+    child.0.wait().unwrap();
 }
 
 /// The battery's crash scenario (M8): after the engine was killed, a child
@@ -1029,40 +1075,7 @@ fn graph_crash_work_child() {
 #[test]
 fn a_child_whose_engine_died_after_it_wrote_its_work_recovers_ready() {
     let f = Fixture::new();
-    let child_test = common::child_test_name(module_path!(), "graph_crash_work_child");
-    let mut child = Killed(
-        Command::new(std::env::current_exe().unwrap())
-            .args([
-                child_test.as_str(),
-                "--exact",
-                "--ignored",
-                "--test-threads=1",
-            ])
-            .env("BY_GRAPH_ROOT", &f.root)
-            .env("BY_GRAPH_AGENT", fake_agent())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    wait::until("the prerequisite to write its work", || {
-        let yard = Yard::open(&f.root).unwrap();
-        yard.branch("lexer").is_ok_and(|b| {
-            b.info().worktree.join("orphan.log").is_file()
-                && b.events().is_ok_and(|evs| {
-                    evs.iter().any(|e| {
-                        matches!(
-                            e.activity,
-                            branchyard::Activity::Harness(branchyard::Event::SessionStarted { .. })
-                        )
-                    })
-                })
-        }) && yard
-            .branch("parser")
-            .is_ok_and(|b| b.info().status == BranchStatus::Waiting)
-    });
-    child.0.kill().unwrap();
-    child.0.wait().unwrap();
+    killed_after_its_work(&f, false);
     let yard = Yard::open(&f.root).unwrap();
     assert_eq!(status(&yard, "lexer"), BranchStatus::Ready);
     let lexer = yard.branch("lexer").unwrap();
@@ -1102,4 +1115,53 @@ fn a_child_whose_engine_died_after_it_wrote_its_work_recovers_ready() {
         "{prompt}"
     );
     assert!(prompt.ends_with("say more"), "{prompt}");
+}
+
+/// Its engine died in the middle of its turn, so what it wrote may be half
+/// of it: `ready`, it is still not landed as if it were done. Its parent
+/// hears where the work is, and it lands once its agent ran again.
+#[test]
+fn work_cut_off_with_its_engine_lands_only_once_its_agent_ran_again() {
+    let f = Fixture::new();
+    killed_after_its_work(&f, true);
+    let yard = Yard::open(&f.root).unwrap();
+    assert_eq!(status(&yard, "lexer"), BranchStatus::Ready);
+    let options = TaskOptions {
+        harness: Some("gemini-cli".into()),
+        command: Some(vec![fake_agent().display().to_string()]),
+        policy: Policy::allow_all(),
+        ..TaskOptions::default()
+    };
+    yard.resume_graph(&options).unwrap();
+    let root = yard.branch("root").unwrap();
+    root.wait_subtree().unwrap();
+    assert_eq!(status(&yard, "lexer"), BranchStatus::Ready);
+    let on_root = || f.git(&["ls-tree", "-r", "--name-only", "by/root"]);
+    assert!(!on_root().contains("orphan.log"), "{}", on_root());
+    let woken = root.events().unwrap().into_iter().rev();
+    let woken = woken.filter_map(|e| match e.activity {
+        branchyard::Activity::Prompt(p) => Some(p),
+        _ => None,
+    });
+    let wake = woken.into_iter().next().unwrap();
+    assert!(
+        wake.contains(
+            "lexer (cut off when its engine stopped, what it had written is on by/lexer: \
+             integrate it, or send it a turn to finish)"
+        ),
+        "{wake}"
+    );
+
+    let lexer = yard.branch("lexer").unwrap();
+    lexer.send("WRITE rest.txt=1", options).unwrap();
+    root.wait_subtree().unwrap();
+    assert!(matches!(
+        status(&yard, "lexer"),
+        BranchStatus::Merged { .. }
+    ));
+    let landed = on_root();
+    assert!(
+        landed.contains("orphan.log") && landed.contains("rest.txt"),
+        "{landed}"
+    );
 }

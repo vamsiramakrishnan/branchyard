@@ -148,6 +148,49 @@ fn a_split_whose_check_never_passes_ends_with_what_to_do() {
 }
 
 #[test]
+fn a_piece_cut_off_at_a_limit_is_joined_and_finished() {
+    let repo = repo();
+    let finish = repo.dir.join("finish");
+    let command = format!(
+        "env FAKE_ACP_SPLIT_FINISH={} {}",
+        finish.display(),
+        planner(
+            &repo,
+            r#"[{"name": "service", "prompt": "WRITE service.txt=service"},
+                {"name": "button", "prompt": "LIMIT WRITE button.txt=half"}]"#,
+        )
+    );
+    let mut args = split_args(&command, "grep whole button.txt");
+    args.truncate(args.len() - 2);
+    args.push("--yes");
+    // The lead's agent dies, and the half is where the next run finds it.
+    fs::write(&finish, "EXIT").unwrap();
+    let out = by(&repo, &args);
+    let (stdout, stderr) = text(&out);
+    assert!(!out.status.success(), "{stdout}\n{stderr}");
+    for said in [
+        "not finished: its agent reached a limit of its harness (max_tokens); what it wrote is joined",
+        "export: not finished: the lead failed: ",
+        "by split resume export",
+    ] {
+        assert!(stdout.contains(said), "{said:?} is not in {stdout}");
+    }
+
+    fs::write(
+        &finish,
+        "SH grep -q half button.txt && echo whole > button.txt",
+    )
+    .unwrap();
+    let done = ok(&repo, &["split", "resume", "export"]);
+    for said in [
+        "finished by the lead: its agent reached a limit of its harness (max_tokens)",
+        "export: one change, ready to merge; the check passes on the result",
+    ] {
+        assert!(done.contains(said), "{said:?} is not in {done}");
+    }
+}
+
+#[test]
 fn a_split_killed_in_the_middle_goes_on_where_it_was() {
     let repo = repo();
     let (go, begun) = (repo.dir.join("go"), repo.dir.join("begun"));

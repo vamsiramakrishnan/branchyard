@@ -1357,4 +1357,8 @@ Shared skills (`Source::Aiplex`, `aiplex:<name>`), `[skills]` fail-closed trust 
 
 | Surface | Before | Now |
 | --- | --- | --- |
+| `by split`, its closing table | `done by the lead`, or the piece's status | also `finished by the lead: its agent ran out of money (--budget-usd)` and `not finished: its agent ...; what it wrote is joined` |
+| `SplitPieceReport::stopped`, `pieces[].stopped` in `--json` | none | why the piece's agent stopped before it finished, when what it wrote was kept for the lead |
+| `Landing::unfinished` (`Unfinished`: `why`, `turn`), `landing.unfinished` on a branch | none | its agent stopped before it finished, and its parent joins and finishes that work; what waits for it stays `blocked` meanwhile |
+| `operations::stop_text(status)` | none | how a branch's agent stopped, in words that follow it: `ran out of money (--budget-usd)` |
 | the end of a turn whose worktree a killed `git` left locked | `failed: snapshot failed: ...` | the work is committed, with a warning |
