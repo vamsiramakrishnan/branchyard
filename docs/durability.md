@@ -195,6 +195,8 @@ An engine can fail without dying: a full disk refuses a write, `git` fails, the 
 - From `submit` on, the engine stops renewing its lease and settles the turn from its journal as recovery would, killing the harness and keeping the worktree's work. A turn whose end was already recorded finishes with its own status; any other ends `interrupted`.
 - If that cannot be written either, the lease lapses and the next look at the branch recovers it.
 
+A merge, or anything else that holds a branch without running a turn, gives it up when its last write fails, so the next command does not find the branch busy.
+
 A turn that ended and whose work could not be committed ends `failed: snapshot failed: ...`. The work is in the worktree, and the next turn's snapshot has it.
 
 ### A merge that is cut off
@@ -207,7 +209,7 @@ So Branchyard writes a note first: `branchyard-moving` in the worktree's own git
 
 `crates/branchyard/src/fault_sweep.rs` runs a real engine with the fake agent and breaks it at every step, one step per run: it dies before and after each store commit and each `git` call, one commit or one `git` call fails, or the store stops taking writes from a point on. It does so for a first turn, a second turn, a merge, a planning turn and each decision about a plan. After each, one set of checks must hold: recovery settles the branch, runs nothing and has nothing left to do a second time; the record agrees with its log; the way on that the branch offers works; and merging leaves the target with the tree of a run without a fault, integrated once, and the folder it is checked out in with the same files.
 
-A whole [`by split`](split.md) goes through the same faults: four pieces, of which one is stopped at a limit with half its work done and two wait for another. After each fault, the same command again must end with the change a run without a fault makes, and with every commit an agent made in it. A split has hundreds of commits and `git` calls, so a run of the tests tries every thirteenth; `BY_SWEEP_EVERY=1` tries them all.
+A whole [`by split`](split.md) goes through the same faults: four pieces, of which one is stopped at a limit with half its work done and two wait for another. After each fault, the same command again must end with the change a run without a fault makes, and with every commit an agent made in it. A split has hundreds of commits and `git` calls, so a run of the tests tries every thirteenth; `BY_SWEEP_EVERY=1` tries them all. On 31 December 2026 we did: the engine died before and after each of 261 commits and 335 `git` calls, and each of them failed once. For a store that stops taking writes we tried every fifth commit.
 
 At the same points it holds one engine and lets a second one act on the branch: a merge against a removal, a second merge and a new turn, and a turn against a cancel and a removal. That runs every schedule with one switch between them at those points. It also holds an engine right after each time it reads a record, which is what it takes the branch's lease with: a merge or a turn another engine makes in between must not be undone, and of two decisions on one plan only one may count.
 

@@ -370,7 +370,7 @@ fn record_survived(yard: &Yard, branch: &str, survived: &[branchyard_support::Fa
     }
 }
 
-fn execute_turn(turn: Turn<'_>, lease: Lease) -> Result<Branch, Error> {
+fn execute_turn(turn: Turn<'_>, mut lease: Lease) -> Result<Branch, Error> {
     let store = turn.yard.store();
     let fence = lease.fence().clone();
     let mut record = turn.record.clone();
@@ -476,6 +476,8 @@ fn execute_turn(turn: Turn<'_>, lease: Lease) -> Result<Branch, Error> {
     let result = match result {
         Ok(()) => {
             crate::wake::remember(turn.yard, &record, turn.options);
+            // Not written, it is settled below, under the same lease.
+            lease.hold_if_unfinished();
             recorder.finish(lease, &record)
         }
         Err(error) => {
