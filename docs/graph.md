@@ -13,7 +13,7 @@ A child created with `depends_on` names other children of the same parent, its s
 | `settled` (default) | `ready`, `no_changes` or `merged` |
 | `integrated` | `merged` into the parent's own branch (`by integrate`), or `no_changes`, which leaves nothing to integrate |
 
-Either way, a prerequisite whose candidate the parent's git branch contains counts as integrated, whatever its recorded status says: one that was interrupted and then integrated, or that the parent merged by hand.
+Either way, a prerequisite whose candidate the parent's git branch contains counts as integrated, whatever its recorded status says: one that was interrupted and then integrated, or that the parent merged by hand. One exception: [`by split`](split.md) joins what an agent had written before it stopped, for the lead to finish. Such a prerequisite marks its dependents `blocked` until the lead has finished it, so none starts from half of the work.
 
 A prerequisite that ends `failed`, `interrupted` (cancelled, or recovered after its engine stopped with nothing written), `budget_exceeded` or `blocked`, or that is removed, marks the dependent **`blocked`**, with the reason: `{"state": "blocked", "reason": "its prerequisite lint failed: ..."}`. What depends on a blocked branch is blocked in turn. A blocked branch never ran.
 

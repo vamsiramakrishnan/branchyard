@@ -78,8 +78,15 @@ fn split_takes_a_task_or_resumes_and_combine_takes_attempts() {
 
     assert!(matches!(
         parse_str("split resume export -y --json").unwrap(),
-        Command::Split { json: true, action: Some(SplitAction::Resume { name, yes: true }), .. }
+        Command::Split { json: true, action: Some(SplitAction::Resume { name, yes: true, .. }), .. }
             if name == "export"
+    ));
+    assert!(matches!(
+        parse_str("split resume export --budget-usd 40 --max-turns 6").unwrap(),
+        Command::Split {
+            action: Some(SplitAction::Resume { budget_usd: Some(usd), max_turns: Some(6), .. }),
+            ..
+        } if usd == 40.0
     ));
     for refused in [
         "split",

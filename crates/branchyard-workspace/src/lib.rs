@@ -18,7 +18,9 @@
 //! - Merges and checks never run in the user's working tree. The temporary
 //!   worktree is removed on every return path.
 //! - An interruption before the compare-and-swap leaves the target
-//!   untouched. The swap is a single ref update.
+//!   untouched. The swap is a single ref update. An interruption after it,
+//!   before a checkout of the target has followed, is finished by whatever
+//!   reads that checkout next, or by [`Repository::finish_moves`].
 //! - git runs from argument vectors, never a shell, with hooks disabled for
 //!   Branchyard's own commits, merges, and checkouts.
 //!
@@ -37,6 +39,7 @@ pub mod git;
 pub mod include;
 mod integrate;
 pub mod materialize;
+mod moving;
 mod power;
 mod repo;
 mod worktree_list;
@@ -48,5 +51,6 @@ pub use integrate::{
     CheckResult, Integrated, IntegratedMany, IntegrationError, MergedCandidate, MergedWorktree,
     Verified,
 };
+pub use moving::unlock;
 pub use power::{mktree, sync_new_objects};
 pub use repo::{Candidate, Commit, DiffStat, Rebased, Repository, Workspace};

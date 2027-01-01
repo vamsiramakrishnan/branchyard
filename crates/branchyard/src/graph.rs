@@ -513,6 +513,12 @@ fn verdict(yard: &Yard, record: &Record) -> Result<Verdict, Error> {
             _ => false,
         };
         let blocked = |why: String| Ok(Verdict::Blocked(format!("its prerequisite {name} {why}")));
+        // Its work may be in the parent's branch already, and is half done.
+        if let Some(why) = crate::land::unfinished(&prerequisite) {
+            return blocked(format!(
+                "{why} before it finished, and its parent finishes it"
+            ));
+        }
         match (&prerequisite.info.status, dependency.after) {
             (BranchStatus::Merged { target: into, .. }, _) if *into == target => {}
             (BranchStatus::Merged { .. }, After::Settled) => {}

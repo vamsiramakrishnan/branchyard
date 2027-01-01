@@ -13,13 +13,14 @@ use std::path::{Path, PathBuf};
 use branchyard_support::time::{system_time_ms, system_time_nanos};
 
 use crate::git::{Git, GitError};
+use crate::moving;
 use crate::repo::Workspace;
 
 /// `dir`'s own git directory, `<repository>/.git/worktrees/<id>` for a
 /// linked worktree. Read as gitrepository-layout(5) has it, since this is
 /// asked in every turn and a process costs milliseconds; git is asked about
 /// a layout that is not one of those.
-fn own_git_dir(dir: &Path) -> Result<PathBuf, GitError> {
+pub(crate) fn own_git_dir(dir: &Path) -> Result<PathBuf, GitError> {
     let dot = dir.join(".git");
     if dot.is_file() {
         let text = std::fs::read_to_string(&dot).map_err(GitError::Io)?;
@@ -159,6 +160,7 @@ impl Workspace {
     /// started, nothing is looked at unless the index was last written
     /// before then. The restored paths.
     pub fn restore_unsynced(&self, booted_ms: Option<u64>) -> Result<Vec<String>, GitError> {
+        moving::finish(&self.path)?;
         if let Some(booted_ms) = booted_ms {
             let index = std::fs::metadata(own_git_dir(&self.path)?.join("index"));
             let written = index.and_then(|m| m.modified()).map_err(GitError::Io)?;

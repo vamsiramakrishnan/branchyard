@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use crate::check::{self, Check, CheckOutcome};
 use crate::git::{self, identity_args, is_object_id, Git, GitError};
+use crate::moving::{self, Move};
 use crate::repo::{resolve_in, unique_suffix};
 use crate::{BranchName, Candidate, Commit, DiffStat, Repository};
 
@@ -234,7 +235,9 @@ impl Repository {
     ///    checkout that refuses to overwrite local changes. `merge --ff-only`
     ///    and `reset --keep` do not work here: after the CAS, HEAD already
     ///    names `merged`. A worktree that cannot be moved is reported in
-    ///    [`Integrated::stale_checkouts`]; the promotion itself stands.
+    ///    [`Integrated::stale_checkouts`]; the promotion itself stands. An
+    ///    interruption between steps 4 and 5 is finished by whatever reads
+    ///    the worktree next ([`Repository::finish_moves`]).
     /// 6. The temporary worktree is removed on success, on every error, and
     ///    on panic.
     ///
@@ -483,11 +486,16 @@ impl Repository {
         }
         // Again: a checkout may have changed while the check ran.
         let checkouts = self.refuse_dirty_checkouts(target_ref, expected, Some(merged))?;
+        let mut moves = Vec::new();
+        for worktree in &checkouts {
+            moves.push(Move::begin(worktree, expected, merged)?);
+        }
         let (out, args) = Git::new(&self.root)
             .args(["update-ref", "-m", reason, target_ref])
             .args([merged.as_str(), expected.as_str()])
             .output()?;
         if !out.status.success() {
+            moves.into_iter().for_each(Move::cancel);
             let actual = self.read_ref(target_ref)?;
             if actual.as_ref() != Some(expected) {
                 return Err(IntegrationError::TargetMoved {
@@ -498,18 +506,8 @@ impl Repository {
             return Err(git::failed(args, &out).into());
         }
         let mut stale_checkouts = Vec::new();
-        for worktree in checkouts {
-            best_effort(
-                "refresh the git index of a checkout",
-                Git::new(&worktree)
-                    .args(["update-index", "-q", "--refresh"])
-                    .output(),
-            );
-            let moved = Git::new(&worktree)
-                .no_hooks()
-                .args(["read-tree", "-m", "-u", expected.as_str(), merged.as_str()])
-                .run();
-            if moved.is_err() {
+        for (worktree, moving) in checkouts.into_iter().zip(moves) {
+            if moving.follow().is_err() {
                 stale_checkouts.push(worktree);
             }
         }
@@ -685,6 +683,7 @@ impl Repository {
     ) -> Result<Vec<PathBuf>, IntegrationError> {
         let checkouts = self.checkouts_of(target_ref)?;
         for worktree in &checkouts {
+            best_effort("finish a move that was cut off", moving::finish(worktree));
             if blocks_update(worktree, expected, merged)? {
                 return Err(IntegrationError::DirtyTarget {
                     worktree: worktree.clone(),

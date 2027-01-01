@@ -38,6 +38,7 @@ use crate::{Activity, BranchStatus, Error, PlanActivity, PlanPhase, Policy, Task
 #[cfg(target_os = "linux")]
 mod power;
 mod sandbox;
+mod split;
 
 const NAME: &str = "swept";
 
@@ -64,6 +65,8 @@ enum Act {
     Recover,
     /// `by send --retry`, on a branch a container's turn was cut off in.
     Retry,
+    /// `by split`, from its plan to one change ([`split`]).
+    Split,
 }
 
 impl Act {
@@ -80,6 +83,7 @@ impl Act {
             Act::Reject => "reject",
             Act::Recover => "recover",
             Act::Retry => "retry",
+            Act::Split => "split",
         }
     }
 
@@ -102,7 +106,7 @@ impl Act {
     /// The turn the branch has run before this act.
     fn after(self) -> Option<Act> {
         match self {
-            Act::Run | Act::Plan | Act::Recover => None,
+            Act::Run | Act::Plan | Act::Recover | Act::Split => None,
             Act::Approve | Act::Replan | Act::Reject => Some(Act::Plan),
             _ => Some(Act::Run),
         }
@@ -122,13 +126,18 @@ struct Trial {
     scope: Option<String>,
 }
 
-/// The stand-in `git`: counts the engine's calls and acts at the `n`th.
+/// The stand-in `git`: counts the engine's calls and acts at the `n`th. Each
+/// call is one line of the log, whatever is in its arguments and however many
+/// run at once, so that no number is passed over: a sweep ends at the first
+/// one that does not fire.
 /// `torn` is a machine that stopped while a worktree was being checked out:
 /// registered, locked as git locks one it is still making, and with only
 /// part of its files.
 const GIT_SHIM: &str = r#"#!/bin/sh
-echo "$*" >> "$BY_GIT_LOG"
-n=$(wc -l < "$BY_GIT_LOG")
+call="$$ $*"
+echo "${call%%
+*}" >> "$BY_GIT_LOG"
+n=$(awk -v me=$$ '$1 == me { n = NR } END { print n }' "$BY_GIT_LOG")
 if [ "${BY_GIT_FAULT#*:}" = "$((n))" ]; then
     : > "$BY_FAULT_AT.fired"
     case "$BY_GIT_FAULT" in
@@ -586,6 +595,11 @@ impl Trial {
         let integrated = integrated.lines().count() - 1;
         check(integrated == 1, || format!("integrated {integrated} times"))?;
         self.git(&["fsck", "--no-dangling"]);
+        // The folder it is checked out in has followed it. Only a power cut
+        // ([`power`]) may empty files there, as after any `git pull`.
+        let behind = self.git(&["status", "--porcelain", "--untracked-files=no"]);
+        let whole = behind.is_empty() || self.path("synced").exists();
+        check(whole, || format!("main's folder: {behind}"))?;
         let status = yard
             .branch(NAME)
             .map_err(|e| format!("inspect: {e}"))?
@@ -599,7 +613,7 @@ impl Trial {
 }
 
 fn unsaved(status: &BranchStatus) -> bool {
-    matches!(status, BranchStatus::Failed { reason } if reason.contains("snapshot failed"))
+    matches!(status, BranchStatus::Failed { reason } if reason.contains(crate::engine::UNSAVED))
 }
 
 fn check(holds: bool, why: impl FnOnce() -> String) -> Result<(), String> {
@@ -712,6 +726,7 @@ fn engine_child() {
         "replan" => decide(&yard, Act::Replan, Path::new(&agent)).unwrap(),
         "reject" => decide(&yard, Act::Reject, Path::new(&agent)).unwrap(),
         "run" => drop(run(&yard, Path::new(&agent)).unwrap()),
+        "split" => assert!(split::run(&yard, Path::new(&agent)).unwrap().done),
         "send" => {
             let branch = yard.branch(NAME).unwrap();
             drop(

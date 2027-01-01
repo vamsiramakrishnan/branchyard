@@ -24,6 +24,9 @@
 //! - `HANG`: replies nothing until `session/cancel`, then ends `cancelled`.
 //! - `WRITE_THEN_HANG`: does the prompt's `WRITE`s, then hangs as `HANG`
 //!   does: work a limit cuts off.
+//! - `LIMIT`: carries out the prompt's `WRITE`s or `SH`s and then ends the
+//!   turn as a harness that reached a limit of its own does (`max_tokens`):
+//!   work cut off, with no clock to wait for.
 //! - `ORPHAN`: like `HANG`, and also appends a line to `orphan.log` in its
 //!   working directory, starts `sleep 60` in its process group, replies
 //!   `orphan <own pid> <sleep pid>`, and from then on outlives its closed
@@ -93,7 +96,8 @@
 //! `FAKE_ACP_SPLIT_FINISH` and `FAKE_ACP_COMBINE` do it for the turns
 //! `by split` and `by combine` send (`<branchyard-split-plan>`,
 //! `<branchyard-split-replan>`, `<branchyard-split-finish>`,
-//! `<branchyard-combine>`).
+//! `<branchyard-combine>`). The `SH` commands of such a script find the
+//! prompt it stands in for in `$FAKE_ACP_ASKED`.
 //!
 //! With `FAKE_ACP_REPLAY=before` or `FAKE_ACP_REPLAY=after` it does not
 //! advertise `session/resume`, so a resume loads the session, and a
@@ -341,6 +345,7 @@ fn main() {
                     }
                 }
                 let woken;
+                let mut asked = String::new();
                 let scripted = [
                     ("<branchyard-wake>", "FAKE_ACP_WAKE", "wake"),
                     ("<branchyard-land>", "FAKE_ACP_LAND", "land"),
@@ -368,6 +373,8 @@ fn main() {
                     woken = std::fs::read_to_string(&script).unwrap_or_else(|e| {
                         format!("{what} script {}: {e}", script.to_string_lossy())
                     });
+                    // As much as one variable holds.
+                    asked = text.chars().take(30_000).collect();
                     text = &woken;
                 }
                 if let Some(path) = text
@@ -403,8 +410,8 @@ fn main() {
                     .lines()
                     .any(|line| line.starts_with("SH ") || line.starts_with("READ "))
                 {
-                    chunk(&session, &shell(&session, text));
-                    reply(&id, json!({"stopReason": "end_turn"}));
+                    chunk(&session, &shell(&session, text, &asked));
+                    reply(&id, json!({"stopReason": stop_reason(text)}));
                     continue;
                 }
                 if text.lines().any(|line| line.starts_with("MCP ")) {
@@ -669,8 +676,16 @@ fn prompt(
     if !answer.is_empty() {
         chunk(session, &answer);
     }
-    reply(&id, json!({"stopReason": "end_turn"}));
+    reply(&id, json!({"stopReason": stop_reason(text)}));
     None
+}
+
+/// How the turn that `text` asked for ends.
+fn stop_reason(text: &str) -> &'static str {
+    match directive(text, "LIMIT") {
+        Some(_) => "max_tokens",
+        None => "end_turn",
+    }
 }
 
 /// How a [`McpClient`] reaches its server.
@@ -972,8 +987,9 @@ fn wait(client: &mut McpClient, branch: &str) -> Result<(bool, String), String> 
 }
 
 /// Run every `SH` and `READ` line of `text` and describe the results, each
-/// reported first as the tool call a real agent would make.
-fn shell(session: &str, text: &str) -> String {
+/// reported first as the tool call a real agent would make. When a script
+/// stands in for the prompt, `asked` is the prompt.
+fn shell(session: &str, text: &str, asked: &str) -> String {
     let mut out = String::new();
     let mut call = 0;
     for line in text.lines() {
@@ -1011,6 +1027,7 @@ fn shell(session: &str, text: &str) -> String {
         );
         match Command::new("sh")
             .args(["-c", command])
+            .env("FAKE_ACP_ASKED", asked)
             .stdin(Stdio::null())
             .output()
         {
@@ -1062,6 +1079,7 @@ mod tests {
             "EXIT",
             "HANG",
             "WRITE_THEN_HANG",
+            "LIMIT",
             "PERMISSION",
             "PERMISSION_BY_ID",
             "BACKGROUND",

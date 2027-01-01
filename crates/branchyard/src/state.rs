@@ -1307,7 +1307,7 @@ impl Store {
         // Stopped first, so no renewal races the delete.
         lease.heartbeat.take();
         self.backend.delete(&lease.fence.branch)?;
-        lease.done = true;
+        lease.dropped = None;
         Ok(())
     }
 
@@ -1504,15 +1504,25 @@ pub(crate) enum Taken {
 }
 
 /// A held lease, renewed by a [`Heartbeat`] while held. Released when
-/// dropped unless finished first, so a turn that never ran does not keep
-/// its branch.
+/// dropped unless finished first, so neither a turn that never ran nor a
+/// last write that failed keeps its branch.
 pub(crate) struct Lease {
     store: Store,
     fence: Fence,
     heartbeat: Option<Heartbeat>,
-    done: bool,
-    /// Not finished, it lapses rather than being released.
-    left: bool,
+    /// What becomes of it when it is dropped; `None` once it is finished.
+    dropped: Option<Dropped>,
+}
+
+/// What becomes of a lease that its holder did not finish, or could not.
+#[derive(Clone, Copy)]
+enum Dropped {
+    /// The branch is as its record says, and free.
+    Released,
+    /// The next recovery takes the branch over with its journal.
+    Lapsed,
+    /// Its holder settles the branch under its fence.
+    Held,
 }
 
 impl fmt::Debug for Lease {
@@ -1532,8 +1542,7 @@ impl Lease {
             store,
             fence,
             heartbeat: None,
-            done: false,
-            left: false,
+            dropped: Some(Dropped::Released),
         };
         let heartbeat = Heartbeat::start(&lease.store, &lease.fence).map_err(|e| {
             Error::State(format!(
@@ -1556,24 +1565,29 @@ impl Lease {
     }
 
     /// Write the branch's record and what its log says of it, and release
-    /// the lease, atomically; wakes waiting readers.
-    pub fn finish(mut self, ending: &Ending<'_>) -> Result<(), Error> {
-        self.done = true;
-        self.heartbeat.take();
-        let finished = self.store.backend.finish(&self.fence, Some(ending));
-        if finished.is_err() && self.left {
-            self.lapse();
-        }
-        finished?;
-        self.store.notify();
+    /// the lease, atomically; wakes waiting readers. When that fails, the
+    /// lease is as if dropped: a branch whose last write failed is not busy
+    /// until the lease runs out.
+    pub fn finish(self, ending: &Ending<'_>) -> Result<(), Error> {
+        let store = self.store.clone();
+        self.end(Some(ending))?;
+        store.notify();
         Ok(())
     }
 
     /// Release the lease, leaving the branch's record as it is stored.
-    pub fn release(mut self) -> Result<(), Error> {
-        self.done = true;
+    pub fn release(self) -> Result<(), Error> {
+        self.end(None)
+    }
+
+    fn end(mut self, ending: Option<&Ending<'_>>) -> Result<(), Error> {
         self.heartbeat.take();
-        self.store.backend.finish(&self.fence, None)
+        let ended = self.store.backend.finish(&self.fence, ending);
+        // Another engine has it: there is nothing left to give up.
+        if matches!(ended, Ok(()) | Err(Error::Fenced(_))) {
+            self.dropped = None;
+        }
+        ended
     }
 
     /// From here on, dropping the lease unfinished, or failing to finish it,
@@ -1581,27 +1595,25 @@ impl Lease {
     /// branch over with its journal, which a released one no longer has a
     /// claim to.
     pub fn leave_to_recovery(&mut self) {
-        self.left = true;
+        self.dropped = Some(Dropped::Lapsed);
     }
 
     /// Undo [`Lease::leave_to_recovery`].
     pub fn release_if_dropped(&mut self) {
-        self.left = false;
+        self.dropped = Some(Dropped::Released);
     }
 
-    fn lapse(&self) {
-        branchyard_support::best_effort(
-            "let a lease lapse for the next recovery",
-            self.store.backend.renew(&self.fence, Duration::ZERO),
-        );
+    /// From here on, failing to finish the lease leaves it as
+    /// [`Lease::hand_over`] does.
+    pub fn hold_if_unfinished(&mut self) {
+        self.dropped = Some(Dropped::Held);
     }
 
     /// Stop renewing the lease and leave it held in the store, for recovery
     /// to take over: what an engine that cannot record its turn's end does
     /// with it. It lapses on its own if recovery cannot run either.
     pub fn hand_over(mut self) -> Fence {
-        self.done = true;
-        self.heartbeat.take();
+        self.hold_if_unfinished();
         self.fence.clone()
     }
 }
@@ -1609,16 +1621,23 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         self.heartbeat.take();
-        if !self.done && self.left {
-            self.lapse();
-        } else if !self.done {
+        match self.dropped {
+            None | Some(Dropped::Held) => {}
+            Some(Dropped::Lapsed) => {
+                branchyard_support::best_effort(
+                    "let a lease lapse for the next recovery",
+                    self.store.backend.renew(&self.fence, Duration::ZERO),
+                );
+            }
             // A lease dropped without finishing (an early return, a panic)
             // still has to be released, and nothing here can return the
             // error: so it is logged, and the lease expires on its own.
-            branchyard_support::best_effort(
-                "release a lease dropped without finish",
-                self.store.backend.finish(&self.fence, None),
-            );
+            Some(Dropped::Released) => {
+                branchyard_support::best_effort(
+                    "release a lease dropped without finish",
+                    self.store.backend.finish(&self.fence, None),
+                );
+            }
         }
     }
 }
@@ -1832,6 +1851,44 @@ mod drop_tests {
             "{}",
             warnings[0].text
         );
+    }
+
+    /// One write that failed, on a disk that was full for a moment, used to
+    /// leave the branch busy until the lease ran out.
+    #[test]
+    fn a_lease_whose_last_write_failed_is_not_held_any_longer() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let full = |refused: bool| {
+            let db = rusqlite::Connection::open(store.dir.join("state.db")).unwrap();
+            db.execute_batch(match refused {
+                true => {
+                    "CREATE TRIGGER full BEFORE UPDATE ON branches
+                     BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;"
+                }
+                false => "DROP TRIGGER full;",
+            })
+            .unwrap();
+        };
+        let mut done = record("merged");
+        let lease = lease_on(&store, "merged");
+        done.info.status = crate::BranchStatus::Ready;
+        full(true);
+        let failed = lease.finish(&Ending::settled(&done)).unwrap_err();
+        assert!(failed.to_string().contains("disk is full"), "{failed}");
+        full(false);
+        let (seen, taken) = store.hold("merged").unwrap();
+        assert_eq!(seen.info.status, crate::BranchStatus::Running);
+        let Taken::Granted(mut lease) = taken else {
+            panic!("the branch is still held");
+        };
+
+        // The holder that settles the branch itself keeps it.
+        lease.hold_if_unfinished();
+        full(true);
+        lease.finish(&Ending::settled(&done)).unwrap_err();
+        full(false);
+        assert!(matches!(store.hold("merged"), Err(Error::Running(_))));
     }
 
     fn locked() -> Error {

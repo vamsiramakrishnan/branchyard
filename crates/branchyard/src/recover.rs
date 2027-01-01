@@ -47,6 +47,9 @@ pub(crate) fn all(yard: &Yard) -> Result<Vec<Recovery>, Error> {
     let mut recovered = Vec::new();
     let mut failed = None;
     let leases = store.backend().leases()?;
+    if leases.iter().any(|row| row.stale(now).is_some()) {
+        finish_moves(yard);
+    }
     for row in &leases {
         if let Some(why) = row.stale(now) {
             match lease(yard, row, &why) {
@@ -103,6 +106,7 @@ pub(crate) fn stale(yard: &Yard, name: &str) -> Result<(), Error> {
     for row in store.backend().leases()? {
         if row.branch == name {
             if let Some(why) = row.stale(now) {
+                finish_moves(yard);
                 lease(yard, &row, &why)?;
             }
         }
@@ -131,6 +135,7 @@ pub(crate) fn settle(yard: &Yard, name: &str) -> Result<(), Error> {
     match leases.iter().find(|row| row.branch == name) {
         Some(row) => {
             if let Some(why) = row.stale(store.backend().clock_ms()?) {
+                finish_moves(yard);
                 lease(yard, row, &why)?;
             }
         }
@@ -147,6 +152,15 @@ pub(crate) fn settle(yard: &Yard, name: &str) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// A merge moves its target branch first, then the folders that have it
+/// checked out: bring those along whose engine stopped in between. Done
+/// before the lease of that merge ends, so that it is made again if it is
+/// cut off here too.
+fn finish_moves(yard: &Yard) {
+    let _lock = crate::git::lock();
+    best_effort("finish the merges cut off", yard.repo.finish_moves());
 }
 
 /// Take over `row` and settle its turn.
@@ -190,6 +204,29 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
         crate::graph::settled(yard, &row.branch, None);
         return Ok(Some(recovery));
     }
+    // What carries the start's marker: a harness spawned just before the
+    // engine stopped, whose pid was never recorded, and anything that left
+    // the harness's process group.
+    // The workspace setup's commands carry a marker of their own.
+    for started in [step(STEP_START), step(crate::workspace::STEP_SETUP)]
+        .into_iter()
+        .flatten()
+    {
+        let here = started.intent.get("host").and_then(Value::as_str) == Some(proc::host());
+        if let (true, Some(marker)) = (here, started.intent.get("spawn").and_then(Value::as_str)) {
+            for pid in proc::kill_marked(marker) {
+                if !killed.contains(&pid) {
+                    killed.push(pid);
+                }
+            }
+        }
+    }
+    // Nothing of the turn runs any more, so what locks the index is a git
+    // command that was killed. It may have kept the files from following a
+    // merge ([`finish_moves`]).
+    if branchyard_workspace::unlock(&record.info.worktree) {
+        finish_moves(yard);
+    }
     // Held for a merge, a removal or another step outside any turn. That step
     // says itself how it is made again; the branch is as its last turn or
     // that step left it, and nothing of it was cut off.
@@ -208,23 +245,6 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
             reason,
             killed,
         }));
-    }
-    // What carries the start's marker: a harness spawned just before the
-    // engine stopped, whose pid was never recorded, and anything that left
-    // the harness's process group.
-    // The workspace setup's commands carry a marker of their own.
-    for started in [step(STEP_START), step(crate::workspace::STEP_SETUP)]
-        .into_iter()
-        .flatten()
-    {
-        let here = started.intent.get("host").and_then(Value::as_str) == Some(proc::host());
-        if let (true, Some(marker)) = (here, started.intent.get("spawn").and_then(Value::as_str)) {
-            for pid in proc::kill_marked(marker) {
-                if !killed.contains(&pid) {
-                    killed.push(pid);
-                }
-            }
-        }
     }
     // The worktree was never finished: nothing ran, and what is there is
     // part of a checkout. Undone, not snapshotted, and made again by the

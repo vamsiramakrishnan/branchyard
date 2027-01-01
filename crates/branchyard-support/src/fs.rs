@@ -100,8 +100,10 @@ fn create_temp(dir: &Path, name: &str, mode: Option<u32>) -> io::Result<(File, P
     ))
 }
 
+/// Sync the directory `dir`, so that a file just made or renamed in it is
+/// found there after a power cut. A file system that cannot is left alone.
 #[cfg(unix)]
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
     match File::open(dir).and_then(|d| d.sync_all()) {
         Ok(()) => Ok(()),
         Err(err)
@@ -120,8 +122,9 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
+/// Nothing: only Unix syncs a directory.
 #[cfg(not(unix))]
-fn sync_dir(_dir: &Path) -> io::Result<()> {
+pub fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 

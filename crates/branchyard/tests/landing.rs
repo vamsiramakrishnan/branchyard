@@ -196,6 +196,33 @@ fn a_ready_child_lands_while_its_parent_waits_and_its_wake_says_so() {
     assert!(note.note.unwrap().starts_with("landed in by/root"));
 }
 
+/// What a limit cut off is half of the work: it does not land as if it were
+/// done. The parent hears why, and where to find it.
+#[test]
+fn a_child_stopped_at_a_limit_does_not_land_and_its_parent_hears_what_it_left() {
+    let f = Fixture::new();
+    let p = parent(&f, delegating(&f, None));
+    let prompt = format!("LIMIT\n{}", held(&p.go, "echo half > kid.txt"));
+    p.delegate.spawn(landing(prompt, "kid")).unwrap();
+    p.end_turn("WRITE root.txt=r");
+    p.release();
+
+    assert_eq!(settled(&f, "root"), BranchStatus::Ready);
+    let kid = status(&f, "kid");
+    assert!(
+        matches!(kid, BranchStatus::BudgetExceeded { .. }),
+        "{kid:?}"
+    );
+    assert_eq!(landings(&f, "root"), []);
+    let wake = prompts(&f, "root").pop().unwrap();
+    assert!(
+        wake.contains(
+            "what it had written is on by/kid: integrate it, or send it a turn to finish)"
+        ),
+        "{wake}"
+    );
+}
+
 /// A child spawned during its parent's turn and ready before that turn
 /// ends lands before the parent is woken: the parent waits on it, though
 /// its turn began before the child existed.

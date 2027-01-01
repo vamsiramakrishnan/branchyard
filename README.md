@@ -50,7 +50,7 @@ by split "Add CSV export: the endpoint and the download button" \
 
 Branchyard joins the pieces, runs the check on the joined result and has the lead fix what fails. You get one change. Look at it with `by diff csv-export`, then run `by merge csv-export`.
 
-- **Carry on after a crash.** Run `by split resume csv-export`. Finished pieces stay finished. [How splits work](docs/split.md).
+- **Carry on after a crash, or when the money runs out.** Run `by split resume csv-export`. If the money ran out, raise the limit with `--budget-usd 6`. You keep everything your agents wrote so far, finished or not. [How splits work](docs/split.md).
 - **Let an agent decide.** Give one agent `--delegate` and it hands out work when it sees fit. [How to delegate](docs/delegation.md#turning-it-on).
 - **Keep your own session in charge.** Your Claude Code or Codex session can [lead a team](docs/cooperative-teams.md) without restarting.
 - **Reuse a team.** Save the roles, models and checks in a [team file](docs/rigs.md). Preview the [example](examples/rigs/feature.toml) with `by rig check examples/rigs/feature.toml` from a Branchyard checkout.

@@ -6,7 +6,9 @@
 
 use std::path::PathBuf;
 
-use branchyard::{AttemptCheck, SplitReport, SplitSpec, TaskOptions, Yard};
+use branchyard::{
+    AttemptCheck, BranchStatus, SplitPieceReport, SplitReport, SplitSpec, TaskOptions, Yard,
+};
 use serde_json::{json, Value};
 
 use crate::args::{CombineArgs, Permissions, SplitAction, SplitArgs, TaskArgs};
@@ -45,7 +47,7 @@ pub fn main(
                 json,
             )
         }
-        Some(SplitAction::Resume { name, yes }) => resume(env, name, *yes, json),
+        Some(action) => resume(env, action, json),
     }
 }
 
@@ -141,9 +143,15 @@ fn launch() -> Value {
     json!({ "argv": argv, "cwd": cwd })
 }
 
-/// Go on with the split `name`, with the command line that started it, from
-/// where it ran.
-fn resume(env: &Env, name: &str, yes: bool, json: bool) -> Outcome {
+/// Go on with a split, with the command line that started it, from where it
+/// ran, and with the limits that are raised now.
+fn resume(env: &Env, action: &SplitAction, json: bool) -> Outcome {
+    let SplitAction::Resume {
+        name,
+        yes,
+        budget_usd,
+        max_turns,
+    } = action;
     let yard = commands::open()?;
     let spec = yard.split(name)?;
     let unusable = |why: String| -> Failure {
@@ -180,13 +188,15 @@ fn resume(env: &Env, name: &str, yes: bool, json: bool) -> Outcome {
     crate::defaults::settle(&cwd, &vars, &mut command).map_err(Report::usage)?;
     let crate::args::Command::Split {
         action: None,
-        split: args,
+        split: mut args,
         ..
     } = command
     else {
         return Err(unusable("is not a by split".into()));
     };
-    let yes = yes || args.task.permissions == Permissions::Yes;
+    args.task.budget_usd = budget_usd.or(args.task.budget_usd);
+    args.task.max_turns = max_turns.or(args.task.max_turns);
+    let yes = *yes || args.task.permissions == Permissions::Yes;
     let prompt = spec.task.clone();
     split(env, &args, &prompt, Some(spec), yes, json)
 }
@@ -280,6 +290,46 @@ fn next_lines(branch: &str, done: bool, resume: Option<String>) -> String {
     }
 }
 
+/// How to go on with a split whose lead ended as `status`. What it spent and
+/// how many turns it ran count on, so those limits have to be raised first.
+fn go_on(name: &str, status: &BranchStatus) -> String {
+    let more = match status {
+        BranchStatus::BudgetExceeded { limit } if limit == "max_usd" => " --budget-usd <MORE>",
+        BranchStatus::BudgetExceeded { limit } if limit == "max_turns" => " --max-turns <MORE>",
+        _ => "",
+    };
+    format!("by split resume {name}{more}")
+}
+
+/// What became of a piece, for the closing table.
+fn outcome(piece: &SplitPieceReport) -> (String, Tone) {
+    let agent = piece
+        .stopped
+        .as_deref()
+        .map(|why| format!("its agent {why}"));
+    match (piece.taken_over, agent) {
+        (true, Some(agent)) => (format!("finished by the lead: {agent}"), Tone::Green),
+        (false, Some(agent)) => {
+            let work = match piece.joined {
+                true => "joined".to_owned(),
+                false => format!("on by/{}", piece.branch),
+            };
+            let said = format!("not finished: {agent}; what it wrote is {work}");
+            (said, Tone::Red)
+        }
+        (true, None) if !piece.joined => ("done by the lead".to_owned(), Tone::Green),
+        _ if piece.joined => ("joined".to_owned(), Tone::Green),
+        _ => match &piece.status {
+            BranchStatus::NoChanges => ("changed nothing".to_owned(), Tone::Dim),
+            BranchStatus::Ready => {
+                let why = piece.note.as_deref().unwrap_or("it did not land");
+                (format!("not joined: {why}"), Tone::Red)
+            }
+            status => (render::status_text(status).0, Tone::Red),
+        },
+    }
+}
+
 fn finish(report: &SplitReport, style: Style, json: bool) -> Outcome {
     let name = &report.lead.name;
     if json {
@@ -296,21 +346,7 @@ fn finish(report: &SplitReport, style: Style, json: bool) -> Outcome {
             .pieces
             .iter()
             .map(|piece| {
-                let (said, tone) = match (piece.joined, piece.taken_over, &piece.status) {
-                    (true, ..) => ("joined".to_owned(), Tone::Green),
-                    (_, true, _) => ("done by the lead".to_owned(), Tone::Green),
-                    (_, _, branchyard::BranchStatus::NoChanges) => {
-                        ("changed nothing".to_owned(), Tone::Dim)
-                    }
-                    (_, _, branchyard::BranchStatus::Ready) => (
-                        format!(
-                            "not joined: {}",
-                            piece.note.as_deref().unwrap_or("it did not land")
-                        ),
-                        Tone::Red,
-                    ),
-                    (_, _, status) => (render::status_text(status).0, Tone::Red),
-                };
+                let (said, tone) = outcome(piece);
                 vec![
                     Cell::plain(piece.name.clone()),
                     Cell::plain(piece.harness.clone()),
@@ -331,15 +367,17 @@ fn finish(report: &SplitReport, style: Style, json: bool) -> Outcome {
             .cost_usd
             .map(|usd| format!(" ({} reported)", render::usd(usd)))
             .unwrap_or_default();
-        let what = match report.done {
-            true => "one change, ready to merge",
-            false => "not finished",
+        let stopped = branchyard::operations::stop_text(&report.lead.status);
+        let what = match (report.done, stopped) {
+            (true, _) => "one change, ready to merge".to_owned(),
+            (false, None) => "not finished".to_owned(),
+            (false, Some(why)) => format!("not finished: the lead {why}"),
         };
         print(&format!(
             "\n{table}\n{name}: {what}; {}{cost}\n{}\n{}",
             check_line(&report.check),
             check_tail(&report.check),
-            next_lines(name, report.done, Some(format!("by split resume {name}")))
+            next_lines(name, report.done, Some(go_on(name, &report.lead.status)))
         ))?;
     }
     match report.done {
