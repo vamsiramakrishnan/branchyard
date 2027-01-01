@@ -5,7 +5,7 @@
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
 use crate::common;
 
-use branchyard::{BranchStatus, Envelope, Error, Policy, Spawn, TaskOptions};
+use branchyard::{Branch, BranchStatus, Delegate, Envelope, Error, Policy, Spawn, TaskOptions};
 use common::{fake_agent, Fixture};
 
 fn delegating(f: &Fixture, envelope: Envelope) -> TaskOptions {
@@ -97,8 +97,9 @@ fn a_child_in_its_scope_lands_and_one_that_strays_is_refused_with_its_paths() {
     assert!(inspected.owns_within.is_empty());
 }
 
-#[test]
-fn a_siblings_work_already_in_the_target_is_not_the_childs_change() {
+/// `a` and `b`, children of a root, which own `src/a` and `src/b`, and then
+/// one turn after the other, each of which says whose it is.
+fn after(turns: &[(&str, &str)]) -> (Fixture, Branch, Delegate) {
     let f = Fixture::new();
     let options = delegating(&f, Envelope::default());
     let root = f
@@ -109,30 +110,91 @@ fn a_siblings_work_already_in_the_target_is_not_the_childs_change() {
         .run()
         .unwrap();
     let delegate = root.delegate(options).unwrap();
-    delegate
-        .spawn(owning("WRITE src/a/x.txt=1", "a", &["src/a"]))
-        .unwrap();
-    delegate
-        .spawn(owning("WRITE src/b/y.txt=2", "b", &["src/b"]))
-        .unwrap();
+    for (prompt, name, owns) in [
+        ("WRITE src/a/x.txt=1", "a", "src/a"),
+        ("WRITE src/b/y.txt=2", "b", "src/b"),
+    ] {
+        delegate.spawn(owning(prompt, name, &[owns])).unwrap();
+    }
     root.wait_subtree().unwrap();
+    for (name, prompt) in turns {
+        f.yard
+            .branch(name)
+            .unwrap()
+            .send(prompt, delegating(&f, Envelope::default()))
+            .unwrap();
+    }
+    root.wait_subtree().unwrap();
+    (f, root, delegate)
+}
 
-    // b reconciles with a before either lands: a batch that merges a first
-    // explains a's files in b; the other order does not.
+/// The files that `root`'s branch has in `src`, each with its text.
+fn sources(f: &Fixture) -> Vec<(String, String)> {
+    let files = f.git(&["ls-tree", "-r", "--name-only", "by/root", "src"]);
+    let text = |file: &str| f.git(&["show", &format!("by/root:{file}")]);
+    files
+        .lines()
+        .map(|file| (file.to_owned(), text(file)))
+        .collect()
+}
+
+const MERGE_A: &str = "SH git merge -q --no-edit by/a";
+
+/// `b` reconciles with `a` before either is integrated. It has the work of
+/// `a` as it was then, so it goes in with `a`, in either order, or after it.
+#[test]
+fn a_child_that_merged_a_siblings_work_goes_in_with_that_sibling() {
+    for order in [["a", "b"], ["b", "a"]] {
+        let (f, _root, delegate) = after(&[("b", MERGE_A), ("a", "WRITE src/a/x.txt=3")]);
+        let report = delegate.check("b").unwrap();
+        assert!(report.outside_scope.is_empty(), "{report:?}");
+        denied(
+            delegate.integrate("b"),
+            &["b has merged the work of a", "`by integrate a b`"],
+        );
+        let merged = delegate.integrate_all(&order).unwrap();
+        assert_eq!(merged.branches.len(), 2);
+        let files = [("src/a/x.txt", "3\n"), ("src/b/y.txt", "2\n")]
+            .map(|(file, text)| (file.to_owned(), text.to_owned()));
+        assert_eq!(sources(&f), files, "{order:?}");
+    }
+}
+
+/// `b` merges the branch of `a` and then takes back what `a` wrote. Integrated
+/// with both, or after `a`, their parent's branch would lose it, without a
+/// conflict.
+#[test]
+fn undoing_a_siblings_work_is_the_childs_own_change() {
+    let undo = "SH git rm -q src/a/x.txt";
+    let (f, root, delegate) = after(&[("b", MERGE_A), ("b", undo)]);
+    let report = delegate.check("b").unwrap();
+    assert_eq!(report.outside_scope, ["src/a/x.txt"], "{report:?}");
+    let said = ["b changed 1 file outside", "src/a/x.txt"];
+    denied(delegate.integrate_all(&["a", "b"]), &said);
+    delegate.integrate("a").unwrap();
+    denied(delegate.integrate("b"), &said);
+
+    // As the engine tells a child that it lands: the file as `a` had it.
     delegate
-        .send("b", "SH git merge -q --no-edit by/a")
+        .send("b", "SH git checkout -q by/a -- src/a/x.txt")
         .unwrap();
     root.wait_subtree().unwrap();
-    denied(
-        delegate.integrate_all(&["b", "a"]),
-        &["b changed", "src/a/x.txt"],
-    );
-    let merged = delegate.integrate_all(&["a", "b"]).unwrap();
-    assert_eq!(merged.branches.len(), 2);
-    assert_eq!(
-        common::git(&root.info().worktree, &["ls-files", "src"]),
-        "src/a/x.txt\nsrc/b/y.txt\n"
-    );
+    delegate.integrate("b").unwrap();
+    assert_eq!(sources(&f).len(), 2);
+}
+
+/// A child that merges its parent's branch has its files as they were then.
+/// They are not the child's changes once its parent has gone on.
+#[test]
+fn an_older_version_of_the_parents_files_is_not_the_childs_change() {
+    let (f, _root, delegate) = after(&[
+        ("root", "WRITE src/own.txt=old"),
+        ("b", "SH git merge -q --no-edit by/root"),
+        ("root", "WRITE src/own.txt=new"),
+    ]);
+    assert!(delegate.check("b").unwrap().outside_scope.is_empty());
+    delegate.integrate("b").unwrap();
+    assert_eq!(f.git(&["show", "by/root:src/own.txt"]), "new\n");
 }
 
 #[test]

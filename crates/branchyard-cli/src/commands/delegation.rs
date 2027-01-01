@@ -1033,13 +1033,11 @@ pub fn graph(env: &Env, target: &Target, args: &GraphArgs) -> Outcome {
                     let live = Live::start_to(env, &args.task, true, json, None);
                     let result = (|| {
                         let yard = open_yard()?;
-                        let started = yard.resume_graph(&live.options(&args.task)?)?;
-                        for name in &started {
-                            if let Some(parent) = yard.branch(name)?.info().parent.clone() {
-                                yard.branch(&parent)?.wait_subtree()?;
-                            }
-                        }
-                        Ok(serde_json::json!({ "started": started }))
+                        let resumed = yard.resume_graph(&live.options(&args.task)?);
+                        // The turns it started run on this process's
+                        // threads, also when another could not start.
+                        let ran = yard.wait_here();
+                        resumed.map(|_| serde_json::json!({ "started": ran }))
                     })();
                     live.console.finish();
                     result
@@ -1054,7 +1052,7 @@ pub fn graph(env: &Env, target: &Target, args: &GraphArgs) -> Outcome {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
-                _ => "nothing was waiting on settled prerequisites\n".into(),
+                _ => "no branch had a turn to start\n".into(),
             })
         }
     }

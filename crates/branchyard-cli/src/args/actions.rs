@@ -1670,7 +1670,9 @@ pub enum GraphAction {
         #[command(flatten)]
         perms: Perms,
     },
-    /// Start dependents whose prerequisites settled while no engine was running
+    /// Go on after a crash: start what waited, land what is finished, wake the parents
+    ///
+    /// It stays until the turns it started, and those they led to, have ended.
     Resume {
         #[command(flatten)]
         perms: Perms,

@@ -709,6 +709,14 @@ impl Workspace {
         }))
     }
 
+    /// Whether [`Workspace::snapshot`] would commit anything now. Does not
+    /// touch the worktree's index.
+    pub fn uncommitted(&self) -> Result<bool, GitError> {
+        let tree = self.working_tree()?;
+        let head = resolve_in(&self.path, "HEAD")?;
+        Ok(tree != tree_of(&self.path, &head)?)
+    }
+
     /// Unified diff from `base` to the current working tree, including
     /// untracked files not ignored by `.gitignore`. Does not touch the
     /// worktree's index.

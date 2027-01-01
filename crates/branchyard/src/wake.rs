@@ -212,9 +212,7 @@ pub(crate) fn has_active_work(store: &Store, parent: &str, below: &[crate::Branc
     }) {
         return true;
     }
-    let landable: BTreeSet<String> = crate::land::landable_children(store, parent)
-        .into_iter()
-        .collect();
+    let landable = crate::land::landable_children(store, parent);
     if !landable.is_empty() {
         return true;
     }
@@ -275,9 +273,7 @@ pub(crate) fn park(
     }
     let store = yard.store();
     let below = delegation::descendants(&store, &record.info.name)?;
-    let landable: BTreeSet<String> = crate::land::landable_children(&store, &record.info.name)
-        .into_iter()
-        .collect();
+    let landable = crate::land::landable_children(&store, &record.info.name);
     let running: Vec<String> = below
         .iter()
         .filter(|info| match info.status {
@@ -426,16 +422,34 @@ fn parked_branches(store: &Store) -> Vec<String> {
 }
 
 /// Wake every parked branch in the repository whose descendants have
-/// settled, under `options` unless this process ran its parked turn.
-/// Returns those woken.
+/// settled, under `options` unless this process ran its parked turn, and
+/// land what is ready under the parked and the idle ones. Returns those
+/// woken. One that fails does not stop the others; the first error is
+/// returned after all were tried.
 pub(crate) fn resume(yard: &Yard, options: &TaskOptions) -> Result<Vec<String>, Error> {
-    let mut woken = Vec::new();
-    for name in parked_branches(&yard.store()) {
-        if look(yard, &name, Some(options))? {
-            woken.push(name);
+    let records = yard.store().list()?;
+    let to_land: BTreeSet<&str> = records
+        .iter()
+        .filter(|record| crate::land::pending(record))
+        .filter_map(|record| record.info.parent.as_deref())
+        .collect();
+    let (mut woken, mut failed) = (Vec::new(), None);
+    for record in &records {
+        let name = &record.info.name;
+        let lands = crate::land::idle(record) && to_land.contains(name.as_str());
+        if !lands && !is_parked(&record.info.status) {
+            continue;
+        }
+        match look(yard, name, Some(options)) {
+            Ok(true) => woken.push(name.clone()),
+            Ok(false) => {}
+            Err(error) => failed = failed.or(Some(error)),
         }
     }
-    Ok(woken)
+    match failed {
+        Some(error) => Err(error),
+        None => Ok(woken),
+    }
 }
 
 /// If `name` is parked and nothing below it will still run, start its

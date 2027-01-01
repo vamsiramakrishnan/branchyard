@@ -202,6 +202,19 @@ impl std::error::Error for IntegrationError {
     }
 }
 
+impl IntegrationError {
+    /// This error of a [`Staged`](crate::Staged) integration of one candidate
+    /// with one check, where there are no others to tell them from, as
+    /// [`Repository::integrate`] returns it.
+    pub fn alone(self) -> IntegrationError {
+        match self {
+            Self::ConflictWith { files, .. } => Self::Conflict { files },
+            Self::CheckStopped { error, .. } => *error,
+            other => other,
+        }
+    }
+}
+
 impl From<GitError> for IntegrationError {
     fn from(e: GitError) -> Self {
         Self::Git(e)
@@ -258,53 +271,19 @@ impl Repository {
         expected: &Commit,
         check: Option<&Check>,
     ) -> Result<Integrated, IntegrationError> {
-        let target_ref = self.target_ref(target)?;
-        if !is_object_id(expected.as_str()) {
-            return Err(GitError::InvalidRevision(expected.0.clone()).into());
+        let mut staged = self.stage(target, expected)?;
+        staged.merge(candidate).map_err(IntegrationError::alone)?;
+        if !staged.moves()? {
+            return Err(IntegrationError::AlreadyIntegrated);
         }
-        let actual = self.read_ref(&target_ref)?;
-        if actual.as_ref() != Some(expected) {
-            return Err(IntegrationError::TargetMoved {
-                expected: expected.clone(),
-                actual,
-            });
-        }
-        self.validate_candidate(candidate, expected)?;
-        self.refuse_dirty_checkouts(&target_ref, expected, None)?;
-
-        let scratch = TempWorktree::create(self, expected)?;
-        let merged = merge(&scratch.path, candidate, target, expected)?;
-        // Every precondition of the promotion before the check, which may
-        // run for many minutes: a file in the way of the merge too.
-        self.refuse_dirty_checkouts(&target_ref, expected, Some(&merged))?;
-
-        let check_output_tail = match check {
-            None => None,
-            Some(check) => match check::run(check, &scratch.path) {
-                Err(e) => return Err(IntegrationError::CheckNotStarted(e)),
-                Ok((CheckOutcome::Exited(status), tail)) if status.success() => Some(tail),
-                Ok((CheckOutcome::Exited(status), output_tail)) => {
-                    return Err(IntegrationError::CheckFailed {
-                        status,
-                        output_tail,
-                    })
-                }
-                Ok((CheckOutcome::TimedOut, output_tail)) => {
-                    return Err(IntegrationError::CheckTimedOut {
-                        timeout: check.timeout,
-                        output_tail,
-                    })
-                }
-            },
-        };
-
+        let check = check.map_or(&[][..], std::slice::from_ref);
+        let check_output_tail = staged.check(check).map_err(IntegrationError::alone)?.pop();
         let reason = format!("branchyard: integrate {}", candidate.branch.branch());
-        let stale_checkouts = self.promote(&target_ref, expected, &merged, &reason)?;
-        drop(scratch);
+        let stale_checkouts = staged.promote(&reason)?;
         Ok(Integrated {
             target: target.to_owned(),
             previous: expected.clone(),
-            merged,
+            merged: staged.merged().clone(),
             check_output_tail,
             stale_checkouts,
         })
@@ -336,132 +315,23 @@ impl Repository {
         expected: &Commit,
         checks: &[Check],
     ) -> Result<IntegratedMany, IntegrationError> {
-        let target_ref = self.target_ref(target)?;
-        if !is_object_id(expected.as_str()) {
-            return Err(GitError::InvalidRevision(expected.0.clone()).into());
-        }
-        let actual = self.read_ref(&target_ref)?;
-        if actual.as_ref() != Some(expected) {
-            return Err(IntegrationError::TargetMoved {
-                expected: expected.clone(),
-                actual,
-            });
-        }
-        let mut pending = Vec::new();
-        let mut results = Vec::new();
+        let mut staged = self.stage(target, expected)?;
         for candidate in candidates {
-            match self.validate_candidate(candidate, expected) {
-                Ok(()) => pending.push(candidate),
-                Err(IntegrationError::AlreadyIntegrated) => {}
-                Err(error) => return Err(error),
-            }
+            staged.merge(candidate)?;
         }
-        if pending.is_empty() {
-            return Ok(IntegratedMany {
-                target: target.to_owned(),
-                previous: expected.clone(),
-                merged: expected.clone(),
-                candidates: candidates
-                    .iter()
-                    .map(|c| MergedCandidate {
-                        branch: c.branch.branch(),
-                        head: c.head.clone(),
-                        onto: expected.clone(),
-                        merge: None,
-                    })
-                    .collect(),
-                check_output_tails: Vec::new(),
-                stale_checkouts: Vec::new(),
-            });
-        }
-        self.refuse_dirty_checkouts(&target_ref, expected, None)?;
-
-        let scratch = TempWorktree::create(self, expected)?;
-        let mut head = expected.clone();
-        let mut merged_names: Vec<String> = Vec::new();
-        for candidate in candidates {
-            let name = candidate.branch.branch();
-            if !pending.iter().any(|p| std::ptr::eq(*p, candidate)) {
-                results.push(MergedCandidate {
-                    branch: name,
-                    head: candidate.head.clone(),
-                    onto: head.clone(),
-                    merge: None,
-                });
-                continue;
-            }
-            let merge_commit = match merge(&scratch.path, candidate, target, &head) {
-                Ok(commit) => Some(commit),
-                // Brought in by a candidate merged before it.
-                Err(IntegrationError::AlreadyIntegrated) => None,
-                Err(IntegrationError::Conflict { files }) => {
-                    return Err(IntegrationError::ConflictWith {
-                        candidate: name,
-                        merged: merged_names,
-                        files,
-                    })
-                }
-                Err(error) => return Err(error),
-            };
-            let onto = head.clone();
-            if let Some(commit) = &merge_commit {
-                head = commit.clone();
-                merged_names.push(name.clone());
-            }
-            results.push(MergedCandidate {
-                branch: name,
-                head: candidate.head.clone(),
-                onto,
-                merge: merge_commit,
-            });
-        }
-        let merged = head;
-        if &merged == expected {
-            drop(scratch);
-            return Ok(IntegratedMany {
-                target: target.to_owned(),
-                previous: expected.clone(),
-                merged,
-                candidates: results,
-                check_output_tails: Vec::new(),
-                stale_checkouts: Vec::new(),
-            });
-        }
-        // As in `integrate`: refused before the checks, not after them.
-        self.refuse_dirty_checkouts(&target_ref, expected, Some(&merged))?;
-
         let mut check_output_tails = Vec::new();
-        for (index, check) in checks.iter().enumerate() {
-            let error = match check::run(check, &scratch.path) {
-                Err(e) => IntegrationError::CheckNotStarted(e),
-                Ok((CheckOutcome::Exited(status), tail)) if status.success() => {
-                    check_output_tails.push(tail);
-                    continue;
-                }
-                Ok((CheckOutcome::Exited(status), output_tail)) => IntegrationError::CheckFailed {
-                    status,
-                    output_tail,
-                },
-                Ok((CheckOutcome::TimedOut, output_tail)) => IntegrationError::CheckTimedOut {
-                    timeout: check.timeout,
-                    output_tail,
-                },
-            };
-            return Err(IntegrationError::CheckStopped {
-                index,
-                error: Box::new(error),
-            });
+        let mut stale_checkouts = Vec::new();
+        if staged.moves()? {
+            check_output_tails = staged.check(checks)?;
+            let names: Vec<String> = candidates.iter().map(|c| c.branch.branch()).collect();
+            let reason = format!("branchyard: integrate {}", names.join(", "));
+            stale_checkouts = staged.promote(&reason)?;
         }
-
-        let names: Vec<String> = candidates.iter().map(|c| c.branch.branch()).collect();
-        let reason = format!("branchyard: integrate {}", names.join(", "));
-        let stale_checkouts = self.promote(&target_ref, expected, &merged, &reason)?;
-        drop(scratch);
         Ok(IntegratedMany {
             target: target.to_owned(),
             previous: expected.clone(),
-            merged,
-            candidates: results,
+            merged: staged.merged().clone(),
+            candidates: staged.candidates().to_vec(),
             check_output_tails,
             stale_checkouts,
         })
@@ -470,7 +340,7 @@ impl Repository {
     /// Steps 4 and 5 of [`Repository::integrate`]: the compare-and-swap of
     /// `target_ref` from `expected` to `merged`, then the checkouts moved.
     /// Returns the checkouts that could not be moved.
-    fn promote(
+    pub(crate) fn promote(
         &self,
         target_ref: &str,
         expected: &Commit,
@@ -562,11 +432,17 @@ impl Repository {
     /// not an error; one that cannot start is
     /// [`IntegrationError::CheckNotStarted`].
     pub fn verify(&self, commit: &Commit, check: &Check) -> Result<Verified, IntegrationError> {
+        self.worktree_at(commit)?.check(check)
+    }
+
+    /// The first half of [`Repository::verify`]: `commit` checked out in a
+    /// new temporary worktree, removed when the result is dropped. As with
+    /// [`Repository::merged_worktree`], a caller's lock need not be held
+    /// while the check runs.
+    pub fn worktree_at(&self, commit: &Commit) -> Result<MergedWorktree, IntegrationError> {
         let commit = self.resolve(commit.as_str())?;
         let scratch = TempWorktree::create(self, &commit)?;
-        let verified = verified(check, &scratch.path, commit);
-        drop(scratch);
-        verified
+        Ok(MergedWorktree { scratch, commit })
     }
 
     /// Runs `check` on `head` merged into `onto` (a commit of `target`, a
@@ -620,7 +496,7 @@ impl Repository {
         Ok(MergedWorktree { scratch, commit })
     }
 
-    fn target_ref(&self, target: &str) -> Result<String, GitError> {
+    pub(crate) fn target_ref(&self, target: &str) -> Result<String, GitError> {
         let target_ref = format!("refs/heads/{target}");
         if target.is_empty()
             || target.starts_with('-')
@@ -633,7 +509,7 @@ impl Repository {
         Ok(target_ref)
     }
 
-    fn read_ref(&self, full_ref: &str) -> Result<Option<Commit>, GitError> {
+    pub(crate) fn read_ref(&self, full_ref: &str) -> Result<Option<Commit>, GitError> {
         let (out, args) = Git::new(&self.root)
             .args(["rev-parse", "--verify", "--quiet", full_ref])
             .output()?;
@@ -646,7 +522,7 @@ impl Repository {
         }
     }
 
-    fn validate_candidate(
+    pub(crate) fn validate_candidate(
         &self,
         candidate: &Candidate,
         expected: &Commit,
@@ -675,7 +551,7 @@ impl Repository {
     /// The worktrees with `target_ref` checked out, or
     /// [`IntegrationError::DirtyTarget`] for the first one that moving from
     /// `expected` (to `merged`, when given) could lose work in.
-    fn refuse_dirty_checkouts(
+    pub(crate) fn refuse_dirty_checkouts(
         &self,
         target_ref: &str,
         expected: &Commit,
@@ -703,16 +579,17 @@ impl Repository {
     }
 }
 
-/// A merge in a temporary worktree, from [`Repository::merged_worktree`];
-/// the worktree is removed when this is dropped.
+/// A merge in a temporary worktree, from [`Repository::merged_worktree`], or
+/// a commit as it is, from [`Repository::worktree_at`]; the worktree is
+/// removed when this is dropped.
 pub struct MergedWorktree {
     scratch: TempWorktree,
     commit: Commit,
 }
 
 impl MergedWorktree {
-    /// The commit checked out: the merge, or the target's commit when it
-    /// already contained the head.
+    /// The commit checked out: the merge, the target's commit when it
+    /// already contained the head, or the commit asked for.
     pub fn commit(&self) -> &Commit {
         &self.commit
     }
@@ -774,8 +651,9 @@ fn verdict((outcome, output_tail): (CheckOutcome, String), commit: Commit) -> Ve
 }
 
 /// Merges the candidate head into the detached `expected` in `dir`; returns
-/// the merge commit.
-fn merge(
+/// the merge commit. One that fails is left as it is, for the caller to undo
+/// or to throw away with `dir`.
+pub(crate) fn merge(
     dir: &Path,
     candidate: &Candidate,
     target: &str,
@@ -797,10 +675,6 @@ fn merge(
         let unmerged = Git::new(dir)
             .args(["diff", "--name-only", "-z", "--diff-filter=U"])
             .run();
-        best_effort(
-            "abort the merge",
-            Git::new(dir).args(["merge", "--abort"]).output(),
-        );
         let files: Vec<String> = unmerged
             .unwrap_or_default()
             .split('\0')
@@ -854,7 +728,6 @@ fn blocks_update(worktree: &Path, from: &Commit, to: Option<&Commit>) -> Result<
         .any(|p| fs::symlink_metadata(worktree.join(p)).is_ok()))
 }
 
-/// A detached worktree that is removed when dropped.
 /// What [`Repository::check_commit`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckResult {
@@ -879,13 +752,15 @@ impl Repository {
     }
 }
 
-struct TempWorktree {
+/// A detached worktree that is removed when dropped.
+#[derive(Debug)]
+pub(crate) struct TempWorktree {
     root: PathBuf,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
 }
 
 impl TempWorktree {
-    fn create(repo: &Repository, at: &Commit) -> Result<Self, GitError> {
+    pub(crate) fn create(repo: &Repository, at: &Commit) -> Result<Self, GitError> {
         fs::create_dir_all(&repo.scratch)?;
         let path = repo
             .scratch

@@ -104,6 +104,9 @@ pub(crate) fn merge(yard: &Yard, name: &str, target: &str) -> Result<Merged, Err
         });
     }
     let branch = names::validate(name)?;
+    // After whoever else in this process integrates into it, so that this
+    // starts from what they leave.
+    let _turn = git::target(&yard.root, target);
     let expected = git::local_branch(&yard.root, target)?
         .ok_or_else(|| Error::Git(format!("no local branch named {target}")))?;
     // Journaled per candidate and target, outside any turn. A merge whose
@@ -266,16 +269,28 @@ fn integrate(
         argv,
         timeout: CHECK_TIMEOUT,
     });
-    let integrated = {
-        let _lock = git::lock();
-        yard.repo.integrate(
-            &proposal,
-            target,
-            &Commit(expected.to_owned()),
-            check.as_ref(),
-        )
-    };
-    let integrated = integrated.map_err(|e| match integration_error(e, target) {
+    let expected = Commit(expected.to_owned());
+    let reason = format!("branchyard: integrate {}", record.info.git_branch);
+    // As [`branchyard_workspace::Repository::integrate`], but for the git
+    // lock, which is free while the check runs.
+    let integrated = git::lend(
+        || yard.repo.stage(target, &expected),
+        |staged| {
+            let moves = {
+                let _lock = git::lock();
+                staged.merge(&proposal)?;
+                staged.moves()?
+            };
+            if !moves {
+                return Err(IntegrationError::AlreadyIntegrated);
+            }
+            staged.check(check.as_slice())?;
+            let _lock = git::lock();
+            let stale = staged.promote(&reason)?;
+            Ok((staged.merged().clone(), stale))
+        },
+    );
+    let integrated = integrated.map_err(|e| match integration_error(e.alone(), target) {
         Error::CheckFailed {
             output_tail,
             ran,
@@ -295,21 +310,21 @@ fn integrate(
             own_work,
         },
         other => other,
-    })?;
+    });
+    let (commit, stale) = integrated?;
     let mut recorder = Recorder::fenced(&store, fence, None);
-    for worktree in &integrated.stale_checkouts {
+    for worktree in &stale {
         recorder.record(Activity::Warning(format!(
-            "{} still has {target}'s previous files; run `git read-tree -m -u {} {}` there",
+            "{} still has {target}'s previous files; run `git read-tree -m -u {expected} \
+             {commit}` there",
             worktree.display(),
-            integrated.previous,
-            integrated.merged
         )))?;
     }
     Ok(Merged {
         branch: name,
         target: target.to_owned(),
-        previous: integrated.previous.0,
-        commit: integrated.merged.0,
+        previous: expected.0,
+        commit: commit.0,
         already: false,
         via: None,
     })

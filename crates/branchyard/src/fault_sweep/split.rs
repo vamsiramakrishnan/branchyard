@@ -136,33 +136,13 @@ fn judge(trial: &Trial) -> Result<(), String> {
     agrees(&yard)
 }
 
-/// One in so many of a split's points is tried: there are hundreds, and
-/// each trial runs up to six agents. `BY_SWEEP_EVERY=1` tries them all, and
-/// `BY_SWEEP_AT=137` that one.
+/// One in so many points is tried ([`sweep_some`]): each trial runs up to six
+/// agents.
 const EVERY: usize = 13;
 
-/// [`sweep`] of `fault` over a split, at its `first` point and each `every`
-/// after it. At least `least` must fire.
-fn cut_off(
-    what: &str,
-    (first, every, least): (usize, usize, usize),
-    fault: impl Fn(usize) -> Fault + Sync,
-) {
-    let set = |name: &str| std::env::var(name).ok().map(|n| n.parse().unwrap());
-    let every = set("BY_SWEEP_EVERY").unwrap_or(every);
-    let (first, every, least) = match set("BY_SWEEP_AT") {
-        Some(at) => (at, 1_000_000, 1),
-        None => (first.min(every), every, least),
-    };
-    sweep(&format!("Split, {what}"), least, |n| {
-        let trial = trial();
-        let at = first + (n - 1) * every;
-        let status = trial.act(Act::Split, Some(fault(at)));
-        if let Err(why) = trial.faultless(status) {
-            return (true, Err(format!("at {at}: {why}")));
-        }
-        let judged = judge(&trial).map_err(|why| format!("at {at}: {why} (child: {status})"));
-        (trial.fired(), judged)
+fn cut_off(what: &str, some: (usize, usize, usize), fault: impl Fn(usize) -> Fault + Sync) {
+    sweep_some(&format!("Split, {what}"), some, |at| {
+        struck(&trial(), Act::Split, fault(at), judge)
     });
 }
 

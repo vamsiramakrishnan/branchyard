@@ -6,6 +6,12 @@
 
 - Give a split more money when it runs out, and it goes on where it stopped: `by split resume csv-export --budget-usd 40`. The amount is for the whole split, with what it spent before.
 
+**Changed**
+
+- Finished work lands in groups. When you leave the merging to Branchyard (`--land`), it now merges every piece that is ready, runs your check once and moves your branch once. It used to do that for one piece at a time. 16 finished pieces with a five-second check took 84 seconds; now they take 8. [How landing works](docs/delegation.md#landing).
+- One bad piece no longer holds up the others. When your check fails on a group, Branchyard finds the piece that broke it, lands the rest and sends that one back to its agent. With one bad piece among those 16, the other 15 are in after 15 seconds instead of 85. If they all share their lead's check, none of them landed before.
+- Your other agents keep going while a check runs. Their commits and merges used to wait until `by merge`, `by integrate` or a landing had finished its check.
+
 **Fixed**
 
 - `by split` keeps what an agent wrote before it ran out of money, time or turns. It used to tell the lead that nothing was done, and the lead started that piece over. Now Branchyard joins the work, and the lead finishes it from there. A piece that waits for it starts once it is whole. [When a piece goes wrong](docs/split.md#when-a-piece-goes-wrong).
@@ -14,9 +20,12 @@
 - An agent that is stopped while it runs `git` keeps its work. Git left its lock behind, so the commit at the end of the turn failed and the branch ended `failed` with nothing saved. Branchyard now removes such a lock from the agent's folder, never from yours.
 - A branch is free again as soon as its last write has failed. It used to count as busy for up to 30 seconds, and a retry in that time gave up on it.
 - `--land` no longer lands work whose agent died halfway. The parent hears that it was cut off and which branch it is on, and it lands once the agent has finished it.
+- An agent that merges another agent's branch, to resolve a conflict, no longer gets the blame for the other's files and mistakes. Its work goes in with the other's, or after it.
+- A crash right after a piece landed could leave that piece out when you merged its parent. Now recovery takes it in.
+- `by graph resume` finishes the job after a crash. It used to wake the lead and exit at once, which cut the lead off. Now it lands what is finished, wakes the lead and stays until the agents are done.
 - A release now starts the retry of its dropped Mac jobs itself. The 0.12.1 notes say GitHub does that every 15 minutes, but GitHub first ran that schedule four and a half hours late, so we started the retry by hand. [When no Mac is free](docs/distribution.md#when-no-mac-is-free).
 
-Evidence: tests with a fake agent, which cut a split off at every one of its commits and `git` calls. We also finished a real job of 112 modules and 16 agents, 11 of which had run out of money; [the record](docs/dogfood/round9/README.md) says what happened. Not done: a crash in a split of that size with real agents.
+Evidence: tests with a fake agent, which cut off a split, and a landing, at every one of their commits and `git` calls. We also finished a real job of 112 modules and 16 agents, 11 of which had run out of money ([the record](docs/dogfood/round9/README.md)), and landed the work of six real agents in groups, also with `by` killed in the middle of the check ([the record](docs/dogfood/round10/README.md)). The landing times are from 0.12.1 and this version on one machine with four cores and fake agents, 31 December 2026. Not done: a crash in a split of 16 real agents, and groups of more than three with real agents.
 
 ## 0.12.1 - 2026-12-29
 

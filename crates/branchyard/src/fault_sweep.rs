@@ -25,7 +25,7 @@
 //! commits run on PostgreSQL too (the `postgres` feature).
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -35,6 +35,7 @@ use branchyard_testkit::{wait, Scratch};
 
 use crate::{Activity, BranchStatus, Error, PlanActivity, PlanPhase, Policy, TaskOptions, Yard};
 
+mod landing;
 #[cfg(target_os = "linux")]
 mod power;
 mod sandbox;
@@ -67,6 +68,9 @@ enum Act {
     Retry,
     /// `by split`, from its plan to one change ([`split`]).
     Split,
+    /// Pieces of a task made ready to land, and landed ([`landing`]).
+    Pieces,
+    Land,
 }
 
 impl Act {
@@ -84,6 +88,8 @@ impl Act {
             Act::Recover => "recover",
             Act::Retry => "retry",
             Act::Split => "split",
+            Act::Pieces => "pieces",
+            Act::Land => "land",
         }
     }
 
@@ -106,7 +112,7 @@ impl Act {
     /// The turn the branch has run before this act.
     fn after(self) -> Option<Act> {
         match self {
-            Act::Run | Act::Plan | Act::Recover | Act::Split => None,
+            Act::Run | Act::Plan | Act::Recover | Act::Split | Act::Pieces | Act::Land => None,
             Act::Approve | Act::Replan | Act::Reject => Some(Act::Plan),
             _ => Some(Act::Run),
         }
@@ -303,6 +309,51 @@ impl Trial {
         let stderr = std::fs::File::create(self.path("stderr")).unwrap();
         let mut command = self.command(act, fault);
         command.stderr(stderr).status().unwrap()
+    }
+
+    /// `act` in an engine of its own, which `fault` holds; `None` when it was
+    /// done before that.
+    fn held(&self, act: Act, fault: Fault) -> Option<Child> {
+        let mut engine = self.command(act, Some(fault)).spawn().unwrap();
+        let reached = self.path("fault.reached");
+        wait::until("the engine is held or done", || {
+            reached.exists() || engine.try_wait().unwrap().is_some()
+        });
+        reached.exists().then_some(engine)
+    }
+
+    /// Let the engine that [`Trial::held`] holds go on, and see it end.
+    fn let_go(&self, mut held: Child) -> ExitStatus {
+        std::fs::write(self.path("fault.go"), "").unwrap();
+        held.wait().unwrap()
+    }
+
+    /// Do `second` in another engine while `first` is held, then let that one
+    /// go on: how each ended, and whether the second did while the first was
+    /// held. It may instead wait for what the first holds; then it goes on
+    /// once the first does.
+    fn beside(&self, first: Child, second: Act) -> (ExitStatus, ExitStatus, bool) {
+        let mut two = self
+            .command(second, None)
+            .env("BY_GIT_LOG", self.path("git-two.log"))
+            .spawn()
+            .unwrap();
+        let done =
+            wait::try_until_for(Duration::from_secs(2), || two.try_wait().unwrap().is_some())
+                .is_ok();
+        let one = self.let_go(first);
+        (one, two.wait().unwrap(), done)
+    }
+
+    /// A commit that a person makes on `branch`. By ref, so that a lock an
+    /// engine holds on a checkout's index does not decide it.
+    fn commit_by_hand(&self, branch: &str) -> String {
+        let before = self.git(&["rev-parse", branch]);
+        let tree = format!("{before}^{{tree}}");
+        let mine = self.git(&["commit-tree", "-p", &before, "-m", "by hand", &tree]);
+        let branch = format!("refs/heads/{branch}");
+        self.git(&["update-ref", &branch, &mine, &before]);
+        mine
     }
 
     /// Fails if the last act ended badly and no fault was the reason: the
@@ -727,6 +778,8 @@ fn engine_child() {
         "reject" => decide(&yard, Act::Reject, Path::new(&agent)).unwrap(),
         "run" => drop(run(&yard, Path::new(&agent)).unwrap()),
         "split" => assert!(split::run(&yard, Path::new(&agent)).unwrap().done),
+        "pieces" => landing::pieces(&yard, Path::new(&agent)).unwrap(),
+        "land" => landing::land(&yard, Path::new(&agent)).unwrap(),
         "send" => {
             let branch = yard.branch(NAME).unwrap();
             drop(
@@ -828,15 +881,46 @@ fn sweep_faults_in(
     let what = format!("{act:?} {:?}", fault(0));
     sweep(&what, least, |n| {
         let trial = Trial::ready_for(act, scope.map(|s| format!("{s}-{n}")));
-        let status = trial.act(act, Some(fault(n)));
-        if let Err(why) = trial.faultless(status) {
-            return (true, Err(why));
-        }
-        let judged = trial
-            .judged(act)
-            .map_err(|why| format!("{why} (child: {status})"));
-        (trial.fired(), judged)
+        struck(&trial, act, fault(n), |trial| trial.judged(act))
     });
+}
+
+/// [`sweep`] of a long act: `trial` runs at its `first` point and each
+/// `every` after it, since it has hundreds and each trial runs several
+/// agents. `BY_SWEEP_EVERY=1` tries them all, and `BY_SWEEP_AT=137` that one.
+/// At least `least` must fire.
+fn sweep_some(
+    what: &str,
+    (first, every, least): (usize, usize, usize),
+    trial: impl Fn(usize) -> (bool, Result<(), String>) + Sync,
+) {
+    let set = |name: &str| std::env::var(name).ok().map(|n| n.parse().unwrap());
+    let every = set("BY_SWEEP_EVERY").unwrap_or(every);
+    let (first, every, least) = match set("BY_SWEEP_AT") {
+        Some(at) => (at, 1_000_000, 1),
+        None => (first.min(every), every, least),
+    };
+    sweep(what, least, |n| {
+        let at = first + (n - 1) * every;
+        let (fired, judged) = trial(at);
+        (fired, judged.map_err(|why| format!("at {at}: {why}")))
+    });
+}
+
+/// `act` struck by `fault`, on what `trial` made, then judged by `judge`:
+/// whether the fault fired, and what is wrong.
+fn struck(
+    trial: &Trial,
+    act: Act,
+    fault: Fault,
+    judge: impl Fn(&Trial) -> Result<(), String>,
+) -> (bool, Result<(), String>) {
+    let status = trial.act(act, Some(fault));
+    if let Err(why) = trial.faultless(status) {
+        return (true, Err(why));
+    }
+    let judged = judge(trial).map_err(|why| format!("{why} (child: {status})"));
+    (trial.fired(), judged)
 }
 
 /// `act` cut off at `first(n)`, then its recovery cut off at `second(m)`,
@@ -997,27 +1081,10 @@ fn sweep_pairs(first: Act, second: Act, least: usize, fault: impl Fn(usize) -> F
     let what = format!("{first:?} held at {:?} for {second:?}", fault(0));
     sweep(&what, least, |n| {
         let trial = Trial::ready_for(first, None);
-        let mut one = trial.command(first, Some(fault(n))).spawn().unwrap();
-        let reached = trial.path("fault.reached");
-        wait::until("the first engine is held or done", || {
-            reached.exists() || one.try_wait().unwrap().is_some()
-        });
-        if !reached.exists() {
+        let Some(held) = trial.held(first, fault(n)) else {
             return (false, Ok(()));
-        }
-        let mut two = trial
-            .command(second, None)
-            .env("BY_GIT_LOG", trial.path("git-two.log"))
-            .spawn()
-            .unwrap();
-        // The second may wait for what the first holds; then it goes on once
-        // the first does.
-        let done =
-            wait::try_until_for(Duration::from_secs(2), || two.try_wait().unwrap().is_some())
-                .is_ok();
-        std::fs::write(trial.path("fault.go"), "").unwrap();
-        let one = one.wait().unwrap();
-        let two = two.wait().unwrap();
+        };
+        let (one, two, done) = trial.beside(held, second);
         let judged = match first.after() {
             Some(Act::Plan) => trial.decided_once(first, one.success(), second, two.success()),
             _ => trial.explained(first, one.success(), second, two.success()),
@@ -1034,37 +1101,12 @@ fn sweep_pairs(first: Act, second: Act, least: usize, fault: impl Fn(usize) -> F
 #[test]
 fn a_commit_to_the_target_during_a_merge_is_never_lost() {
     sweep("Merge held for a commit", 10, |n| {
-        let trial = Trial::new();
-        assert!(trial.act(Act::Run, None).success(), "the turn before");
-        std::fs::remove_file(trial.path("git.log")).unwrap();
-        let mut merge = trial
-            .command(Act::Merge, Some(Fault::Git("pause", n)))
-            .spawn()
-            .unwrap();
-        let reached = trial.path("fault.reached");
-        wait::until("the merge is held or done", || {
-            reached.exists() || merge.try_wait().unwrap().is_some()
-        });
-        if !reached.exists() {
+        let trial = Trial::ready_for(Act::Merge, None);
+        let Some(held) = trial.held(Act::Merge, Fault::Git("pause", n)) else {
             return (false, Ok(()));
-        }
-        // By ref, so that a lock the merge holds on the checkout's index
-        // does not decide it.
-        let commit = |parent: &str| {
-            trial.git(&[
-                "commit-tree",
-                "-p",
-                parent,
-                "-m",
-                "by hand",
-                &format!("{parent}^{{tree}}"),
-            ])
         };
-        let before = trial.git(&["rev-parse", "main"]);
-        let mine = commit(&before);
-        trial.git(&["update-ref", "refs/heads/main", &mine, &before]);
-        std::fs::write(trial.path("fault.go"), "").unwrap();
-        let ended = merge.wait().unwrap();
+        let mine = trial.commit_by_hand("main");
+        let ended = trial.let_go(held);
         let main = trial.git(&["rev-list", "main"]);
         let judged = check(main.lines().any(|commit| commit == mine), || {
             format!("the commit made during the merge is gone (merge: {ended})")
