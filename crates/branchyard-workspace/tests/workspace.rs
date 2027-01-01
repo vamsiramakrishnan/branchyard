@@ -1234,6 +1234,15 @@ fn branch_head_is_where_git_has_the_branch() {
     let heads = fixture.repo.branch_heads(all).unwrap();
     let heads: Vec<_> = heads.into_iter().collect();
     assert_eq!(heads, [("by/one", at), ("by/two", two)]);
+
+    // In tables instead of files. An older git knows no such setting.
+    let tables = fixture.dir.join("tables");
+    let reftable = "init.defaultRefFormat=reftable";
+    git(&root, &["-c", reftable, "clone", "-q", ".", "../tables"]);
+    git(&tables, &["branch", "by/one"]);
+    let repo = Repository::open(&tables).unwrap();
+    assert_eq!(repo.branch_head("by/one").unwrap(), head("main"));
+    assert_eq!(repo.branch_head("by/two").unwrap(), None);
 }
 
 /// A candidate the target fast-forwarded to, then built on, is on the

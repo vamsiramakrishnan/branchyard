@@ -4,6 +4,7 @@ use branchyard_support::best_effort;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -128,18 +129,20 @@ impl Repository {
     }
 
     /// The commit that each of the local `branches` is at, without those that
-    /// do not exist. Read from each branch's own file, where
-    /// gitrepository-layout(5) has it, since this is asked at each look at a
-    /// branch and a process costs milliseconds. Git is asked, once, for those
-    /// that have no such file: it may have packed its references, or keep
-    /// them another way.
+    /// do not exist. Read where gitrepository-layout(5) has it, in the
+    /// branch's own file or in the one that git packs them into now and then,
+    /// since this is asked at each look at a branch and a process costs
+    /// milliseconds. Git is asked, once, for those in neither: it may keep
+    /// its references another way.
     pub fn branch_heads<'a>(
         &self,
         branches: impl IntoIterator<Item = &'a str>,
     ) -> Result<BTreeMap<&'a str, Commit>, GitError> {
-        let heads = power::common_dir(&power::own_git_dir(&self.root)?)?.join("refs/heads");
+        let common = power::common_dir(&power::own_git_dir(&self.root)?)?;
+        let heads = common.join("refs/heads");
         let inside = |part| matches!(part, Component::Normal(_));
-        let (mut found, mut elsewhere) = (BTreeMap::new(), BTreeSet::new());
+        let mut found = BTreeMap::new();
+        let (mut packed, mut elsewhere) = (BTreeSet::new(), BTreeSet::new());
         for branch in branches {
             let name = Path::new(branch);
             if branch.is_empty() || !name.components().all(inside) {
@@ -150,10 +153,29 @@ impl Repository {
                 Ok(at) if is_object_id(at) => {
                     found.insert(branch, Commit(at.to_owned()));
                 }
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    packed.insert(branch);
+                }
                 _ => {
                     elsewhere.insert(branch);
                 }
             }
+        }
+        // Read after the branches' own files: git removes one of those only
+        // once this one has what it says.
+        if !packed.is_empty() {
+            if let Ok(refs) = fs::read(common.join("packed-refs")) {
+                for (at, name) in refs.split(|byte| *byte == b'\n').filter_map(packed_branch) {
+                    if let Some(branch) = packed.take(name) {
+                        found.insert(branch, Commit(at.to_owned()));
+                    }
+                    // The branches come before the tags, which may be many.
+                    if packed.is_empty() {
+                        break;
+                    }
+                }
+            }
+            elsewhere.append(&mut packed);
         }
         if !elsewhere.is_empty() {
             let listed = Git::new(&self.root)
@@ -527,6 +549,13 @@ fn canonical_new_dir(dir: &Path) -> Result<PathBuf, GitError> {
         }
         _ => Ok(dir),
     }
+}
+
+/// The commit and the name of the local branch that a line of git's
+/// `packed-refs` is about, if it is about one.
+fn packed_branch(line: &[u8]) -> Option<(&str, &str)> {
+    let (at, name) = std::str::from_utf8(line).ok()?.split_once(" refs/heads/")?;
+    is_object_id(at).then_some((at, name))
 }
 
 fn base_key(name: &BranchName) -> String {

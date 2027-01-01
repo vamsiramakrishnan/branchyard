@@ -516,6 +516,18 @@ package = "branchyard-cli"
 tests = ["an_open_watch_sees_a_commit_made_by_hand"]
 
 [[rule]]
+id = "looking-at-a-packed-branch-starts-no-process"
+what = "A look at a branch finds it where git packed it, which git does by itself now and then, instead of starting a `git` process each time."
+contract = []
+file = "crates/branchyard-workspace/src/repo.rs"
+find = '''            if let Ok(refs) = fs::read(common.join("packed-refs")) {'''
+replace = '''            if let Ok(refs) = fs::read(common.join("no-packed-refs")) {'''
+package = "branchyard-cli"
+tests = [
+    "work::a_command_starts_as_many_git_processes_once_git_has_packed_its_references",
+]
+
+[[rule]]
 id = "a-turn-names-what-it-committed"
 what = "A turn whose `git` fails after the commit ends with that commit as what the branch offers, so whoever waited for the turn does not do the work again."
 contract = ["P2"]
