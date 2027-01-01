@@ -67,12 +67,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::delegation::Delegate;
+use crate::integrate::Group;
 use crate::projection::lock;
 use crate::record::Recorder;
 use crate::review::{ReviewSpec, Verdict};
 use crate::scope::Stray;
-use crate::state::{Ending, Lease, Record, Store};
-use crate::{git, Activity, BranchStatus, CandidateInfo, Error, MergedAll, TaskOptions, Yard};
+use crate::state::{Ending, Record, Store};
+use crate::{
+    candidate, git, Activity, BranchStatus, CandidateInfo, Error, MergedAll, TaskOptions, Yard,
+};
 
 /// Turns the engine sends one child to make its work land before it leaves
 /// the child for its parent.
@@ -306,25 +309,10 @@ fn sweep(yard: &Yard, parent: &str, given: Option<&TaskOptions>) -> Result<Swept
         return Ok(Swept::NotNow);
     }
     let landed = land(yard, &held, given);
-    let_go(yard, &held, lease)?;
+    // Its candidate has what landed, whether it is woken or settles as its
+    // turn ended.
+    candidate::let_go(yard, lease)?;
     landed
-}
-
-/// End the hold on `held`, whose branch its children may have moved: its
-/// candidate is what its branch now holds, so it is truthful whether it is
-/// woken or settles as its turn ended.
-fn let_go(yard: &Yard, held: &Record, lease: Lease) -> Result<(), Error> {
-    match refreshed(yard, held) {
-        // An idle branch that had nothing to integrate has now.
-        Ok(Some((record, candidate))) => lease.finish(
-            &Ending::changed(&record, &held.info.status).after(Activity::Snapshot(candidate)),
-        ),
-        Ok(None) => lease.release(),
-        Err(error) => {
-            lease.release()?;
-            Err(error)
-        }
-    }
 }
 
 /// Join `names`, children of `parent`, whatever the parent's state and
@@ -349,7 +337,7 @@ pub(crate) fn join(yard: &Yard, parent: &str, names: &[String]) -> Result<(), Er
     }
     let (held, lease) = crate::ops::hold(yard, parent)?;
     let joined = join_each(yard, &held, names);
-    let_go(yard, &held, lease)?;
+    candidate::let_go(yard, lease)?;
     joined
 }
 
@@ -424,6 +412,13 @@ fn to_review(child: &Record) -> Option<(&ReviewSpec, &CandidateInfo)> {
     (approved != Some(candidate.commit.as_str())).then_some((spec, candidate))
 }
 
+/// Whether `child` was moved off the commit it started from, so that what it
+/// holds cannot be integrated.
+fn moved_off(yard: &Yard, child: &Record) -> bool {
+    let (base, candidate) = (&child.info.base, child.info.candidate.as_ref());
+    candidate.is_some_and(|c| !crate::ops::still_in(yard, base, &c.commit))
+}
+
 /// The paths `child` changed.
 fn changed(yard: &Yard, child: &Record) -> Result<Vec<String>, Error> {
     match &child.info.candidate {
@@ -444,12 +439,12 @@ fn land(yard: &Yard, parent: &Record, given: Option<&TaskOptions>) -> Result<Swe
         delegate,
         options,
     };
-    let children: Vec<Record> = parent
-        .info
-        .children
-        .iter()
-        .filter_map(|child| store.backend().read(child).ok().flatten())
-        .collect();
+    // One that cannot be read keeps no other back.
+    let read = |child: &String| {
+        let read = read_to_land(yard, parent, child);
+        branchyard_support::best_effort(&format!("read {child} to land it"), read).flatten()
+    };
+    let children: Vec<Record> = parent.info.children.iter().filter_map(read).collect();
     let deps = store.graph().dependencies(&parent.info.name)?;
     let batches = batches(&children, &deps);
     let seen = named_in(&batches);
@@ -460,15 +455,38 @@ fn land(yard: &Yard, parent: &Record, given: Option<&TaskOptions>) -> Result<Swe
             continue;
         }
         // One that shares its check with none here is as one with its own.
-        progress |= match batch.shared && batch.children.len() > 1 {
-            true => pass.land_shared(&batch.children)?,
-            false => pass.land_ready(&batch.children)?,
+        let landed = match batch.shared && batch.children.len() > 1 {
+            true => pass.land_shared(&batch.children),
+            false => pass.land_ready(&batch.children),
+        };
+        progress |= match landed {
+            Err(_) if pass.lost_one(&batch.children)? => true,
+            landed => landed?,
         };
     }
     Ok(match progress {
         true => Swept::Progress,
         false => Swept::Nothing(seen),
     })
+}
+
+/// `child` of `parent` with what its git branch holds; `None` when it was
+/// removed since its parent was read. One whose git branch cannot be read
+/// does not land: it is left for its parent once it would, and until then it
+/// is as it is stored, for the siblings that wait for it.
+fn read_to_land(yard: &Yard, parent: &Record, child: &str) -> Result<Option<Record>, Error> {
+    let error = match candidate::current(yard, child) {
+        Err(Error::UnknownBranch(_)) => return Ok(None),
+        Err(Error::Git(error)) => error,
+        read => return read.map(Some),
+    };
+    let stored = yard.store().read(child)?;
+    if !pending(&stored) {
+        return Ok(Some(stored));
+    }
+    let why = format!("what it holds cannot be read: {error}");
+    leave(yard, parent, &stored, why)?;
+    Ok(None)
 }
 
 /// One pass over what is ready under `parent`, whose lease is held.
@@ -505,6 +523,18 @@ impl Pass<'_> {
         let mut waiting = waiting.into_iter();
         batch.children.retain(|_| waiting.next() != Some(true));
         Ok(())
+    }
+
+    /// Whether one of `children` was removed since it was read, or git cannot
+    /// read what it holds any more, so that it is left for the parent. What
+    /// failed on them then says nothing of the others, which the next pass
+    /// lands.
+    fn lost_one(&self, children: &[&Record]) -> Result<bool, Error> {
+        let mut lost = false;
+        for child in children {
+            lost |= read_to_land(self.yard, self.parent, &child.info.name)?.is_none();
+        }
+        Ok(lost)
     }
 
     /// What decides whether `child` lands: its candidate, and where its
@@ -631,10 +661,14 @@ impl Pass<'_> {
         if !due.is_empty() {
             return self.review(&due);
         }
-        let names: Vec<String> = children.iter().map(|r| r.info.name.clone()).collect();
-        // Merged directly, not through the parent's own `integrate`: an
-        // attempt that fails is the engine's, not a call the parent made.
-        let merged = group::unless_moved(|| crate::integrate::merge_many(yard, &names, target));
+        let merged = match Group::as_read(yard, children, target) {
+            // The next pass has its reviewer see what it has now.
+            Ok(None) => return Ok(true),
+            // Merged directly, not through the parent's own `integrate`: an
+            // attempt that fails is the engine's, not a call the parent made.
+            Ok(Some(mut held)) => group::unless_moved(|| held.integrate_all()),
+            Err(error) => Err(error),
+        };
         match merged {
             Ok(merged) => {
                 self.landed(&merged)?;
@@ -686,7 +720,15 @@ impl Pass<'_> {
                 self.leave_together(children, &error)
             }
             Err(error) => {
-                for child in children {
+                if self.lost_one(children)? {
+                    return Ok(true);
+                }
+                // One that cannot land as it is keeps none of the others out.
+                let at_fault = match error {
+                    Error::InvalidCandidate(_) => children.iter().find(|c| moved_off(yard, c)),
+                    _ => None,
+                };
+                for child in at_fault.map_or(children, std::slice::from_ref) {
                     let why = format!("integrating it failed: {error}");
                     progress |= leave(yard, parent, child, why)?;
                 }
@@ -1362,7 +1404,7 @@ fn update_landing(
     name: &str,
     change: impl FnOnce(&mut Landing),
 ) -> Result<bool, Error> {
-    let (mut record, lease) = match crate::ops::hold(yard, name) {
+    let (mut record, lease) = match crate::ops::hold_anyway(yard, name) {
         Ok(held) => held,
         Err(Error::Running(_)) => return Ok(false),
         Err(error) => return Err(error),
@@ -1426,61 +1468,6 @@ fn parent_options(
         }
     }
     Some(options)
-}
-
-/// [`refreshed`] for a `parent` whose engine stopped while it may have been
-/// landing children in it, so that merging it leaves out none that landed.
-pub(crate) fn caught_up(
-    yard: &Yard,
-    parent: &Record,
-) -> Result<Option<(Record, CandidateInfo)>, Error> {
-    let store = yard.store();
-    let mut lands = false;
-    for child in &parent.info.children {
-        lands |= store.backend().read(child)?.is_some_and(|r| wanted(&r));
-    }
-    match lands && receiving(parent) {
-        true => refreshed(yard, parent),
-        false => Ok(None),
-    }
-}
-
-/// `parent` as it should be stored now that its branch may have moved: its
-/// candidate the branch's head against its base, and its status (or, while
-/// it waits on its children, the status it settles to if it is not woken)
-/// `ready` when it has one. `None` when its branch did not move past its
-/// candidate.
-fn refreshed(yard: &Yard, parent: &Record) -> Result<Option<(Record, CandidateInfo)>, Error> {
-    let Some(head) = git::local_branch(yard.root(), &parent.info.git_branch)? else {
-        return Ok(None);
-    };
-    if parent.info.candidate.as_ref().map(|c| c.commit.as_str()) == Some(head.as_str())
-        || parent.info.base.is_empty()
-        || git::same_tree(yard.root(), &parent.info.base, &head)?
-    {
-        return Ok(None);
-    }
-    let (files_changed, insertions, deletions) =
-        git::numstat(yard.root(), &parent.info.base, &head)?;
-    let candidate = CandidateInfo {
-        commit: head,
-        files_changed,
-        insertions,
-        deletions,
-    };
-    let mut record = yard.store().read(&parent.info.name)?;
-    record.info.candidate = Some(candidate.clone());
-    let settles = match record.parked.as_mut() {
-        Some(parked) => &mut parked.ended,
-        None => &mut record.info.status,
-    };
-    if matches!(
-        settles,
-        BranchStatus::NoChanges | BranchStatus::Merged { .. }
-    ) {
-        *settles = BranchStatus::Ready;
-    }
-    Ok(Some((record, candidate)))
 }
 
 /// The lines a parent's wake says about the children it left to land and

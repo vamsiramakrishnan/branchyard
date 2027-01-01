@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use branchyard_workspace::Git;
+use branchyard_workspace::{Git, Look};
 
 use crate::state::Record;
 use crate::{
@@ -802,6 +802,22 @@ pub(crate) fn before_reset(yard: &Yard, worktree: &Path) -> Result<Vec<String>, 
     match folder::owned(&yard.root) {
         Some(_) => large::dirty(&large::At::new(worktree)),
         None => Ok(Vec::new()),
+    }
+}
+
+/// The large files of `worktree`, one of a task's own repository, that changed
+/// since their last checkpoint, as [`before_reset`] finds them, but asked
+/// through `look`.
+pub(crate) fn large_changes(
+    yard: &Yard,
+    worktree: &Path,
+    look: &Look<'_>,
+) -> Result<Vec<String>, Error> {
+    match (folder::owned(&yard.root), look.by()) {
+        (Some(_), Some((git_dir, index, until))) => {
+            large::dirty(&large::At::looking(worktree, git_dir, index, until))
+        }
+        _ => Ok(Vec::new()),
     }
 }
 

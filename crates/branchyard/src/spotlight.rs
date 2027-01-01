@@ -207,7 +207,7 @@ pub(crate) fn status(yard: &Yard) -> Result<Option<TryState>, Error> {
 pub(crate) fn on(yard: &Yard, name: &str) -> Result<TryState, Error> {
     let _lock = lock(yard)?;
     recover_locked(yard)?;
-    let record = yard.store().read(name)?;
+    let record = crate::candidate::current(yard, name)?;
     let candidate = record
         .info
         .candidate

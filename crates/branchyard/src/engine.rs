@@ -3105,6 +3105,19 @@ pub(crate) fn conclude(
             _ => BranchStatus::Failed { reason: error },
         };
     }
+    // The branch may hold more than that. `git` may have failed after the
+    // commit, and one with the files it started from may have taken back what
+    // was merged, which is then left to merge.
+    if snapshot_failed || info.candidate.is_none() {
+        let along = branchyard_support::best_effort(
+            "see what the turn committed",
+            crate::candidate::along(yard, record),
+        );
+        if let Some(along) = along.flatten() {
+            recorder.record(along.said)?;
+            *record = along.record;
+        }
+    }
     if driven.submitted {
         // The summary a rewind left for this turn reached the harness, and
         // so did the note about a lost turn before it.

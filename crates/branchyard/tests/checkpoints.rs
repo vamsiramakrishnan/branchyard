@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use branchyard::{
     Activity, AttemptCheck, Branch, BranchStatus, Error, Policy, RecordedEvent, SessionContinuity,
@@ -386,23 +385,7 @@ fn try_child() {
 }
 
 fn crash(f: &Fixture, test: &str, env: &[(&str, &str)]) {
-    let child_test = common::child_test_name(module_path!(), test);
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command
-        .args([
-            child_test.as_str(),
-            "--exact",
-            "--ignored",
-            "--test-threads=1",
-        ])
-        .env("BY_CHILD_ROOT", &f.root)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    for (name, value) in env {
-        command.env(name, value);
-    }
-    let status = command.status().unwrap();
-    assert!(!status.success(), "the child was meant to abort");
+    common::crash(&common::child_test_name(module_path!(), test), &f.root, env);
 }
 
 fn recovered(events: &[RecordedEvent]) -> Vec<String> {

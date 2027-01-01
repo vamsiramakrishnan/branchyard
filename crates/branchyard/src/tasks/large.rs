@@ -21,6 +21,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use branchyard_support::rng::splitmix64;
 use branchyard_workspace::Git;
@@ -401,6 +402,7 @@ fn git_err(error: branchyard_workspace::GitError) -> Error {
 pub(crate) struct At {
     pub dir: PathBuf,
     env: Vec<(&'static str, PathBuf)>,
+    until: Option<Instant>,
 }
 
 impl At {
@@ -409,6 +411,15 @@ impl At {
         At {
             dir: dir.to_path_buf(),
             env: Vec::new(),
+            until: None,
+        }
+    }
+
+    /// [`At::folder`] until `until`.
+    pub fn looking(folder: &Path, git_dir: &Path, index: &Path, until: Instant) -> At {
+        At {
+            until: Some(until),
+            ..At::folder(git_dir, folder, index)
         }
     }
 
@@ -421,6 +432,7 @@ impl At {
                 ("GIT_WORK_TREE", folder.to_path_buf()),
                 ("GIT_INDEX_FILE", index.to_path_buf()),
             ],
+            until: None,
         }
     }
 
@@ -429,7 +441,10 @@ impl At {
         for (key, value) in &self.env {
             git = git.env(key, value);
         }
-        git
+        match self.until {
+            Some(until) => git.until(until),
+            None => git,
+        }
     }
 }
 
@@ -654,17 +669,25 @@ pub(crate) fn release(at: &At) -> Result<(), Error> {
 /// `git status` cannot see.
 pub(crate) fn dirty(at: &At) -> Result<Vec<String>, Error> {
     let entries = index_entries(at)?;
-    let mut changed = Vec::new();
+    let mut large = Vec::new();
     for path in skipped(at)? {
         let Some((_, blob)) = entries.get(&path) else {
             continue;
         };
-        let Some(pointer) = read_pointer(at, blob)? else {
-            continue;
-        };
+        if let Some(pointer) = read_pointer(at, blob)? {
+            large.push((path, pointer));
+        }
+    }
+    // Git is done by now, which may have to be by a given time: reading these
+    // can take longer.
+    let mut changed = Vec::new();
+    for (path, pointer) in large {
         let dest = at.dir.join(&path);
         let same = match fs::symlink_metadata(&dest) {
-            Ok(meta) if meta.is_file() => hash_file(&dest)? == pointer.blake3,
+            // An agent can make a file far longer than anyone can read.
+            Ok(meta) if meta.is_file() && meta.len() == pointer.size => {
+                hash_file(&dest)? == pointer.blake3
+            }
             _ => false,
         };
         if !same {

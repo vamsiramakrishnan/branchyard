@@ -75,7 +75,7 @@ impl Pass<'_> {
         let target = &self.parent.info.git_branch;
         // As it is now: another engine may have acted on it since.
         let fit = |child: &Record| pending(child) && to_review(child).is_none();
-        let group = Group::hold(self.yard, &names, target, fit)?;
+        let group = Group::of_fit(self.yard, &names, target, fit)?;
         let shared = failed.is_some();
         let (error, head) = failed.unzip();
         let mut round = Round {

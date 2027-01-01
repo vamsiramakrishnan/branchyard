@@ -182,6 +182,38 @@ fn the_lead_takes_over_a_piece_whose_agent_failed() {
     assert!(!asked.contains("### service"), "{asked}");
 }
 
+/// A server holds the repository open, so nothing but the split looks at the
+/// piece after the person committed to it.
+#[test]
+fn a_piece_that_a_person_did_by_hand_is_joined() {
+    let f = Fixture::new();
+    let pieces = r#"[
+      {"name": "service", "prompt": "WRITE service.txt=service"},
+      {"name": "button", "prompt": "EXIT"}]"#;
+    let plan = plan(pieces);
+    let opts = options(&f, &plan, "", "EXIT");
+    let both = spec("test -f service.txt && grep hand button.txt");
+    f.yard.plan_split(both, &opts).unwrap();
+    let report = f.yard.run_split("export", &opts).unwrap();
+    assert!(!report.done, "{report:?}");
+    let folder = f
+        .yard
+        .branch("export-button")
+        .unwrap()
+        .info()
+        .worktree
+        .clone();
+    fs::write(folder.join("button.txt"), "by hand\n").unwrap();
+    common::git(&folder, &["add", "."]);
+    common::git(&folder, &["commit", "-qm", "by hand"]);
+
+    let opts = options(&f, &plan, "", "SH grep -q hand button.txt");
+    let report = f.yard.run_split("export", &opts).unwrap();
+    assert!(report.done, "{report:?}");
+    assert!(report.pieces[1].joined, "{report:?}");
+    assert_eq!(on(&f, "export", "button.txt"), "by hand\n");
+}
+
 /// What the fake agent's own limit did to a turn.
 const CUT: &str = "reached a limit of its harness (max_tokens)";
 
@@ -371,6 +403,27 @@ fn a_lead_that_stopped_goes_on_and_still_knows_which_piece_is_half_done() {
         assert!(turn.contains("joined here already"), "{turn}");
         assert!(turn.contains("Your last turn here stopped"), "{turn}");
     }
+}
+
+/// Once a piece is joined, its work is in the lead's branch, whatever becomes
+/// of its own.
+#[test]
+fn a_piece_that_git_lost_after_it_was_joined_stops_nobody() {
+    let f = Fixture::new();
+    let pieces = r#"[
+      {"name": "service", "prompt": "WRITE service.txt=service"},
+      {"name": "button", "prompt": "LIMIT WRITE button.txt=half"}]"#;
+    let opts = options(&f, &plan(pieces), "", "EXIT");
+    f.yard
+        .plan_split(spec("grep whole button.txt"), &opts)
+        .unwrap();
+    assert!(!f.yard.run_split("export", &opts).unwrap().done);
+    f.lose("export-service");
+    let opts = options(&f, &plan(pieces), "", "WRITE button.txt=whole");
+    let report = f.yard.run_split("export", &opts).unwrap();
+    assert!(report.done, "{report:?}");
+    assert!(report.pieces[0].joined, "{report:?}");
+    assert_eq!(on(&f, "export", "service.txt"), "service\n");
 }
 
 #[test]

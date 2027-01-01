@@ -12,9 +12,10 @@ use crate::common;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use branchyard::tasks::{self, NewTask, Pointer, TaskFiles, TaskRepo};
-use branchyard::{BranchStatus, Error, Policy, TaskOptions, Yard};
+use branchyard::{BranchStatus, Envelope, Error, Policy, Spawn, TaskOptions, Yard};
 use common::{git, Fixture};
 
 fn allow(f: &Fixture) -> TaskOptions {
@@ -412,6 +413,128 @@ fn a_folder_is_untouched_until_an_attempt_is_accepted_then_gets_exactly_its_chan
     assert_eq!(files(&g.folder), expected);
 }
 
+/// What reaches an attempt between its turns, from a helper of its or by
+/// hand, goes to the folder with the rest, and the attempt's record with it.
+#[test]
+fn accepting_an_attempt_takes_what_reached_it_since_its_last_turn() {
+    let f = Fixture::new();
+    let g = granted(&f, &[("a.txt", b"a\n")]);
+    let (task, yard) = tasks::create(&new_task(&g, "split it", true)).unwrap();
+    let options = TaskOptions {
+        delegation: Some(Envelope::default()),
+        delegation_server: Some(vec![common::fake_agent().display().to_string()]),
+        ..allow(&f)
+    };
+    let lead = yard.task("WRITE lead.txt=l").options(TaskOptions {
+        name: Some("lead".into()),
+        base: Some("main".into()),
+        join_task: Some(task.id.clone()),
+        ..options.clone()
+    });
+    let lead = lead.run().unwrap();
+    let delegate = lead.delegate(options).unwrap();
+    let helper = Spawn {
+        prompt: "WRITE helper.txt=h".into(),
+        name: Some("helper".into()),
+        ..Spawn::default()
+    };
+    delegate.spawn(helper).unwrap();
+    lead.wait_subtree().unwrap();
+    delegate.integrate("helper").unwrap();
+
+    let accepted = tasks::accept(&yard, &task.id, Some("lead"), None).unwrap();
+    assert_eq!(accepted.written, ["helper.txt", "lead.txt"]);
+    let conversation = |rev: &str| {
+        let record = tree_paths(yard.root(), rev).into_iter();
+        let record: Vec<String> = record.filter(|p| p.starts_with(".task/")).collect();
+        let of = git(yard.root(), &["show", &format!("{rev}:.task/task.toml")]);
+        assert!(of.contains("attempt = \"lead\""), "{of}");
+        record
+    };
+    let record = conversation("main");
+    assert!(record.len() > 1, "{record:?}");
+
+    // And again, for what a person commits in its worktree after that.
+    let worktree = &lead.info().worktree;
+    fs::write(worktree.join("mine.txt"), "m\n").unwrap();
+    fs::remove_file(worktree.join("lead.txt")).unwrap();
+    git(worktree, &["add", "-A"]);
+    git(worktree, &["commit", "-q", "-m", "by hand"]);
+    let accepted = tasks::accept(&yard, &task.id, Some("lead"), None).unwrap();
+    assert_eq!(accepted.written, ["mine.txt"]);
+    assert_eq!(accepted.removed, ["lead.txt"]);
+    assert_eq!(conversation("main"), record);
+    let left: Vec<String> = files(&g.folder).into_keys().collect();
+    assert_eq!(left, ["a.txt", "helper.txt", "mine.txt"]);
+    let again = || tasks::accept(&yard, &task.id, Some("lead"), None).unwrap_err();
+    assert!(
+        matches!(again(), Error::AlreadyMerged { .. }),
+        "{}",
+        again()
+    );
+
+    // A commit that changes no file is accepted too, and the attempt with it.
+    git(worktree, &["commit", "-q", "--allow-empty", "-m", "a note"]);
+    let accepted = tasks::accept(&yard, &task.id, Some("lead"), None).unwrap();
+    assert!(accepted.written.is_empty() && accepted.removed.is_empty());
+    let status = yard.branch("lead").unwrap().info().status.clone();
+    assert!(matches!(status, BranchStatus::Merged { .. }), "{status:?}");
+    assert!(
+        matches!(again(), Error::AlreadyMerged { .. }),
+        "{}",
+        again()
+    );
+    common::assert_no_drift(&yard);
+}
+
+/// Accept the attempt `BY_CHILD_BRANCH` of the task repository at
+/// `BY_CHILD_ROOT`; `BRANCHYARD_FAULT` makes it abort part way.
+#[test]
+#[ignore = "the child process of the crash tests"]
+fn accept_child() {
+    let (Some(root), Some(attempt)) = (
+        std::env::var_os("BY_CHILD_ROOT"),
+        std::env::var("BY_CHILD_BRANCH").ok(),
+    ) else {
+        return;
+    };
+    let yard = Yard::open(root).unwrap();
+    let task = tasks::find(&yard, &attempt).unwrap();
+    branchyard_support::best_effort(
+        "accept in the crash child",
+        tasks::accept(&yard, &task.id, Some(&attempt), None),
+    );
+}
+
+/// An accept that was cut short did not bring what the attempt got since.
+/// The next one finishes it, and brings that too.
+#[test]
+fn what_reaches_an_attempt_after_its_accept_was_cut_short_is_accepted_next() {
+    for (fault, written) in [("accept-after-intent", false), ("accept-after-apply", true)] {
+        let f = Fixture::new();
+        let g = granted(&f, &[("a.txt", b"a\n")]);
+        let (task, yard) = tasks::create(&new_task(&g, "make it", true)).unwrap();
+        let first = attempt(&f, &yard, &task.id, "first", "WRITE made.txt=m");
+        let child = common::child_test_name(module_path!(), "accept_child");
+        let env = [("BY_CHILD_BRANCH", "first"), ("BRANCHYARD_FAULT", fault)];
+        common::crash(&child, yard.root(), &env);
+        assert_eq!(g.folder.join("made.txt").exists(), written, "{fault}");
+
+        let worktree = &first.info().worktree;
+        fs::write(worktree.join("since.txt"), "s\n").unwrap();
+        git(worktree, &["add", "since.txt"]);
+        git(worktree, &["commit", "-q", "-m", "by hand"]);
+        let yard = Yard::open(yard.root()).unwrap();
+        let accepted = tasks::accept(&yard, &task.id, Some("first"), None).unwrap();
+        assert_eq!(accepted.written, ["since.txt"], "{fault}");
+        let there: Vec<String> = files(&g.folder).into_keys().collect();
+        assert_eq!(there, ["a.txt", "made.txt", "since.txt"], "{fault}");
+        let status = yard.branch("first").unwrap().info().status.clone();
+        assert!(matches!(status, BranchStatus::Merged { .. }), "{status:?}");
+        common::assert_no_drift(&yard);
+    }
+}
+
 #[test]
 fn accept_refuses_to_overwrite_a_file_changed_outside_the_task() {
     let f = Fixture::new();
@@ -529,8 +652,17 @@ fn large_files_are_chunked_shared_between_tasks_and_restored_byte_for_byte() {
         Pointer::parse(head.as_bytes()).unwrap().size,
         v3.len() as u64
     );
+    assert!(branch.left_behind().unwrap().is_empty());
     // An edit since the last checkpoint is seen, and refuses a rewind.
-    fs::write(worktree.join("big.bin"), b"edited by hand").unwrap();
+    let edited: Vec<u8> = v3.iter().map(|byte| !byte).collect();
+    fs::write(worktree.join("big.bin"), edited).unwrap();
+    assert_eq!(branch.left_behind().unwrap().uncommitted, ["big.bin"]);
+    // One of another size is, too, and nobody reads it to tell.
+    let started = Instant::now();
+    let long = fs::File::create(worktree.join("big.bin")).unwrap();
+    long.set_len(1 << 40).unwrap();
+    assert_eq!(branch.left_behind().unwrap().uncommitted, ["big.bin"]);
+    assert!(started.elapsed() < Duration::from_secs(60));
     let refused = branch.rewind(2).unwrap_err();
     assert!(refused.to_string().contains("big.bin"), "{refused}");
     fs::write(worktree.join("big.bin"), &v3).unwrap();

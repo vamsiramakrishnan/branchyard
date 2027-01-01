@@ -8,6 +8,8 @@ mod artifact_capture;
 mod bundle;
 #[path = "cancel_submission.rs"]
 mod cancel_submission;
+#[path = "candidate.rs"]
+mod candidate;
 #[path = "capacity.rs"]
 mod capacity;
 #[path = "checkpoints.rs"]

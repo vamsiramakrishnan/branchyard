@@ -892,6 +892,52 @@ fn a_failing_check_or_an_unready_branch_is_not_pushed_without_an_override() {
         .success());
 }
 
+/// A commit that reaches the branch while its check runs was not checked: it
+/// waits for the next `by pr`, which checks it.
+#[test]
+fn a_commit_made_while_the_check_runs_is_not_pushed_unchecked() {
+    let repo = Repo::new();
+    let check = repo.dir.join("check.sh");
+    let script = format!(
+        "test ! -e bad.txt || exit 1\n\
+         cd '{}' && echo > bad.txt && git add bad.txt && git commit -q -m late\n",
+        repo.root.join(".branchyard/worktrees/feat").display()
+    );
+    fs::write(&check, script).unwrap();
+    let check = format!("sh '{}'", check.display());
+    repo.ok(repo.by_agent(&[
+        "run",
+        "WRITE a.txt=two",
+        "--name",
+        "feat",
+        "--check",
+        &check,
+    ]));
+    let checked = repo.candidate("feat");
+    let pushed = || {
+        let at = repo.remote_git(&["rev-parse", "refs/heads/by/feat"]);
+        stdout(&at).trim().to_owned()
+    };
+
+    let text = repo.ok(repo.by(&["pr", "feat"]));
+    assert!(text.contains("opened pull request #7"), "{text}");
+    assert_eq!(pushed(), checked);
+    let late = repo.candidate("feat");
+    assert_ne!(late, checked);
+    for event in &repo.pr_events("feat")[..2] {
+        assert_eq!(event["commit"], checked.as_str(), "{event}");
+    }
+
+    let out = repo.by(&["pr", "feat"]);
+    assert!(!out.status.success());
+    let said = stderr(&out);
+    assert!(
+        said.contains(&format!("candidate {}", &late[..10])),
+        "{said}"
+    );
+    assert_eq!(pushed(), checked);
+}
+
 #[test]
 fn missing_or_logged_out_gh_is_explained_before_anything_is_pushed() {
     let repo = Repo::new();

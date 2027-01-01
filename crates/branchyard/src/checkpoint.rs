@@ -37,7 +37,7 @@ use branchyard_harness::profiles;
 use crate::record::{self, Recorder};
 use crate::state::{Begun, Fence, Lease, Record};
 use crate::{
-    git, Activity, BranchStatus, CandidateInfo, Checkpoint, Error, Event, RecordedEvent, Recovery,
+    git, Activity, BranchStatus, Checkpoint, Error, Event, RecordedEvent, Recovery,
     SessionContinuity, Yard,
 };
 
@@ -572,13 +572,13 @@ pub(crate) fn rewind(yard: &Yard, name: &str, to: u32) -> Result<Rewound, Error>
                 "{name} has not started, so it has no checkpoints"
             )))
         }
-        BranchStatus::Merged { target, .. } => {
-            return Err(Error::Denied(format!(
-                "{name} was merged into {target}; rewinding it would leave the merge behind. \
-                 Fork it at the checkpoint instead"
-            )))
-        }
         _ => {}
+    }
+    if let Some(target) = crate::ops::merged_into(&store, &record)? {
+        return Err(Error::Denied(format!(
+            "{name} was merged into {target}; rewinding it would leave the merge behind. \
+             Fork it at the checkpoint instead"
+        )));
     }
     let events = record::read(&store, name)?;
     let list = recorded(&events);
@@ -686,19 +686,7 @@ fn finish(
         recovered.is_some(),
     )?;
     fault("rewind-after-reset");
-    let candidate = match git::same_tree(&yard.root, &record.info.base, &intent.commit)? {
-        true => None,
-        false => {
-            let (files_changed, insertions, deletions) =
-                git::numstat(&yard.root, &record.info.base, &intent.commit)?;
-            Some(CandidateInfo {
-                commit: intent.commit.clone(),
-                files_changed,
-                insertions,
-                deletions,
-            })
-        }
-    };
+    let candidate = crate::candidate::of(&yard.root, &record.info.base, &intent.commit)?;
     record.info.status = match candidate {
         Some(_) => BranchStatus::Ready,
         None => BranchStatus::NoChanges,

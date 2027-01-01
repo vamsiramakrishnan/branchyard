@@ -16,6 +16,8 @@ use branchyard_testkit::{Repo, Scratch};
 struct Counted {
     repo: Repo,
     log: PathBuf,
+    /// Whether git packs its references before each command.
+    packed: bool,
     _scratch: Scratch,
 }
 
@@ -41,12 +43,16 @@ impl Counted {
         Counted {
             repo,
             log,
+            packed: false,
             _scratch: scratch,
         }
     }
 
     /// The `git` processes `by <args>` starts.
     fn cost(&self, args: &[&str]) -> usize {
+        if self.packed {
+            self.repo.git(&["pack-refs", "--all"]);
+        }
         fs::write(&self.log, "").unwrap();
         let out = match args[0] {
             "run" => self.repo.by_agent(args),
@@ -90,12 +96,22 @@ fn a_command_starts_as_many_git_processes_with_ten_branches_as_with_one() {
         "the cost of a command grows with the branches"
     );
     // The most each may start. Raising one is a decision: the change that
-    // needs it says why.
-    // Raising one is a decision: the change that needs it says why.
-    let most = [("run", 52), ("ls", 10), ("show", 30), ("merge", 35)];
+    // needs it says why. A merge leaves out what only the branch's worktree
+    // has: with its last 3 it looks for that, to name it.
+    let most = [("run", 52), ("ls", 10), ("show", 30), ("merge", 38)];
     let over = among
         .iter()
         .zip(&most)
         .any(|((_, cost), (_, most))| cost > most);
     assert!(!over, "started {among:?}, at most {most:?}");
+}
+
+/// Git packs its references by itself now and then, and from 2.54 on after a
+/// handful of turns. What was in a file of each branch is in one file then.
+#[test]
+fn a_command_starts_as_many_git_processes_once_git_has_packed_its_references() {
+    let mut counted = Counted::new();
+    let before = counted.costs(1);
+    counted.packed = true;
+    assert_eq!(before, counted.costs(2));
 }

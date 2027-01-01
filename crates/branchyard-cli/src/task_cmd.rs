@@ -10,8 +10,8 @@ use std::path::Path;
 use branchyard::tasks::{self, AttemptView, NewTask, TaskFiles, TaskView};
 use branchyard::{TaskOptions, Yard};
 
-use crate::args::{TaskAction, TaskArgs};
-use crate::commands::{self, print, Env, Failure, Live, Outcome, Target};
+use crate::args::{shell_quote, TaskAction, TaskArgs};
+use crate::commands::{self, print, Env, Failure, LeftOut, Live, Outcome, Target};
 use crate::{json, render};
 
 pub fn main(env: &Env, target: &Target, action: &TaskAction, as_json: bool) -> Outcome {
@@ -391,11 +391,26 @@ fn fork(
 fn accept(key: &str, attempt: Option<&str>, into: Option<&str>, as_json: bool) -> Outcome {
     let (yard, view) = locate(key)?;
     let accepted = tasks::accept(&yard, &view.task.id, attempt, into)?;
-    if as_json {
-        return print(&json::text(
-            &serde_json::to_value(&accepted).unwrap_or_default(),
-        ));
+    print(&match as_json {
+        true => json::text(&serde_json::to_value(&accepted).unwrap_or_default()),
+        false => accepted_text(&accepted),
+    })?;
+    let target = match &accepted.folder {
+        Some(folder) => folder.display().to_string(),
+        None => accepted.target.clone(),
+    };
+    let mut again = format!("by task accept {}", shell_quote(key));
+    for (flag, value) in [("--attempt", attempt), ("--into", into)] {
+        if let Some(value) = value {
+            again.push_str(&format!(" {flag} {}", shell_quote(value)));
+        }
     }
+    let git = view.task.files == TaskFiles::Repository;
+    LeftOut::of(&yard, &accepted.attempt).say(&target, &again, git);
+    Ok(())
+}
+
+fn accepted_text(accepted: &tasks::Accepted) -> String {
     let mut text = format!(
         "accepted {} into {} ({}..{})\n",
         accepted.attempt,
@@ -417,7 +432,7 @@ fn accept(key: &str, attempt: Option<&str>, into: Option<&str>, as_json: bool) -
             text.push_str(&format!("  removed {path}\n"));
         }
     }
-    print(&text)
+    text
 }
 
 fn rm(env: &Env, key: &str, yes: bool, as_json: bool) -> Outcome {

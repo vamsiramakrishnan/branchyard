@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used)] // tests: a panic is the failure report
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Once;
 
 use branchyard::{Activity, Event, RecordedEvent, TaskBuilder, TaskOptions, Yard};
@@ -85,6 +85,14 @@ impl Fixture {
 
     pub fn git(&self, args: &[&str]) -> String {
         git(&self.root, args)
+    }
+
+    /// Have git lose the commit that `by/<name>` is at.
+    pub fn lose(&self, name: &str) {
+        let refs = self.root.join(".git/refs/heads/by");
+        // Git may have packed them all.
+        fs::create_dir_all(&refs).unwrap();
+        fs::write(refs.join(name), format!("{}\n", "12".repeat(20))).unwrap();
     }
 
     /// Options that run the fake agent through an ACP profile.
@@ -186,4 +194,19 @@ pub fn child_test_name(module_path: &str, name: &str) -> String {
         Some((_, rest)) if !rest.is_empty() => format!("{rest}::{name}"),
         _ => name.to_string(),
     }
+}
+
+/// Run the ignored test `child` of this binary in a process of its own, on
+/// the repository at `root` (`BY_CHILD_ROOT`), and see it abort where the
+/// `BRANCHYARD_FAULT` in `env` says.
+pub fn crash(child: &str, root: &Path, env: &[(&str, &str)]) {
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([child, "--exact", "--ignored", "--test-threads=1"])
+        .env("BY_CHILD_ROOT", root)
+        .envs(env.iter().copied())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!status.success(), "the child was meant to abort");
 }

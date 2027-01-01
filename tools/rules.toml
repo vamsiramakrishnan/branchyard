@@ -144,8 +144,8 @@ id = "a-merge-cut-short-is-recognised"
 what = "A merge whose engine stopped after moving the target is recorded as done, not made again."
 contract = ["T4"]
 file = "crates/branchyard/src/ops.rs"
-find = '''let landed = landed(yard, name, target, &candidate.commit, &intent)?;'''
-replace = '''let landed = landed(yard, name, target, &candidate.commit, &intent)?.filter(|_| false);'''
+find = '''                break landed(yard, name, target, &candidate.commit, &intent)?'''
+replace = '''                break landed(yard, name, target, &candidate.commit, &intent)?.filter(|_| false)'''
 package = "branchyard"
 tests = ["durable::a_merge_cut_short_after_moving_the_target_is_recognised_not_repeated"]
 
@@ -460,13 +460,1048 @@ tests = ["landing::a_child_that_something_else_holds_is_not_reviewed"]
 
 [[rule]]
 id = "what-landed-before-a-crash-is-in-the-parents-candidate"
-what = "An engine that stops after a child landed in an idle parent, before the parent's record says so, leaves that to recovery: merging the parent does not leave the child's work out."
-contract = []
+what = "An engine that stops after a child landed in an idle parent, before the parent's record says so, leaves that to recovery."
+contract = ["P2"]
 file = "crates/branchyard/src/recover.rs"
-find = '''        let landed = crate::land::caught_up(yard, &record)?;'''
-replace = '''        let landed = crate::land::caught_up(yard, &record)?.filter(|_| false);'''
+find = '''            crate::candidate::along(yard, &record),
+        )
+        .flatten();'''
+replace = '''            crate::candidate::along(yard, &record),
+        )
+        .flatten()
+        .filter(|_| false);'''
 package = "branchyard"
 tests = ["landing::what_landed_in_an_idle_parent_before_a_crash_goes_where_the_parent_goes"]
+
+# ---- What a branch offers ----
+
+[[rule]]
+id = "a-merge-takes-what-the-git-branch-holds"
+what = "A step between turns, such as a merge, takes what the git branch holds by then, not what the last turn left there."
+contract = ["P2"]
+file = "crates/branchyard/src/ops.rs"
+find = '''        let taken = match candidate::along(yard, &seen)? {'''
+replace = '''        let taken = match candidate::along(yard, &seen)?.filter(|_| false) {'''
+package = "branchyard"
+tests = ["candidate::work_that_reaches_a_branch_between_its_turns_goes_where_the_branch_goes"]
+
+[[rule]]
+id = "what-the-engine-merges-into-a-branch-is-in-its-record"
+what = "A merge into another branch's git branch is stored in that branch's record at once, so a list shows it."
+contract = ["P2"]
+file = "crates/branchyard/src/lib.rs"
+find = '''        candidate::moved(self, target);'''
+replace = ''''''
+package = "branchyard"
+tests = ["candidate::a_list_shows_what_reached_a_branch"]
+
+[[rule]]
+id = "opening-finds-what-was-committed-by-hand"
+what = "Opening the repository stores what a person committed to a branch since its last turn, so a list shows it."
+contract = ["P2"]
+file = "crates/branchyard/src/recover.rs"
+find = '''    crate::candidate::all(yard, &records, &held);'''
+replace = ''''''
+package = "branchyard"
+tests = ["candidate::a_list_shows_what_reached_a_branch"]
+
+[[rule]]
+id = "an-open-dashboard-sees-what-was-committed-by-hand"
+what = "A `by watch` that stays open shows what a person commits in a branch's worktree meanwhile."
+contract = []
+file = "crates/branchyard-cli/src/watch.rs"
+find = '''best_effort_once("look at the git branches", yard.catch_up());'''
+replace = '''best_effort_once("look at the git branches", yard.events_head());'''
+package = "branchyard-cli"
+tests = ["an_open_watch_sees_a_commit_made_by_hand"]
+
+[[rule]]
+id = "looking-at-a-packed-branch-starts-no-process"
+what = "A look at a branch finds it where git packed it, which git does by itself now and then, instead of starting a `git` process each time."
+contract = []
+file = "crates/branchyard-workspace/src/repo.rs"
+find = '''            if let Ok(refs) = fs::read(common.join("packed-refs")) {'''
+replace = '''            if let Ok(refs) = fs::read(common.join("no-packed-refs")) {'''
+package = "branchyard-cli"
+tests = [
+    "work::a_command_starts_as_many_git_processes_once_git_has_packed_its_references",
+]
+
+[[rule]]
+id = "a-turn-names-what-it-committed"
+what = "A turn whose `git` fails after the commit ends with that commit as what the branch offers, so whoever waited for the turn does not do the work again."
+contract = ["P2"]
+file = "crates/branchyard/src/engine.rs"
+find = '''        if let Some(along) = along.flatten() {'''
+replace = '''        if let Some(along) = along.flatten().filter(|_| false) {'''
+package = "branchyard"
+tests = ["fault_sweep::a_turn_survives_one_failed_git_call_wherever_it_is"]
+
+[[rule]]
+id = "a-turn-that-takes-merged-work-back-leaves-that-to-merge"
+what = "A turn that ends with the files its branch started from offers that, when the branch was merged: the target still has the work."
+contract = ["P2"]
+file = "crates/branchyard/src/engine.rs"
+find = '''    if snapshot_failed || info.candidate.is_none() {'''
+replace = '''    if snapshot_failed {'''
+package = "branchyard"
+tests = ["candidate::a_merged_branch_that_takes_its_work_back_has_that_to_merge"]
+
+[[rule]]
+id = "a-split-joins-what-a-pieces-branch-holds"
+what = "A split joins what the git branch of a piece holds by then, such as a commit that a person made there after its agent failed."
+contract = ["P2"]
+file = "crates/branchyard/src/split.rs"
+find = '''        let record = crate::candidate::shown(yard, &spec.branch_of(&piece.name))?;'''
+replace = '''        let record = yard.store().read(&spec.branch_of(&piece.name))?;'''
+package = "branchyard"
+tests = ["split::a_piece_that_a_person_did_by_hand_is_joined"]
+
+[[rule]]
+id = "a-joined-piece-that-git-lost-stops-no-split"
+what = "A split whose piece was joined goes on when git has lost the commit of that piece's branch since: nothing takes that again."
+contract = []
+file = "crates/branchyard/src/split.rs"
+find = '''        let record = crate::candidate::shown(yard, &spec.branch_of(&piece.name))?;'''
+replace = '''        let record = crate::candidate::current(yard, &spec.branch_of(&piece.name))?;'''
+package = "branchyard"
+tests = ["split::a_piece_that_git_lost_after_it_was_joined_stops_nobody"]
+
+[[rule]]
+id = "a-look-never-holds-a-branch"
+what = "A look at a branch stores where its git branch is without taking its lease: whoever finds a branch held leaves it to the holder to wake it or to land what is ready."
+contract = ["O1"]
+file = "crates/branchyard/src/candidate.rs"
+find = '''        match store.amend(&record, &along.ending())? {'''
+replace = '''        if let Ok((held, lease)) = crate::ops::hold(yard, &record.info.name) {
+            lease.release()?;
+            return Ok(held);
+        }
+        match store.amend(&record, &along.ending())? {'''
+package = "branchyard"
+tests = ["fault_sweep::arrival::a_look_keeps_nobody_from_a_branch"]
+
+[[rule]]
+id = "what-a-look-stores-undoes-nothing"
+what = "What a look at a branch stores is made from the record as it is then: a record read before another engine changed it is not written back."
+contract = ["O1"]
+file = "crates/branchyard/src/sqlite.rs"
+find = '''            if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? {
+                return Ok(Amended::Changed);'''
+replace = '''            if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? && false {
+                return Ok(Amended::Changed);'''
+package = "branchyard"
+tests = ["conformance::sqlite::amended_as_read"]
+
+[[rule]]
+id = "a-merged-branch-with-nothing-new-stays-merged"
+what = "A merged branch is ready again only when its git branch holds a commit that its target lacks."
+contract = []
+file = "crates/branchyard/src/candidate.rs"
+find = '''        (_, BranchStatus::Merged { target, .. }) if has(root, target, &head)? => {}'''
+replace = '''        (_, BranchStatus::Merged { target, .. }) if has(root, target, &head)? && false => {}'''
+package = "branchyard"
+tests = [
+    "candidate::a_merged_branch_is_ready_again_only_for_what_its_target_lacks",
+    "candidate::a_merged_branch_that_waits_on_its_children_stays_merged",
+]
+
+[[rule]]
+id = "a-merged-branch-goes-elsewhere-as-it-is-now"
+what = "A merged branch that is merged into another one brings what its git branch holds by then, not what it held at the first merge."
+contract = ["P2"]
+file = "crates/branchyard/src/candidate.rs"
+find = '''    if candidate.is_none() && info.candidate.is_none() {'''
+replace = '''    let still = match &info.status {
+        BranchStatus::Merged { target, .. } => has(root, target, &head)?,
+        _ => false,
+    };
+    if still || (candidate.is_none() && info.candidate.is_none()) {'''
+package = "branchyard"
+tests = ["candidate::a_merged_branch_goes_elsewhere_with_what_it_holds_by_then"]
+
+[[rule]]
+id = "a-merge-counts-while-the-target-has-it"
+what = "A branch that is recorded as merged is merged again when someone took that merge out of the target."
+contract = ["P2"]
+file = "crates/branchyard/src/ops.rs"
+find = '''    into && offered.is_some_and(|candidate| still_in(yard, &candidate.commit, head))'''
+replace = '''    into && offered.is_some_and(|candidate| !candidate.commit.is_empty() && !head.is_empty())'''
+package = "branchyard"
+tests = ["candidate::a_merge_that_was_taken_out_again_is_made_again"]
+
+[[rule]]
+id = "merged-means-all-that-the-branch-offers"
+what = "Whether a branch is merged goes by what it offers, not by the merge that its record names: more of it may have been merged with plain git since, and taken out again."
+contract = ["P2"]
+file = "crates/branchyard/src/ops.rs"
+find = '''    into && offered.is_some_and(|candidate| still_in(yard, &candidate.commit, head))'''
+replace = '''    let BranchStatus::Merged { commit, .. } = &info.status else {
+        return false;
+    };
+    into && offered.is_some() && still_in(yard, commit, head)'''
+package = "branchyard"
+tests = ["candidate::a_later_merge_that_was_taken_out_again_is_made_again"]
+
+[[rule]]
+id = "a-merge-ends-the-waiting-on-children"
+what = "A branch merged while it waits on its children is merged, and not waiting: what reaches it next makes it ready again."
+contract = ["P2"]
+file = "crates/branchyard/src/candidate.rs"
+find = '''        Some(parked) if is_parked(&record.info.status) => &mut parked.ended,'''
+replace = '''        Some(parked) => &mut parked.ended,'''
+package = "branchyard"
+tests = [
+    "candidate::a_branch_merged_while_it_waits_on_its_children_takes_their_work_next",
+]
+
+[[rule]]
+id = "nobody-reads-a-pipe-in-place-of-a-branch"
+what = "Every command looks at the git branches first, and an agent can write where git keeps them: a named pipe there is named, and keeps nobody waiting."
+contract = []
+file = "crates/branchyard-workspace/src/repo.rs"
+find = '''                Err(error) if is_its_own(&own) => return Err(error.into()),'''
+replace = '''                Err(error) if is_its_own(&own) && name == own => return Err(error.into()),'''
+package = "branchyard-workspace"
+tests = ["nobody_waits_for_what_is_in_place_of_a_branch"]
+
+[[rule]]
+id = "git-says-in-time-where-a-branch-is"
+what = "Git has only so long to say where a branch is: one can be a name for another that is a named pipe, and git waits for that for ever."
+contract = []
+file = "crates/branchyard-workspace/src/repo.rs"
+find = '''                .until(until)'''
+replace = '''                .until(until + std::time::Duration::from_secs(90))'''
+package = "branchyard-workspace"
+tests = ["nobody_waits_for_what_is_in_place_of_a_branch"]
+
+[[rule]]
+id = "git-says-in-time-what-a-branch-offers"
+what = "Git has only so long to say what a branch offers that has moved: an agent can write among its objects, and git waits for ever for a named pipe there."
+contract = []
+file = "crates/branchyard/src/candidate.rs"
+find = '''        until: Some(until),'''
+replace = '''        until: Some(until + Duration::from_secs(90)),'''
+package = "branchyard"
+tests = ["fault_sweep::arrival::a_look_ends_though_git_waits_and_keeps_no_other_branch_back"]
+
+[[rule]]
+id = "a-branch-that-cannot-be-read-keeps-no-other-back"
+what = "Opening the repository asks where all branches are at once. When that fails for one, each is asked by itself, and the others are brought along."
+contract = []
+file = "crates/branchyard/src/candidate.rs"
+find = '''            Err(_) => true,'''
+replace = '''            Err(_) => false,'''
+package = "branchyard"
+tests = ["fault_sweep::arrival::a_look_ends_though_git_waits_and_keeps_no_other_branch_back"]
+
+[[rule]]
+id = "each-branch-has-its-own-time-to-be-read"
+what = "Opening the repository gives each branch that moved its own time, so that one which git waits for does not use up that of the others."
+contract = []
+file = "crates/branchyard/src/candidate.rs"
+find = '''    let soon = || end.min(Instant::now() + each);'''
+replace = '''    let until = end.min(Instant::now() + each);
+    let soon = || until;'''
+package = "branchyard"
+tests = ["fault_sweep::arrival::a_look_ends_though_git_waits_and_keeps_no_other_branch_back"]
+
+[[rule]]
+id = "work-taken-back-is-something-to-merge"
+what = "A merged branch that has the files it started from again has that to merge, and not nothing: the target still has the work."
+contract = ["P2"]
+file = "crates/branchyard/src/candidate.rs"
+find = '''    if candidate.is_none() && takes_back(yard, root, record, &head)? {'''
+replace = '''    if candidate.is_none() && takes_back(yard, root, record, &head)? && false {'''
+package = "branchyard"
+tests = ["candidate::a_merged_branch_that_takes_its_work_back_has_that_to_merge"]
+
+[[rule]]
+id = "a-discarded-branch-is-merged-with-all-it-holds"
+what = "Someone who merges a discarded branch by its name gets what its git branch holds by then, as of any other."
+contract = ["P2"]
+file = "crates/branchyard/src/candidate.rs"
+find = '''        BranchStatus::Discarded { .. }
+        | BranchStatus::Ready'''
+replace = '''        BranchStatus::Discarded { .. } => false,
+        BranchStatus::Ready'''
+package = "branchyard"
+tests = ["candidate::a_discarded_branch_that_someone_merges_brings_all_it_holds"]
+
+[[rule]]
+id = "a-merged-turn-is-not-rewound"
+what = "A branch whose last turn was merged is not rewound, also once a commit made by hand has made it ready again: that would drop the commit."
+contract = []
+file = "crates/branchyard/src/checkpoint.rs"
+find = '''    if let Some(target) = crate::ops::merged_into(&store, &record)? {'''
+replace = '''    let merged = matches!(record.info.status, BranchStatus::Merged { .. });
+    if let Some(target) = crate::ops::merged_into(&store, &record)?.filter(|_| merged) {'''
+package = "branchyard"
+tests = ["candidate::a_branch_whose_last_turn_was_merged_is_not_rewound"]
+
+[[rule]]
+id = "a-merge-of-what-was-judged-takes-nothing-else"
+what = "A merge that names the commit that was judged refuses when the branch offers another by then."
+contract = ["P2"]
+file = "crates/branchyard/src/ops.rs"
+find = '''    if let Some(offered) = offered.filter(|offered| *offered != candidate.commit) {'''
+replace = '''    if let Some(offered) = offered.filter(|offered| offered.is_empty()) {'''
+package = "branchyard"
+tests = ["candidate::merge_at_takes_the_commit_that_was_chosen_and_no_other"]
+
+[[rule]]
+id = "a-branch-git-cannot-read-can-be-given-up"
+what = "A branch whose commit git does not have any more can be discarded, and left by a landing for its parent: neither takes anything from it."
+contract = []
+file = "crates/branchyard/src/ops.rs"
+find = '''        Err(Error::Git(_)) => hold_as_stored(yard, name),'''
+replace = '''        Err(Error::Git(_)) if name.is_empty() => hold_as_stored(yard, name),'''
+package = "branchyard"
+tests = [
+    "candidate::a_branch_at_a_commit_that_is_missing_is_not_merged_and_can_be_removed",
+    "landing::a_child_whose_commit_is_missing_holds_up_no_other",
+]
+
+[[rule]]
+id = "a-branch-git-cannot-read-can-be-looked-at"
+what = "A branch whose commit git does not have any more can be forked at a checkpoint, which git has."
+contract = []
+file = "crates/branchyard/src/run.rs"
+find = '''        Some(_) => crate::candidate::shown(yard, name)?,'''
+replace = '''        Some(_) => crate::candidate::current(yard, name)?,'''
+package = "branchyard"
+tests = ["candidate::a_branch_at_a_commit_that_is_missing_can_still_be_looked_at"]
+
+[[rule]]
+id = "a-journaled-merge-counts-while-the-target-has-it"
+what = "A merge that the journal has as done is made again when someone took it out of the target, instead of being reported as made."
+contract = ["P2"]
+file = "crates/branchyard/src/ops.rs"
+find = '''                let stands = |merged: &Merged| still_in(yard, &merged.commit, &expected);'''
+replace = '''                let stands = |merged: &Merged| !merged.commit.is_empty();'''
+package = "branchyard"
+tests = [
+    "candidate::a_merge_that_was_taken_out_again_is_made_again",
+    "fault_sweep::arrival::a_merge_that_was_undone_is_made_again",
+]
+
+[[rule]]
+id = "a-merge-made-again-and-cut-off-is-recognised"
+what = "A merge that was undone and made again, whose engine stopped after it moved the target, is recorded as merged by the next attempt instead of being refused as already there."
+contract = ["T4"]
+file = "crates/branchyard/src/ops.rs"
+find = '''                step = format!("{first} again {again}");'''
+replace = '''                break None;'''
+package = "branchyard"
+tests = ["fault_sweep::arrival::a_merge_that_was_undone_is_made_again"]
+
+[[rule]]
+id = "what-lands-is-what-was-judged"
+what = "A pass of a landing that found a child fit to land, by its scope and its reviewer's verdict, does not land a commit that reached the child since."
+contract = ["P2"]
+file = "crates/branchyard/src/integrate.rs"
+find = '''            held.status == read.status && held.candidate == read.candidate'''
+replace = '''            held.status == read.status && held.candidate.is_some() == read.candidate.is_some()'''
+package = "branchyard"
+tests = [
+    "fault_sweep::landing::a_piece_that_changed_since_it_was_read_is_not_landed_as_it_was",
+]
+
+[[rule]]
+id = "what-was-discarded-does-not-land"
+what = "A child that someone discarded since a pass of a landing read it does not land with that pass."
+contract = []
+file = "crates/branchyard/src/integrate.rs"
+find = '''            held.status == read.status && held.candidate == read.candidate'''
+replace = '''            held.candidate == read.candidate'''
+package = "branchyard"
+tests = [
+    "fault_sweep::landing::a_piece_that_changed_since_it_was_read_is_not_landed_as_it_was",
+]
+
+[[rule]]
+id = "a-landing-made-again-has-the-same-work"
+what = "When the parent's branch moves under a landing, it is made again with the work that was reviewed: a commit that reached a child meanwhile is reviewed first."
+contract = ["P2"]
+file = "crates/branchyard/src/land.rs"
+find = '''            Ok(Some(mut held)) => group::unless_moved(|| held.integrate_all()),'''
+replace = '''            Ok(Some(held)) => {
+                drop(held);
+                let names: Vec<String> = children.iter().map(|r| r.info.name.clone()).collect();
+                group::unless_moved(|| crate::integrate::merge_many(yard, &names, target))
+            }'''
+package = "branchyard"
+tests = ["landing::a_commit_made_while_children_land_is_reviewed_before_it_lands"]
+
+[[rule]]
+id = "a-child-git-cannot-read-holds-up-no-other"
+what = "A child whose commit git does not have any more is left for its parent, with the reason, and its siblings land."
+contract = []
+file = "crates/branchyard/src/land.rs"
+find = '''    if !pending(&stored) {'''
+replace = '''    if !pending(&stored) || !error.is_empty() {'''
+package = "branchyard"
+tests = ["landing::a_child_whose_commit_is_missing_holds_up_no_other"]
+
+[[rule]]
+id = "a-child-lost-before-its-turn-to-land-holds-up-no-other"
+what = "A child that git lost, or that someone removed, while children before it landed is passed over, and those after it land."
+contract = []
+file = "crates/branchyard/src/land.rs"
+find = '''            Err(_) if pass.lost_one(&batch.children)? => true,'''
+replace = ''''''
+package = "branchyard"
+tests = ["landing::a_child_that_is_lost_while_others_land_holds_up_no_other"]
+
+[[rule]]
+id = "a-child-lost-in-its-group-holds-up-no-other"
+what = "When a group cannot land because git lost one of its children, only that one is left for the parent."
+contract = []
+file = "crates/branchyard/src/land.rs"
+find = '''                if self.lost_one(children)? {'''
+replace = '''                if self.lost_one(children)? && false {'''
+package = "branchyard"
+tests = ["landing::a_child_that_is_lost_while_others_land_holds_up_no_other"]
+
+[[rule]]
+id = "a-child-moved-off-its-base-holds-up-no-other"
+what = "When a group cannot land because one of its children was moved off the commit it started from, only that one is left for the parent."
+contract = []
+file = "crates/branchyard/src/land.rs"
+find = '''                    Error::InvalidCandidate(_) => children.iter().find(|c| moved_off(yard, c)),'''
+replace = '''                    Error::InvalidCandidate(_) => children.iter().find(|c| !moved_off(yard, c)),'''
+package = "branchyard"
+tests = ["landing::a_child_that_is_lost_while_others_land_holds_up_no_other"]
+
+[[rule]]
+id = "a-pull-request-gets-what-was-checked"
+what = "`by pr` pushes the commit that it ran the check on, not one that reached the branch meanwhile."
+contract = ["P2"]
+file = "crates/branchyard/src/pull_request.rs"
+find = '''        force: bool,
+    ) -> Result<Pushed, Error> {'''
+replace = '''        force: bool,
+    ) -> Result<Pushed, Error> {
+        let now = crate::candidate::current(self.yard(), &self.info().name)?;
+        let candidate = now.info.candidate.as_ref().unwrap_or(candidate);'''
+package = "branchyard-cli"
+tests = ["pull_requests::a_commit_made_while_the_check_runs_is_not_pushed_unchecked"]
+
+[[rule]]
+id = "removing-a-merged-branch-keeps-what-came-after"
+what = "Removing a branch that was merged keeps its git branch, with the commits made by hand since, which are nowhere else."
+contract = []
+file = "crates/branchyard/src/ops.rs"
+find = '''        Activity::Status(BranchStatus::Merged { target, .. }) => Some(Some(target.clone())),'''
+replace = '''        Activity::Status(BranchStatus::Merged { .. }) => Some(None),'''
+package = "branchyard"
+tests = ["candidate::removing_a_merged_branch_keeps_what_was_committed_to_it_since"]
+
+[[rule]]
+id = "accepting-takes-what-the-attempts-branch-holds"
+what = "Accepting an attempt on a folder writes the files its git branch holds by then, not those of its last turn."
+contract = ["P2"]
+file = "crates/branchyard/src/tasks/folder.rs"
+find = '''        (Some(at), Some(files)) if !is_record_of(&root, &at, &files)? => {'''
+replace = '''        (Some(at), Some(files)) if !is_record_of(&root, &at, &files)? && false => {'''
+package = "branchyard"
+tests = ["tasks::accepting_an_attempt_takes_what_reached_it_since_its_last_turn"]
+
+[[rule]]
+id = "an-accept-finished-later-merges-only-what-it-brought"
+what = "An accept that was cut short and is finished by the next one records the attempt as merged only if `main` has what its git branch holds by then."
+contract = ["P2"]
+file = "crates/branchyard/src/tasks/folder.rs"
+find = '''        match holds.map(has).transpose()? {'''
+replace = '''        match holds.map(has).transpose()?.filter(|has| *has) {'''
+package = "branchyard"
+tests = ["tasks::what_reaches_an_attempt_after_its_accept_was_cut_short_is_accepted_next"]
+
+[[rule]]
+id = "a-merge-deletes-nothing-that-nobody-committed"
+what = "`by merge --rm` keeps a branch whose worktree has, or may have, changes that nobody committed: the merge has left them out."
+contract = []
+file = "crates/branchyard-cli/src/commands/branch.rs"
+find = '''    let remove = asked && whole;'''
+replace = '''    let remove = asked;'''
+package = "branchyard-cli"
+tests = [
+    "errors::a_merge_names_what_nobody_committed_and_keeps_it",
+    "errors::a_merge_that_cannot_look_for_what_nobody_committed_keeps_the_branch",
+]
+
+[[rule]]
+id = "a-merge-keeps-a-branch-that-got-a-commit-meanwhile"
+what = "`by merge --rm` keeps a branch that got a commit while it was merged, and says that the target lacks it."
+contract = []
+file = "crates/branchyard-cli/src/commands/branch.rs"
+find = '''            left_out.commits = info.status == BranchStatus::Ready;'''
+replace = '''            left_out.commits = info.status == BranchStatus::Running;'''
+package = "branchyard-cli"
+tests = ["errors::a_merge_keeps_a_branch_that_got_a_commit_meanwhile"]
+
+[[rule]]
+id = "a-pick-is-merged-as-it-was-judged"
+what = "`by judge --pick` and `by compare --pick` merge the commit that was judged, and nothing when the branch got another one meanwhile."
+contract = ["P2"]
+file = "crates/branchyard-cli/src/commands/branch.rs"
+find = '''    let merged = yard.merge_at(branch, commit, &target).map_err(failed)?;'''
+replace = '''    let merged = yard.merge(branch, &target).map_err(failed)?;'''
+package = "branchyard-cli"
+tests = ["errors::a_pick_that_got_a_commit_while_it_was_judged_is_not_merged"]
+
+[[rule]]
+id = "a-submodule-with-changes-is-uncommitted-work"
+what = "What only a worktree has includes what changed inside a submodule: no turn commits it, and removing the branch deletes it."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''            if has_changes(&by)? {'''
+replace = '''            if has_changes(&by)? && false {'''
+package = "branchyard-workspace"
+tests = ["a_submodule_with_changes_that_nobody_committed_there_is_named"]
+
+[[rule]]
+id = "a-submodule-at-another-commit-is-a-change"
+what = "What changed inside a submodule includes which commit it has of a submodule of its own: git says that by the same letters as for a file, and no time tells whether somebody did it."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''line.starts_with(b"1 .M N... 100")'''
+replace = '''line.starts_with(b"1 .M ")'''
+package = "branchyard-workspace"
+tests = ["a_submodule_that_needs_another_commit_of_one_of_its_own_has_changes"]
+
+[[rule]]
+id = "what-nobody-pushed-from-a-submodule-is-named"
+what = "What only a worktree has includes a submodule's commits that nobody pushed: the branch has at most their ids."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''            if found.has_unpushed(&by, &own)? {
+                found.add(&at, OnlyThere::Commits);'''
+replace = '''            if found.has_unpushed(&by, &own)? && false {
+                found.add(&at, OnlyThere::Commits);'''
+package = "branchyard-workspace"
+tests = ["a_submodule_with_commits_that_nobody_pushed_is_named"]
+
+[[rule]]
+id = "what-the-base-names-is-no-work-of-the-branch"
+what = "A commit of a submodule that the branch's base names is not said to be unpushed work of the branch, though no branch of its remote has it."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''            .args(["--not", "--remotes", "--tags"])
+            .args(&named)'''
+replace = '''            .args(["--not", "--remotes", "--tags"])'''
+package = "branchyard-workspace"
+tests = ["a_submodule_with_commits_that_nobody_pushed_is_named"]
+
+[[rule]]
+id = "a-repository-that-an-agent-made-is-named"
+what = "What only a worktree has includes a git repository that is no submodule: the branch has the id of a commit, and none of the files."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''            let Some(own) = own.filter(|_| submodules.contains(link)) else {'''
+replace = '''            let Some(own) = own else {'''
+package = "branchyard-workspace"
+tests = ["a_repository_that_is_no_submodule_is_named_until_its_files_are_committed"]
+
+[[rule]]
+id = "files-of-a-submodule-without-its-repository-are-named"
+what = "The files of a submodule whose `.git` is gone are named, of which git says nothing."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''                found.add(&at, OnlyThere::Everything);'''
+replace = '''                if !submodules.contains(link) {
+                    found.add(&at, OnlyThere::Everything);
+                }'''
+package = "branchyard-workspace"
+tests = ["a_submodule_with_changes_that_nobody_committed_there_is_named"]
+
+[[rule]]
+id = "a-submodule-is-one-without-the-file-that-says-so"
+what = "A submodule of a sparse checkout that leaves out `.gitmodules` is one all the same, and not a repository that an agent made: git has the file in its index."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''let is_left_out = !by'''
+replace = '''let is_left_out = false && !by'''
+package = "branchyard-workspace"
+tests = ["a_submodule_is_one_without_the_file_that_says_so"]
+
+[[rule]]
+id = "a-look-goes-into-each-repository-once"
+what = "A look at the repositories inside a worktree goes into each of them once, however often an index names it, so none that an agent wrote keeps it busy forever."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''            if !found.folders.insert(fs::canonicalize(&inside)?) {'''
+replace = '''            if !found.folders.insert(fs::canonicalize(&inside)?) && false {'''
+package = "branchyard-workspace"
+tests = ["a_look_for_inner_repositories_goes_into_each_of_the_worktree_once"]
+
+[[rule]]
+id = "a-look-stays-in-the-worktree"
+what = "A look at the repositories inside a worktree leaves out what a symbolic link leads to, which stays when the worktree goes."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''                is_folder_in(by.folder(), link)
+                    && files.is_ok_and(|mut files| files.next().is_some())'''
+replace = '''                files.is_ok_and(|mut files| files.next().is_some())'''
+package = "branchyard-workspace"
+tests = ["a_look_for_inner_repositories_goes_into_each_of_the_worktree_once"]
+
+[[rule]]
+id = "git-goes-into-no-repository-of-an-agents"
+what = "Asked for what nobody committed, git does not look inside a submodule by itself, where it would run what that one's configuration names."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''            // Git would look inside a submodule by that one's configuration.
+            .arg("--ignore-submodules=dirty")'''
+replace = '''            .arg("--ignore-submodules=none")'''
+package = "branchyard-workspace"
+tests = ["a_look_runs_no_program_that_a_repository_inside_names"]
+
+[[rule]]
+id = "uncommitted-is-asked-of-the-branchs-own-checkout"
+what = "What nobody committed is asked of the checkout of the branch itself: with another one in its folder, or none, git would answer for that."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''        if branch != expected {'''
+replace = '''        if branch.is_empty() {'''
+package = "branchyard"
+tests = ["candidate::left_behind_fails_while_the_folder_has_something_else_checked_out"]
+
+[[rule]]
+id = "what-a-commit-of-others-names-is-theirs"
+what = "The same holds for a commit that a submodule of a submodule is at, when a commit that somebody fetched names it."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''                    false => self.named.extend(names),'''
+replace = '''                    false => {}'''
+package = "branchyard-workspace"
+tests = ["a_commit_that_others_name_is_named_if_it_was_made_there"]
+
+[[rule]]
+id = "what-others-name-counts-if-it-was-made-there"
+what = "A submodule's commit that a commit of others' names, and that none of its remote's branches has, is still named if somebody made it in this worktree: they may have pushed the one and forgotten the other."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''by.git().args(["rev-list", "--tags"]).args(&named);'''
+replace = '''by.git().args(["rev-list", "--tags"]);'''
+package = "branchyard-workspace"
+tests = ["a_commit_that_others_name_is_named_if_it_was_made_there"]
+
+[[rule]]
+id = "what-the-branch-names-is-needed"
+what = "A submodule's commit that the branch's own commit names is asked after, also when nothing in the submodule leads to it any more: whoever merges the branch needs it."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''            .args(needed)
+'''
+replace = ''''''
+package = "branchyard-workspace"
+tests = ["commits_of_a_submodule_that_is_not_checked_out_any_more_are_named"]
+
+[[rule]]
+id = "what-a-commit-made-there-names-is-needed"
+what = "The same holds for a submodule of a submodule, and a commit that somebody made in the outer one."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''                    true => self.needed.extend(names),'''
+replace = '''                    true => {}'''
+package = "branchyard-workspace"
+tests = ["commits_of_a_submodule_that_is_not_checked_out_any_more_are_named"]
+
+[[rule]]
+id = "a-release-under-a-tag-is-no-work-of-the-branch"
+what = "A commit that a submodule's remote has under a tag alone is not said to be unpushed work of the branch."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''            .args(["--not", "--remotes", "--tags"])'''
+replace = '''            .args(["--not", "--remotes"])'''
+package = "branchyard-workspace"
+tests = ["a_commit_that_has_only_a_tag_is_named_if_it_was_made_there"]
+
+[[rule]]
+id = "a-tag-does-not-say-that-a-commit-was-pushed"
+what = "A submodule's commit that somebody made in this worktree is named when no branch of its remote has it, whatever name it has there: an agent's own tag goes with that."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''        Ok(!nowhere.is_empty() || only_named.lines().any(made_here))'''
+replace = '''        Ok(!nowhere.is_empty())'''
+package = "branchyard-workspace"
+tests = ["a_commit_that_has_only_a_tag_is_named_if_it_was_made_there"]
+
+[[rule]]
+id = "the-log-tells-a-commit-made-there-from-one-checked-out"
+what = "Git's log of a submodule tells a commit that somebody made there from one that they fetched and checked out. No date does: anyone can give a commit any."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''    (!went_there).then_some(id)'''
+replace = '''    drop(went_there);
+    Some(id)'''
+package = "branchyard-workspace"
+tests = ["a_commit_that_has_only_a_tag_is_named_if_it_was_made_there"]
+
+[[rule]]
+id = "without-a-log-a-commit-may-be-the-agents"
+what = "Where git keeps no such log, a commit that has only a tag is named: nobody can tell that the agent did not make it."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''log.is_empty() || made.contains(id)'''
+replace = '''made.contains(id)'''
+package = "branchyard-workspace"
+tests = ["a_commit_that_has_only_a_tag_is_named_where_git_has_no_log"]
+
+[[rule]]
+id = "a-submodules-own-worktrees-count"
+what = "A commit that somebody made in a worktree of a submodule is named: git keeps it with the submodule."
+contract = []
+file = "crates/branchyard-workspace/src/stand_in.rs"
+find = '''            "worktrees",
+'''
+replace = ''''''
+package = "branchyard-workspace"
+tests = ["commits_in_a_worktree_of_a_submodule_are_named"]
+
+[[rule]]
+id = "what-git-keeps-of-a-submodule-is-named"
+what = "What only a worktree has includes the commits of a submodule that is not checked out any more, or whose folder is gone with the worktree: git keeps them, and deletes them with the branch."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''            if found.has_unpushed(&by, &own)? {
+                found.add(&own, OnlyThere::CommitsNotCheckedOut);'''
+replace = '''            if found.has_unpushed(&by, &own)? && false {
+                found.add(&own, OnlyThere::CommitsNotCheckedOut);'''
+package = "branchyard-workspace"
+tests = ["commits_of_a_submodule_that_is_not_checked_out_any_more_are_named"]
+
+[[rule]]
+id = "git-goes-into-no-submodule-of-a-submodule"
+what = "The same holds for a submodule inside a submodule."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''        .args(["--no-renames", "--untracked-files=normal"])
+        .arg("--ignore-submodules=dirty")'''
+replace = '''        .args(["--no-renames", "--untracked-files=normal"])
+        .arg("--ignore-submodules=none")'''
+package = "branchyard-workspace"
+tests = ["a_look_runs_no_program_that_a_repository_inside_names"]
+
+[[rule]]
+id = "a-look-goes-by-no-configuration-of-an-agents"
+what = "A look gives git a configuration of its own for a repository inside a worktree: the one there, which an agent can write, names programs, as to fetch a commit that is missing."
+contract = []
+file = "crates/branchyard-workspace/src/stand_in.rs"
+find = '''        fs::write(stand_in.at.join("config"), config)?;'''
+replace = '''        link(&common, &stand_in.at, "config")?;
+        drop(config);'''
+package = "branchyard-workspace"
+tests = ["a_look_runs_no_program_that_a_repository_inside_names"]
+
+[[rule]]
+id = "a-look-runs-no-filter-in-a-repository-of-an-agents"
+what = "In a repository inside a worktree a look runs no filter, not the person's own either: what one does can be up to the repository's configuration."
+contract = []
+file = "crates/branchyard-workspace/src/stand_in.rs"
+find = '''"* -filter\n"'''
+replace = '''""'''
+package = "branchyard-cli"
+tests = ["errors::a_merge_looks_by_the_persons_own_settings_and_runs_no_filter_inside"]
+
+[[rule]]
+id = "a-file-as-git-last-saw-it-is-no-change"
+what = "A file that a filter gives another form in the repository counts as it was when git last saw it, as no filter runs to compare them."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''        if compared.contains(file) && is_as_found(&by.folder().join(file), lines) {'''
+replace = '''        if compared.contains(file) && is_as_found(&by.folder().join(file), lines) && false {'''
+package = "branchyard-workspace"
+tests = ["a_file_that_a_filter_gives_another_form_is_changed_when_somebody_writes_it"]
+
+[[rule]]
+id = "a-file-written-since-is-a-change"
+what = "Such a file is changed once somebody wrote it, also in the same second and with as many bytes."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''facts(file).iter().all('''
+replace = '''facts(file).iter().any('''
+package = "branchyard-workspace"
+tests = ["a_file_that_a_filter_gives_another_form_is_changed_when_somebody_writes_it"]
+
+[[rule]]
+id = "a-look-keeps-to-how-a-repository-keeps-its-files"
+what = "A look takes over the settings of a repository inside a worktree that say how its files are kept, such as the ends of lines, so that it finds what git finds."
+contract = []
+file = "crates/branchyard-workspace/src/stand_in.rs"
+find = '''core\.(autocrlf|'''
+replace = '''core\.('''
+package = "branchyard-workspace"
+tests = ["a_look_finds_what_is_there_however_git_keeps_it"]
+
+[[rule]]
+id = "a-look-goes-by-the-persons-own-settings"
+what = "The git directories that a look makes lie in the person's repository, so that a setting for all repositories below a folder counts, such as the files to ignore."
+contract = []
+file = "crates/branchyard-workspace/src/stand_in.rs"
+find = '''        let at = common.join(format!('''
+replace = '''        let at = std::env::temp_dir().join(format!('''
+package = "branchyard-cli"
+tests = ["errors::a_merge_looks_by_the_persons_own_settings_and_runs_no_filter_inside"]
+
+[[rule]]
+id = "a-look-goes-by-the-settings-of-one-worktree"
+what = "A list of files to leave out that a person set up for the worktree of a branch alone counts in a look, as it does for git."
+contract = []
+file = "crates/branchyard-workspace/src/stand_in.rs"
+find = '''eol|excludesfile|'''
+replace = '''eol|'''
+package = "branchyard-workspace"
+tests = ["a_look_goes_by_the_settings_of_one_worktree"]
+
+[[rule]]
+id = "a-filter-for-one-worktree-makes-no-change"
+what = "A file that only a filter set up for that worktree alone makes differ is no change: an agent can write that setting, so a look runs no such filter, and goes by when the file was last written."
+contract = []
+file = "crates/branchyard-workspace/src/stand_in.rs"
+find = '''        stand_in.leaves_out_filters = !filters.is_empty();'''
+replace = '''        stand_in.leaves_out_filters = !filters.is_empty() && false;'''
+package = "branchyard-workspace"
+tests = ["a_look_goes_by_the_settings_of_one_worktree"]
+
+[[rule]]
+id = "a-look-lies-where-git-keeps-worktrees"
+what = "A setting that a person has for all worktrees, by where git keeps them, counts in a look."
+contract = []
+file = "crates/branchyard-workspace/src/stand_in.rs"
+find = '''own.strip_prefix(common).unwrap_or(Path::new("worktrees"))'''
+replace = '''Path::new("0")'''
+package = "branchyard-cli"
+tests = ["errors::a_merge_looks_by_the_persons_own_settings_and_runs_no_filter_inside"]
+
+[[rule]]
+id = "a-look-says-when-a-branch-has-no-commit"
+what = "A look fails when the branch has no commit that git can read, and does not call every file one that nobody committed."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''branch == "(unknown)" || branch == expected && commit == "(initial)"'''
+replace = '''branch == "(unknown)" && commit != "(initial)"'''
+package = "branchyard-workspace"
+tests = ["a_look_fails_when_the_branch_has_no_commit_any_more"]
+
+[[rule]]
+id = "a-look-at-a-plain-worktree-makes-no-link"
+what = "A look at a worktree with no repository inside makes no symbolic link: not every file system has them, and the branch would stay for ever."
+contract = []
+file = "crates/branchyard-workspace/src/stand_in.rs"
+find = '''        Ok(StandIn {
+            folder: folder.unwrap_or(&at).to_owned(),
+'''
+replace = '''        link(own, &at, "index")?;
+        Ok(StandIn {
+            folder: folder.unwrap_or(&at).to_owned(),
+'''
+package = "branchyard-workspace"
+tests = ["a_look_at_a_plain_worktree_makes_no_symbolic_link"]
+
+[[rule]]
+id = "a-look-finds-a-worktree-by-its-repository"
+what = "A look finds the git directory of a worktree in the repository: the `.git` in the folder, which an agent can write, may name any other."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''own.parent() == Some(&all) && is_its(own)'''
+replace = '''own.is_dir()'''
+package = "branchyard-workspace"
+tests = ["a_look_runs_no_program_that_an_agent_names_for_its_worktree"]
+
+[[rule]]
+id = "a-look-takes-no-persons-checkout-for-an-agents"
+what = "A look goes by the git directory of the person's own checkout for that folder alone: the `.git` of an agent's worktree can lead there, and the look would then read, and finish moves in, what is the person's."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''    if folder.join(".git") == common {'''
+replace = '''    if named.as_deref() == Some(common) {'''
+package = "branchyard-workspace"
+tests = ["a_look_goes_by_the_worktrees_own_git_directory"]
+
+[[rule]]
+id = "a-look-reads-no-setting-of-an-agents-for-its-worktree"
+what = "A look leaves out the configuration that a worktree has for itself but for how it keeps its files: an agent can write it, and it may name programs."
+contract = []
+file = "crates/branchyard-workspace/src/stand_in.rs"
+find = '''        fs::write(stand_in.at.join("config.worktree"), sparse)?;'''
+replace = '''        link(own, &stand_in.at, "config.worktree")?;
+        drop(sparse);'''
+package = "branchyard-workspace"
+tests = ["a_look_runs_no_program_that_an_agent_names_for_its_worktree"]
+
+[[rule]]
+id = "a-look-stays-with-the-persons-repository"
+what = "A look goes by the configuration of the person's repository, and not by the one that the worktree's git directory names, which an agent can write."
+contract = []
+file = "crates/branchyard-workspace/src/stand_in.rs"
+find = '''        fs::write(stand_in.at.join("commondir"), common.as_os_str().as_bytes())?;'''
+replace = '''        fs::copy(own.join("commondir"), stand_in.at.join("commondir"))?;'''
+package = "branchyard-workspace"
+tests = ["a_look_runs_no_program_that_an_agent_names_for_its_worktree"]
+
+[[rule]]
+id = "a-look-ends-in-time"
+what = "A look ends at its limit, though an agent may leave a file that git waits on for ever."
+contract = []
+file = "crates/branchyard-workspace/src/stand_in.rs"
+find = '''            .until(self.until)'''
+replace = '''            .until(self.until + Duration::from_secs(90))'''
+package = "branchyard-workspace"
+tests = ["a_look_ends_at_its_limit_whatever_lies_there"]
+
+[[rule]]
+id = "a-look-writes-an-index-whole"
+what = "A move that a look finishes writes the index of the worktree in one part: the second would go with the look."
+contract = []
+file = "crates/branchyard-workspace/src/look.rs"
+find = '''.args(["-c", "core.splitIndex=false"])'''
+replace = '''.args(["-c", "core.splitIndex=true"])'''
+package = "branchyard-workspace"
+tests = ["moving::tests::a_look_finishes_a_move_that_was_cut_off"]
+
+[[rule]]
+id = "a-look-runs-no-hook"
+what = "A look runs no hook: a person may keep theirs in the repository, where an agent can write one."
+contract = []
+file = "crates/branchyard-workspace/src/stand_in.rs"
+find = '''        Git::new(&self.folder)
+            .no_hooks()'''
+replace = '''        Git::new(&self.folder)'''
+package = "branchyard-workspace"
+tests = ["moving::tests::a_move_runs_no_hook"]
+
+[[rule]]
+id = "a-killed-look-is-cleared-away"
+what = "What a look that was killed left in the person's repository goes with a later one."
+contract = []
+file = "crates/branchyard-workspace/src/stand_in.rs"
+find = '''            if ours && made()'''
+replace = '''            if ours && false && made()'''
+package = "branchyard-workspace"
+tests = ["a_look_leaves_nothing_behind"]
+
+[[rule]]
+id = "the-note-of-a-move-is-a-file-of-its-own"
+what = "A link that an agent put in place of the note of a move is removed: Branchyard would write through it, and empty a file that the agent cannot write."
+contract = []
+file = "crates/branchyard-workspace/src/moving.rs"
+find = '''        Ok(found) if !found.is_file() => fs::remove_file(&note)?,'''
+replace = '''        Ok(found) if !found.is_file() => drop(found),'''
+package = "branchyard-workspace"
+tests = ["moving::tests::what_an_agent_put_in_place_of_the_note_goes"]
+
+[[rule]]
+id = "a-note-is-read-no-further-than-it-goes"
+what = "The note of a move is read no further than one of Branchyard's goes: an agent can write one that no memory holds."
+contract = []
+file = "crates/branchyard-workspace/src/moving.rs"
+find = '''    io::Read::by_ref(note).take(1024).read_to_end(&mut text)?;'''
+replace = '''    note.read_to_end(&mut text)?;'''
+package = "branchyard-workspace"
+tests = ["moving::tests::a_branch_that_did_not_move_keeps_its_files"]
+
+[[rule]]
+id = "a-file-that-names-a-git-directory-is-read-no-further-than-a-path-goes"
+what = "So is a file that says where a git directory is."
+contract = []
+file = "crates/branchyard-workspace/src/stand_in.rs"
+find = '''        file.take(SMALL as u64).read_to_end(&mut text)?;'''
+replace = '''        (&file).read_to_end(&mut text)?;'''
+package = "branchyard-workspace"
+tests = ["power::tests::a_file_that_names_a_git_directory_is_not_read_to_its_end"]
+
+[[rule]]
+id = "the-files-follow-a-merge-around-a-submodule"
+what = "The files of a checkout follow its branch when a submodule lacks the commit that the merge names, where the person has git go into submodules by itself."
+contract = []
+file = "crates/branchyard-workspace/src/moving.rs"
+find = '''        go(git()).or_else(|_| go(git().args(NO_SUBMODULES)))?;'''
+replace = '''        go(git())?;'''
+package = "branchyard-workspace"
+tests = ["a_checkout_follows_its_branch_where_a_submodule_lacks_its_commit"]
+
+[[rule]]
+id = "a-move-is-finished-around-a-submodule"
+what = "So is a move that was cut off finished."
+contract = []
+file = "crates/branchyard-workspace/src/moving.rs"
+find = '''(files.git)().args(NO_SUBMODULES).args(args);'''
+replace = '''(files.git)().args(args);'''
+package = "branchyard-workspace"
+tests = ["moving::tests::a_move_that_was_cut_off_is_finished_around_a_submodule"]
+
+[[rule]]
+id = "a-path-means-to-git-what-branchyard-means"
+what = "A person can have git take every path for what it is, and Branchyard's own commands to git still leave out the files that were copied into a worktree."
+contract = []
+file = "crates/branchyard-workspace/src/git.rs"
+find = '''        for var in SCRUBBED_ENV.iter().chain(PATHS_ENV) {'''
+replace = '''        for var in SCRUBBED_ENV {'''
+package = "branchyard-cli"
+tests = ["errors::a_merge_does_not_name_what_was_copied_whatever_a_path_is_to_git"]
+
+[[rule]]
+id = "an-accept-says-where-to-copy-from"
+what = "Whoever gave a task a folder may not know git: `by task accept` says where to copy from what it left out, and not to commit it."
+contract = []
+file = "crates/branchyard-cli/src/task_cmd.rs"
+find = '''    let git = view.task.files == TaskFiles::Repository;'''
+replace = '''    let git = view.task.files != TaskFiles::NoFiles;'''
+package = "branchyard-cli"
+tests = ["tasks::an_accept_says_where_to_copy_from_what_it_left_out"]
+
+[[rule]]
+id = "a-branch-stays-for-what-git-keeps-of-its-submodules"
+what = "Removing a branch after its merge waits for the commits that git alone keeps of its submodules, also when its folder is gone."
+contract = []
+file = "crates/branchyard/src/workspace.rs"
+find = '''            OnlyThere::CommitsNotCheckedOut => &mut left.not_checked_out,'''
+replace = '''            OnlyThere::CommitsNotCheckedOut => continue,'''
+package = "branchyard-cli"
+tests = ["errors::a_merge_keeps_a_branch_without_a_folder_for_the_commits_of_its_submodules"]
+
+[[rule]]
+id = "a-merge-that-looks-for-long-says-it-is-done"
+what = "Whoever waits for a merge that looks for what it left out hears after a few seconds that the merge is done, and how to end the look: an agent can have left a file that git waits on for minutes."
+contract = []
+file = "crates/branchyard-cli/src/commands/branch.rs"
+find = '''            if ended.recv_timeout(A_WHILE) == Err(RecvTimeoutError::Timeout) {'''
+replace = '''            if ended.recv_timeout(A_WHILE) == Ok(()) {'''
+package = "branchyard-cli"
+tests = ["errors::a_merge_says_that_it_is_done_when_it_looks_for_long"]
+
+[[rule]]
+id = "a-name-that-a-terminal-acts-on-is-quoted"
+what = "What a merge left out is named so that a terminal shows it: an agent chooses the names, and one can hold a command for the terminal or another line."
+contract = []
+file = "crates/branchyard-cli/src/commands/branch.rs"
+find = '''        false => format!("{path:?}"),'''
+replace = '''        false => path.to_owned(),'''
+package = "branchyard-cli"
+tests = ["errors::a_merge_quotes_the_names_that_a_terminal_would_not_show"]
+
+[[rule]]
+id = "a-warning-gives-the-terminal-no-command"
+what = "So does a warning show it: an error can name a file that an agent made."
+contract = []
+file = "crates/branchyard-server/src/logging.rs"
+find = '''        shown.extend(plain.escape_debug());'''
+replace = '''        shown.push_str(plain);'''
+package = "branchyard-server"
+tests = ["logging::tests::a_name_in_a_warning_gives_the_terminal_no_command"]
+
+[[rule]]
+id = "a-branch-in-somebodys-own-folder-is-not-said-to-be-empty"
+what = "With a branch's own folder gone and the branch checked out in somebody's own, asking what only its folder has fails, instead of answering that there is nothing: a removal would delete that folder."
+contract = []
+file = "crates/branchyard/src/workspace.rs"
+find = '''    if gone(own) {
+        not_elsewhere()?;'''
+replace = '''    if gone(own) {'''
+package = "branchyard"
+tests = ["candidate::left_behind_fails_while_the_folder_has_something_else_checked_out"]
 
 # ---- Judging ----
 
@@ -676,8 +1711,10 @@ id = "a-lease-is-taken-from-the-record-as-read"
 what = "A lease is refused to an engine whose copy of the record is out of date, so what another did in between is never undone."
 contract = ["O1"]
 file = "crates/branchyard/src/sqlite.rs"
-find = '''if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? {'''
-replace = '''if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? && false {'''
+find = '''                if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? {
+                    return Ok(Acquired::Changed);'''
+replace = '''                if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? && false {
+                    return Ok(Acquired::Changed);'''
 package = "branchyard"
 tests = ["conformance::sqlite::taken_as_read", "fault_sweep::what_another_engine_does_after_a_read_is_never_undone"]
 
@@ -1041,7 +2078,7 @@ find = '''    for name in names {
     }
     let (held, lease) = crate::ops::hold(yard, parent)?;
     let joined = join_each(yard, &held, names);
-    let_go(yard, &held, lease)?;
+    candidate::let_go(yard, lease)?;
     joined'''
 replace = '''    let mut stops = Vec::new();
     for name in names {
@@ -1052,7 +2089,7 @@ replace = '''    let mut stops = Vec::new();
     }
     let (held, lease) = crate::ops::hold(yard, parent)?;
     let joined = join_each(yard, &held, names);
-    let_go(yard, &held, lease)?;
+    candidate::let_go(yard, lease)?;
     for (name, stop) in stops {
         update_landing(yard, name, |l| l.unfinished = Some(stop.clone()))?;
     }

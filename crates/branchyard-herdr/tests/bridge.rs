@@ -1,6 +1,6 @@
 //! The plugin end to end, against `by serve` with the fake ACP agent and a
 //! fake `herdr` on `PATH` that records every call and hands out pane IDs.
-//! Hermetic; requires `git`, `sh`, `mkdir`, `sleep` and `kill`.
+//! Hermetic; requires `git`, `sh`, `rm`, `sleep` and `kill`.
 
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
 use branchyard_testkit::{wait, Scratch};
@@ -26,13 +26,14 @@ fn testkit_agent() -> &'static Path {
 /// report-agent` fail with `pane_not_found` for a pane not in `panes`.
 const FAKE_HERDR: &str = r#"#!/bin/sh
 d="$FAKE_HERDR_DIR"
-while ! mkdir "$d/lock" 2>/dev/null; do sleep 0.01; done
+# The shell takes the lock itself. Two `mkdir` at once can both succeed.
+until (set -C; : > "$d/lock") 2>/dev/null; do sleep 0.01; done
 # One write per call: the test reads `calls` without the lock, so a line
 # appended argument by argument could be read half-written.
 line=$(for a in "$@"; do printf '%s\037' "$a"; done)
 printf '%s\n' "$line" >> "$d/calls"
 missing() {
-    rmdir "$d/lock"
+    rm "$d/lock"
     printf '{"id":"cli","error":{"code":"pane_not_found","message":"pane %s not found"}}\n' "$1" >&2
     exit 1
 }
@@ -41,7 +42,7 @@ case "$1 $2 $3" in
     n=$(cat "$d/next" 2>/dev/null || echo 1)
     echo $((n + 1)) > "$d/next"
     echo "w1:p$n" >> "$d/panes"
-    rmdir "$d/lock"
+    rm "$d/lock"
     printf '{"id":"cli:plugin","result":{"type":"plugin_pane_opened","plugin_pane":{"plugin_id":"branchyard","entrypoint":"log","pane":{"pane_id":"w1:p%s","tab_id":"w1:t%s","workspace_id":"w1"}}}}\n' "$n" "$n"
     exit 0
     ;;
@@ -49,7 +50,7 @@ case "$1 $2 $3" in
     grep -qx "$3" "$d/panes" 2>/dev/null || missing "$3"
     ;;
 esac
-rmdir "$d/lock"
+rm "$d/lock"
 printf '{"id":"cli","result":{"type":"ok"}}\n'
 "#;
 

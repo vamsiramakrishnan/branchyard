@@ -101,6 +101,7 @@ mod assignment;
 mod broker;
 mod bundle;
 pub mod bundles;
+mod candidate;
 mod capabilities;
 mod capacity;
 mod changes;
@@ -381,8 +382,8 @@ pub use storage::{ArtifactRef, ScratchArea, ScratchLock, DEFAULT_ARTIFACT_LIMIT}
 pub use timeline::{MarkKind, Timeline, TimelineMark, TimelineTool, TimelineTurn};
 pub use timers::Timer;
 pub use workspace::{
-    check_glob as check_workspace_glob, RanIn, WorkspaceInfo, WorkspacePhase, WorkspaceReport,
-    WorkspaceSpec, ENV_PORT, ENV_WORKTREE, OUTPUT_TAIL as WORKSPACE_OUTPUT_TAIL,
+    check_glob as check_workspace_glob, LeftBehind, RanIn, WorkspaceInfo, WorkspacePhase,
+    WorkspaceReport, WorkspaceSpec, ENV_PORT, ENV_WORKTREE, OUTPUT_TAIL as WORKSPACE_OUTPUT_TAIL,
     PORT_RANGE as WORKSPACE_PORT_RANGE,
 };
 
@@ -451,6 +452,18 @@ impl Yard {
     /// to reconcile a long-lived yard, as the server does.
     pub fn recover(&self) -> Result<Vec<Recovery>, Error> {
         recover::all(self)
+    }
+
+    /// Bring every branch that has no turn along with its git branch, as
+    /// opening the repository does and [`Yard::branch`] does for one: for a
+    /// long-lived yard, whose [`Yard::branches`] shows what a person
+    /// committed in a worktree since then only after this.
+    pub fn catch_up(&self) -> Result<(), Error> {
+        let store = self.store();
+        let leases = store.backend().leases()?;
+        let held = leases.iter().map(|row| row.branch.as_str()).collect();
+        candidate::all(self, &store.list()?, &held);
+        Ok(())
     }
 
     /// What the engine that ran `branch`'s last turn left, for whoever takes
@@ -549,10 +562,11 @@ impl Yard {
 
     /// Set a settled branch aside with your authority (`by discard`): it
     /// ends [`BranchStatus::Discarded`] with `reason`, keeps its record,
-    /// worktree and cost, runs no more turns, is never merged, and no
-    /// longer counts against its parent's `max_children`. What waits for
-    /// it is blocked. Refused while a turn runs ([`Error::Running`]: cancel
-    /// it first), while it waits on its children, and once merged; a discarded branch stays as it is.
+    /// worktree and cost, runs no more turns, and no longer counts against
+    /// its parent's `max_children`. Nothing merges it by itself; a merge
+    /// that names it does. What waits for it is blocked. Refused while a
+    /// turn runs ([`Error::Running`]: cancel it first), while it waits on
+    /// its children, and once merged; a discarded branch stays as it is.
     pub fn discard(&self, branch: &str, reason: &str) -> Result<BranchInfo, Error> {
         ops::discard(self, branch, reason)
     }
@@ -942,7 +956,7 @@ impl Yard {
 
     /// Look up one branch by name.
     pub fn branch(&self, name: &str) -> Result<Branch, Error> {
-        let record = self.store().read(name)?;
+        let record = candidate::shown(self, name)?;
         let alive = self.liveness()?;
         let info = with_liveness(
             with_awaiting(record.info, &parked(self.store().effects().asks(true)?)),
@@ -1098,7 +1112,25 @@ impl Yard {
     /// branch's check. Refuses if `target` moved since the check started, if
     /// the check fails, or if the merge conflicts.
     pub fn merge(&self, branch: &str, target: &str) -> Result<Merged, Error> {
-        let merged = ops::merge(self, branch, target)?;
+        self.merge_offered(branch, None, target)
+    }
+
+    /// [`Yard::merge`] of `branch` as it was when it offered `commit`, which
+    /// someone judged or tested. When it offers another by now, this fails
+    /// with [`Error::StaleCandidate`] and changes nothing.
+    pub fn merge_at(&self, branch: &str, commit: &str, target: &str) -> Result<Merged, Error> {
+        self.merge_offered(branch, Some(commit), target)
+    }
+
+    fn merge_offered(
+        &self,
+        branch: &str,
+        offered: Option<&str>,
+        target: &str,
+    ) -> Result<Merged, Error> {
+        let merged = ops::merge(self, branch, offered, target)?;
+        // Merged into another branch of Branchyard's, which offers it now.
+        candidate::moved(self, target);
         // The outcome store learns the merge; it never undoes one.
         best_effort(
             "record the fleet outcome",
@@ -2734,11 +2766,19 @@ impl Branch {
     /// Unified diff of the candidate against the branch's base; empty when
     /// there is no candidate.
     pub fn diff(&self) -> Result<String, Error> {
-        let info = self.yard.store().read(&self.info.name)?.info;
+        let info = candidate::shown(&self.yard, &self.info.name)?.info;
         match &info.candidate {
             None => Ok(String::new()),
             Some(candidate) => git::diff(&self.yard.root, &info.base, &candidate.commit),
         }
+    }
+
+    /// What only this branch's worktree has: merging the branch leaves it
+    /// there, and removing the branch deletes it. Nothing when the worktree is
+    /// gone. An error while that has something else checked out, or while the
+    /// branch is checked out in another folder.
+    pub fn left_behind(&self) -> Result<LeftBehind, Error> {
+        workspace::left_behind(&self.yard, &self.yard.store().read(&self.info.name)?)
     }
 
     /// The structured output contract stored with this branch, when requested.
@@ -3084,9 +3124,9 @@ pub enum BranchStatus {
         commit: String,
     },
     /// Settled and set aside on purpose, with the reason (`by discard`):
-    /// it runs no more turns and is never integrated, its record and cost
-    /// are kept, and it no longer counts against its parent's
-    /// `max_children`.
+    /// it runs no more turns and nothing integrates it by itself, its
+    /// record and cost are kept, and it no longer counts against its
+    /// parent's `max_children`.
     Discarded {
         /// Why, as whoever discarded it said.
         reason: String,
@@ -4309,6 +4349,16 @@ pub enum Error {
     },
     /// The recorded candidate is not a valid commit descending from its base.
     InvalidCandidate(String),
+    /// The branch offers another commit than the one to merge
+    /// ([`Yard::merge_at`]): it got work, or let go of some, since.
+    StaleCandidate {
+        /// The branch that was to be merged.
+        branch: String,
+        /// The commit to merge, which someone judged or tested.
+        expected: String,
+        /// What the branch offers now.
+        actual: String,
+    },
     /// Refused by a delegation envelope or authority check.
     Denied(String),
     /// The call lacks an argument its operation needs, or gives
@@ -4482,6 +4532,14 @@ impl fmt::Display for Error {
                 write!(f, "the candidate is already contained in {target}")
             }
             Error::InvalidCandidate(message) => write!(f, "invalid candidate: {message}"),
+            Error::StaleCandidate {
+                branch,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "{branch} changed: it holds {actual} now, not {expected}; nothing was merged"
+            ),
             Error::Denied(why) | Error::Usage(why) => f.write_str(why),
             Error::Running(name) => write!(f, "{name} is still running its turn"),
             Error::NotRunning(name) => write!(f, "{name} has no running turn to steer"),
@@ -4551,6 +4609,7 @@ impl Error {
             Error::DirtyTarget(_) => "dirty_target",
             Error::AlreadyMerged { .. } => "already_merged",
             Error::InvalidCandidate(_) => "invalid_candidate",
+            Error::StaleCandidate { .. } => "stale_candidate",
             Error::Denied(_) => "denied",
             Error::Usage(_) => "usage",
             Error::Running(_) => "running",

@@ -456,7 +456,11 @@ pub fn judge(env: &Env, target: &Target, args: &JudgeArgs, fleet: Option<&Fleet>
         }
         return Ok(());
     }
-    let Some(pick) = judgement.pick.clone() else {
+    let picked = |pick: &String| {
+        let mut attempts = judgement.candidates.iter().map(|scored| &scored.attempt);
+        attempts.find(|attempt| &attempt.branch == pick)
+    };
+    let Some(pick) = judgement.pick.as_ref().and_then(picked) else {
         return Err(Report::new(
             "no_candidate",
             "nothing to pick: no attempt has a candidate whose check passes",
@@ -467,29 +471,22 @@ pub fn judge(env: &Env, target: &Target, args: &JudgeArgs, fleet: Option<&Fleet>
         ))
         .into());
     };
-    if let Some(scored) = judgement
-        .candidates
-        .iter()
-        .find(|scored| scored.attempt.branch == pick)
-    {
-        attempts::check_git_pick(&scored.attempt)?;
-    }
     let compare = CompareArgs {
         branches: names.clone(),
         fan: None,
         check: false,
         diff: None,
-        pick: Some(pick.clone()),
+        pick: Some(pick.branch.clone()),
         into: args.into.clone(),
         discard_others: args.discard_others,
         yes: args.yes,
         json: args.json,
     };
-    let removed = attempts::pick_and_discard(env, target, &names, &pick, &compare)?;
+    let removed = attempts::pick_and_discard(env, target, &names, pick, &compare)?;
     if args.json {
         return print(&json::text(&json!({
             "judgement": judgement,
-            "picked": pick,
+            "picked": pick.branch,
             "removed": removed,
         })));
     }

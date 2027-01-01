@@ -51,9 +51,9 @@ use serde_json::Value;
 
 use crate::graph::{Dependency, GraphBackend, GraphCommit};
 use crate::state::{
-    pick_port, Acquired, Backend, Begun, Ending, FeedRow, Fence, LeaseRow, Owner, PoolBackend,
-    PortBackend, ProcessRow, Record, ReservationRow, SandboxBackend, SandboxKind, SandboxRow,
-    SlotRow, SlotState, SteerRow, StepRow,
+    pick_port, Acquired, Amended, Backend, Begun, Ending, FeedRow, Fence, LeaseRow, Owner,
+    PoolBackend, PortBackend, ProcessRow, Record, ReservationRow, SandboxBackend, SandboxKind,
+    SandboxRow, SlotRow, SlotState, SteerRow, StepRow,
 };
 use crate::storage::{
     ArtifactRef, ArtifactRow, Identity, LegacyBinder, LegacyBranch, LockOutcome, NewArtifact,
@@ -1775,6 +1775,23 @@ impl Backend for Postgres {
                 Ok(())
             }),
         }
+    }
+
+    fn amend(&self, seen: &Record, ending: &Ending<'_>) -> Result<Amended, Error> {
+        let name = &seen.info.name;
+        self.appending(true, |tx, feed| {
+            if self.held(tx, name)? {
+                return Ok(Amended::Held);
+            }
+            if !seen.is_stored_as(self.stored_record(tx, name)?.as_ref())? {
+                return Ok(Amended::Changed);
+            }
+            self.put(tx, ending.record())?;
+            for event in ending.events() {
+                self.insert_event(tx, feed, name, event)?;
+            }
+            Ok(Amended::Written)
+        })
     }
 
     fn clock_ms(&self) -> Result<u64, Error> {

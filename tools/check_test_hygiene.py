@@ -38,6 +38,10 @@ Hard rules (no counts; a violation fails):
   * no wait::settle of 500 ms or more unless tools/test_hygiene_allow.json
     names it (file and the settle's `why` text) with the reason time must pass.
     A listed settle that is gone or shorter fails too: remove the entry
+  * no `mkdir` as a lock in a shell script (`mkdir lock`, `while ! mkdir ...`): the
+    mkdir of Ubuntu 26.04, which CI runs, can tell two processes at once that each
+    made the directory. Take the lock with `(set -C; : > lock)`, give it back with
+    `rm lock`
   * no `waitForFunction(async ...)` in a browser script (crates/*/tests/**/*.js):
     Playwright takes the async predicate's promise as a truthy result and
     returns at once, so the wait waits for nothing. Poll the condition from the
@@ -94,6 +98,8 @@ TMP_BARE_RE = re.compile(
     r"(?:Path::new|PathBuf::from|create_dir_all|create_dir|fs::write|File::create|current_dir|\.join)\s*\(\s*\"/tmp\""
 )
 TMP_ALLOW_RE = re.compile(r"hygiene-allow:\s*tmp\b")
+# `mkdir` of something called a lock, or as what a loop waits for. With `-p` it always succeeds.
+MKDIR_LOCK_RE = re.compile(r"\bmkdir\s+(?!-)\S*lock\b|\b(?:while|until)\s+(?:!\s*)?mkdir\s+(?!-)")
 ASYNC_WAIT_RE = re.compile(r"\bwaitForFunction\(\s*async\b")
 ONCE_OPENERS = ("call_once(", "get_or_init(", "get_or_try_init(", "LazyLock::new(", "Lazy::new(")
 FN_DECL_RE = re.compile(r"^\s*(?:pub(?:\([a-z]+\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)")
@@ -107,7 +113,7 @@ RATCHETED = {
     "tcp_listener": re.compile(r"\bTcpListener::bind\("),
 }
 # A file with none of these words can break none of the rules.
-WORDS = re.compile(rf"\bfn\s+(?:{'|'.join(BANNED_FNS)})\b|sleep|TcpListener|_var|/tmp|settle|temp_dir")
+WORDS = re.compile(rf"\bfn\s+(?:{'|'.join(BANNED_FNS)})\b|sleep|TcpListener|_var|/tmp|settle|temp_dir|mkdir")
 NEEDLE = {"settle": "settle", "temp_dir": "temp_dir", "tcp_listener": "TcpListener"}
 ADVICE = {
     "settle": "wait::settle is for time that must pass; if an event marks the moment, wait::until it instead",
@@ -383,6 +389,14 @@ def scan_text(rel, text, whole=False):
                 match.start(),
                 "a /tmp path literal is shared by every run on the machine; use branchyard_testkit::Scratch "
                 "(or Repo), or say why with `hygiene-allow: tmp <why>` on this line or the one above",
+            )
+
+    for match in MKDIR_LOCK_RE.finditer(commented) if "mkdir" in text else ():
+        if in_test(match.start()):
+            report(
+                match.start(),
+                "`mkdir` is no lock: on Ubuntu 26.04 two at once can both succeed. Take it with "
+                "`(set -C; : > lock)` and give it back with `rm lock`",
             )
 
     for offset, why, ms in settle_calls(commented, code) if "settle" in text else ():

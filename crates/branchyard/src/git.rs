@@ -7,6 +7,7 @@ use branchyard_support::{CondvarExt as _, LockExt as _};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::Instant;
 
 use branchyard_workspace::{Git, GitError};
 
@@ -89,9 +90,33 @@ pub fn hold_writes() -> MutexGuard<'static, ()> {
     lock()
 }
 
+/// Where git runs, and when it must have ended, if it must.
+#[derive(Clone, Copy)]
+pub(crate) struct In<'a> {
+    pub dir: &'a Path,
+    pub until: Option<Instant>,
+}
+
+impl<'a, P: AsRef<Path> + ?Sized> From<&'a P> for In<'a> {
+    fn from(dir: &'a P) -> In<'a> {
+        let dir = dir.as_ref();
+        In { dir, until: None }
+    }
+}
+
+impl In<'_> {
+    fn git(self, args: &[&str]) -> Git {
+        let git = Git::new(self.dir).args(args);
+        match self.until {
+            Some(until) => git.until(until),
+            None => git,
+        }
+    }
+}
+
 /// Run git in `dir` and return stdout, or the exit's stderr as an error.
-pub(crate) fn run(dir: &Path, args: &[&str]) -> Result<String, Error> {
-    Git::new(dir).args(args).run().map_err(error)
+pub(crate) fn run<'a>(dir: impl Into<In<'a>>, args: &[&str]) -> Result<String, Error> {
+    dir.into().git(args).run().map_err(error)
 }
 
 /// `git worktree remove --force path`, for a caller that holds [`lock`] and
@@ -114,12 +139,12 @@ pub(crate) fn remove_worktree(root: &Path, path: &Path) {
 }
 
 /// Whether git exits successfully.
-pub(crate) fn test(dir: &Path, args: &[&str]) -> Result<bool, Error> {
-    Git::new(dir).args(args).succeeds().map_err(error)
+pub(crate) fn test<'a>(dir: impl Into<In<'a>>, args: &[&str]) -> Result<bool, Error> {
+    dir.into().git(args).succeeds().map_err(error)
 }
 
-fn output(dir: &Path, args: &[&str]) -> Result<(bool, String, String), Error> {
-    let (out, _) = Git::new(dir).args(args).output().map_err(error)?;
+fn output<'a>(dir: impl Into<In<'a>>, args: &[&str]) -> Result<(bool, String, String), Error> {
+    let (out, _) = dir.into().git(args).output().map_err(error)?;
     Ok((
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -155,7 +180,10 @@ pub(crate) fn branch_exists(root: &Path, git_branch: &str) -> Result<bool, Error
 }
 
 /// The commit `refs/heads/<branch>` points at, if the branch exists.
-pub(crate) fn local_branch(root: &Path, branch: &str) -> Result<Option<String>, Error> {
+pub(crate) fn local_branch<'a>(
+    root: impl Into<In<'a>>,
+    branch: &str,
+) -> Result<Option<String>, Error> {
     if branch.is_empty() || branch.starts_with('-') {
         return Ok(None);
     }
@@ -239,7 +267,11 @@ pub(crate) fn branches_with(root: &Path, commit: &str) -> Result<Vec<(String, St
 }
 
 /// Files changed, lines added and lines removed between two commits.
-pub(crate) fn numstat(root: &Path, from: &str, to: &str) -> Result<(u32, u32, u32), Error> {
+pub(crate) fn numstat<'a>(
+    root: impl Into<In<'a>>,
+    from: &str,
+    to: &str,
+) -> Result<(u32, u32, u32), Error> {
     let out = run(
         root,
         &[
@@ -292,7 +324,8 @@ pub(crate) fn changed_paths(root: &Path, from: &str, to: &str) -> Result<Vec<Str
 }
 
 /// Whether two commits have the same tree.
-pub(crate) fn same_tree(root: &Path, a: &str, b: &str) -> Result<bool, Error> {
+pub(crate) fn same_tree<'a>(root: impl Into<In<'a>>, a: &str, b: &str) -> Result<bool, Error> {
+    let root = root.into();
     let tree = |rev: &str| run(root, &["rev-parse", "--verify", &format!("{rev}^{{tree}}")]);
     Ok(tree(a)?.trim() == tree(b)?.trim())
 }

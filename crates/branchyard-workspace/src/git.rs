@@ -13,7 +13,9 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc;
+use std::time::Instant;
 
 use crate::worktree_list::WorktreeEntry;
 use crate::BranchName;
@@ -29,6 +31,15 @@ pub(crate) const SCRUBBED_ENV: &[&str] = &[
     "GIT_COMMON_DIR",
     "GIT_NAMESPACE",
     "GIT_PREFIX",
+];
+
+/// Variables that change what a path means to git, which Branchyard says for
+/// itself.
+const PATHS_ENV: &[&str] = &[
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
 ];
 
 /// Repository hooks are not run by Branchyard's own commits, merges, and
@@ -157,6 +168,7 @@ pub struct Git {
     cmd: Command,
     args: Vec<String>,
     input: Option<Vec<u8>>,
+    until: Option<Instant>,
 }
 
 impl Git {
@@ -166,14 +178,23 @@ impl Git {
             .stdin(Stdio::null())
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C");
-        for var in SCRUBBED_ENV {
+        for var in SCRUBBED_ENV.iter().chain(PATHS_ENV) {
             cmd.env_remove(var);
         }
         Self {
             cmd,
             args: Vec::new(),
             input: None,
+            until: None,
         }
+    }
+
+    /// Kill git if it has not ended by `until`, and fail. For files that an
+    /// agent can write: git may wait for one of them for ever, such as a named
+    /// pipe called `.gitignore`.
+    pub fn until(mut self, until: Instant) -> Self {
+        self.until = Some(until);
+        self
     }
 
     /// Feed `bytes` to git's stdin (instead of none), as `git apply` and
@@ -249,30 +270,38 @@ impl Git {
     }
 
     fn execute(mut self) -> Result<(Output, Vec<String>), GitError> {
-        let Some(input) = self.input.take() else {
+        let input = self.input.take();
+        if input.is_none() && self.until.is_none() {
             let out = self.cmd.output().map_err(GitError::Spawn)?;
             return Ok((out, self.args));
-        };
+        }
+        if input.is_some() {
+            self.cmd.stdin(Stdio::piped());
+        }
         let mut child = self
             .cmd
-            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(GitError::Spawn)?;
-        let stdin = child.stdin.take();
         // Written from another thread so a large input cannot deadlock
         // against git filling its stdout pipe.
-        let writer = std::thread::spawn(move || {
-            use std::io::Write;
-            if let Some(mut stdin) = stdin {
+        let writer = input.zip(child.stdin.take()).map(|(input, mut stdin)| {
+            std::thread::spawn(move || {
+                use std::io::Write;
                 // git may exit before reading everything (a failed apply);
                 // its exit status says so, not the broken pipe.
                 branchyard_support::best_effort("feed git its input", stdin.write_all(&input));
-            }
+            })
         });
-        let out = child.wait_with_output().map_err(GitError::Io)?;
-        branchyard_support::join_reporting("writer", writer);
+        let out = match self.until {
+            None => child.wait_with_output(),
+            Some(until) => output_by(child, until),
+        };
+        let out = out.map_err(GitError::Io)?;
+        if let Some(writer) = writer {
+            branchyard_support::join_reporting("writer", writer);
+        }
         Ok((out, self.args))
     }
 
@@ -377,6 +406,43 @@ impl Git {
             _ => Err(failed(args, &out)),
         }
     }
+}
+
+/// [`Child::wait_with_output`] for a child that is killed at `until`.
+fn output_by(mut child: Child, until: Instant) -> io::Result<Output> {
+    let (stdout, stderr) = (all_of(child.stdout.take()), all_of(child.stderr.take()));
+    let by_then = |said: mpsc::Receiver<Vec<u8>>| {
+        let left = until.saturating_duration_since(Instant::now());
+        said.recv_timeout(left)
+    };
+    // Git closes both as it ends.
+    let (Ok(stdout), Ok(stderr)) = (by_then(stdout), by_then(stderr)) else {
+        branchyard_support::best_effort("stop git", child.kill());
+        branchyard_support::best_effort("reap git", child.wait());
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "git had not ended in the time it was given",
+        ));
+    };
+    Ok(Output {
+        status: child.wait()?,
+        stdout,
+        stderr,
+    })
+}
+
+/// What `from` has until it closes, read in another thread.
+fn all_of(from: Option<impl io::Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
+    let (whole, read) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        if let Some(mut from) = from {
+            branchyard_support::best_effort("read git's output", from.read_to_end(&mut all));
+        }
+        // Nobody waits for it after the time is up.
+        whole.send(all).ok();
+    });
+    read
 }
 
 /// The error for a git run that exited unsuccessfully.

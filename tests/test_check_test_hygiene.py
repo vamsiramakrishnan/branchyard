@@ -2,8 +2,8 @@
 """tools/check_test_hygiene.py against small fixture trees, and against this
 repository: a local wait_until, fake_agent or raw sleep in a test fails, in
 the tests directories and in the `#[cfg(test)]` code of a crate's src; so do
-a freed port, a process-wide variable, a /tmp path and an unexplained long
-settle; the counted ratchets (settle, temp_dir, tcp_listener) can fall but not
+a freed port, a process-wide variable, a /tmp path, a directory as a lock and an
+unexplained long settle; the counted ratchets (settle, temp_dir, tcp_listener) can fall but not
 grow."""
 
 import json
@@ -297,6 +297,34 @@ class Hygiene(unittest.TestCase):
             "/// Docs name /tmp/branchyard/<branch>.\nfn d() {}\n",
         )
         self.assertEqual(self.problems(), [])
+
+    def test_mkdir_as_a_lock_fails(self):
+        for script in (
+            "mkdir lock",
+            "wait_for mkdir lock",
+            'while ! mkdir "$d/lock" 2>/dev/null; do :; done',
+            "until mkdir busy; do :; done",
+        ):
+            with self.subTest(script=script):
+                self.write("crates/a/tests/new.rs", f'const S: &str = r#"#!/bin/sh\n{script}\n"#;\n')
+                found = self.problems()
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("crates/a/tests/new.rs:2", found[0])
+                self.assertIn("`mkdir` is no lock", found[0])
+
+    def test_a_directory_that_is_no_lock_and_a_lock_that_the_shell_takes_pass(self):
+        for script in (
+            "mkdir made && mv a made/b",
+            "mkdir not-there || echo refused",
+            "while [ -d a ]; do mkdir b; done",
+            "until mkdir -p deps; do :; done",
+            "mkdir -p lock",
+            'until (set -C; : > "$d/lock") 2>/dev/null; do :; done',
+            "# `mkdir` is no lock",
+        ):
+            with self.subTest(script=script):
+                self.write("crates/a/tests/new.rs", f'const S: &str = r#"{script}"#;\n// mkdir lock\n')
+                self.assertEqual(self.problems(), [])
 
     def test_a_long_settle_needs_an_entry_with_a_reason(self):
         self.write(

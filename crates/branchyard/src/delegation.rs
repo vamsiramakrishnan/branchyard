@@ -1266,10 +1266,10 @@ impl Delegate {
     }
 
     /// Set a settled descendant aside: it ends `discarded` with `reason`,
-    /// runs no more turns, is never integrated, keeps its record and cost,
-    /// and frees its slot in this branch's `max_children`. Refused while it
-    /// runs (cancel it first) and once it was merged. Returns it as
-    /// [`Delegate::inspect`] shows it.
+    /// runs no more turns, keeps its record and cost, and frees its slot in
+    /// this branch's `max_children`. Nothing integrates it by itself; you
+    /// still can, by its name. Refused while it runs (cancel it first) and
+    /// once it was merged. Returns it as [`Delegate::inspect`] shows it.
     pub fn discard(&self, branch: &str, reason: Option<&str>) -> Result<Inspection, Error> {
         match &self.via {
             Via::Local(local) => local.discard(branch, reason),
@@ -3981,18 +3981,22 @@ impl Local {
         // Children start while others land: with nothing to commit, there is
         // nothing to wait for.
         let nothing = git::integrating(&self.yard.root, git_branch) && {
-            let _lock = git::lock();
-            !workspace.uncommitted().map_err(git::error)?
+            let look = workspace.look(crate::workspace::LOOK);
+            let uncommitted = look.and_then(|look| look.uncommitted());
+            uncommitted.map_err(git::error)?.is_empty()
         };
         if !nothing {
             let _turn = integrate::turn_to_commit(&self.yard, git_branch, |said| {
                 Recorder::open(&self.store(), &self.branch, self.options.observer.clone())?
                     .record(said)
             })?;
-            let _lock = git::lock();
-            workspace
-                .snapshot(&format!("{git_branch}: {why}"))
-                .map_err(git::error)?;
+            {
+                let _lock = git::lock();
+                workspace
+                    .snapshot(&format!("{git_branch}: {why}"))
+                    .map_err(git::error)?;
+            }
+            crate::candidate::moved(&self.yard, git_branch);
         }
         git::local_branch(&self.yard.root, git_branch)?
             .ok_or_else(|| Error::Git(format!("{git_branch} is missing")))
@@ -4164,7 +4168,7 @@ impl Local {
     fn inspect(&self, branch: &str) -> Result<Inspection, Error> {
         self.require_descendant(branch, true)?;
         let store = self.store();
-        let record = store.read(branch)?;
+        let record = crate::candidate::shown(&self.yard, branch)?;
         let own = branch == self.branch;
         let max_usd = match own {
             true => self.options.budget.max_usd,

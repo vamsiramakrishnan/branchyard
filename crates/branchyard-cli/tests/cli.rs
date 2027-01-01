@@ -447,6 +447,42 @@ fn watch_prints_the_tree_once_or_logs_changes_until_q() {
     }
 }
 
+/// A dashboard that stays open shows what a person commits in a branch's
+/// worktree meanwhile, and `m` may then merge it.
+#[test]
+fn an_open_watch_sees_a_commit_made_by_hand() {
+    let repo = Repo::new();
+    let run = repo.by_agent(&["run", "say hi", "--name", "w", "--yes"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    let log = repo.dir.join("watch.log");
+    let mut watch = repo
+        .command(env!("CARGO_BIN_EXE_by"))
+        .args(["watch", "--interval", "0.1"])
+        .stdin(Stdio::piped())
+        .stdout(fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let says = |what: &str| {
+        wait::try_until_for(wait::DEFAULT_TIMEOUT, || {
+            let lines = fs::read_to_string(&log).unwrap();
+            match lines.contains(what) {
+                true => Ok(()),
+                false => Err(lines),
+            }
+        })
+    };
+    let before = says("  w  no changes  ");
+    let worktree = repo.root.join(".branchyard/worktrees/w");
+    fs::write(worktree.join("hand.txt"), "h\n").unwrap();
+    let there = worktree.to_str().unwrap();
+    repo.git(&["-C", there, "add", "hand.txt"]);
+    repo.git(&["-C", there, "commit", "-q", "-m", "by hand"]);
+    let after = says("  w  ready  ");
+    branchyard_support::best_effort("stop by watch", watch.kill());
+    watch.wait().unwrap();
+    assert_eq!((before, after), (Ok(()), Ok(())));
+}
+
 /// `by watch` on a pseudo-terminal (util-linux `script`) as a cockpit:
 /// `m` then `y` on the selected ready branch runs `by merge`, whose result
 /// the dashboard shows, then `q` quits and restores the terminal.

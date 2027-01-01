@@ -250,7 +250,7 @@ pub(crate) fn relay(
     request: HandoffRequest,
 ) -> Result<Message, Error> {
     let store = yard.store();
-    let source = store.read(&request.from)?;
+    let source = crate::candidate::current(yard, &request.from)?;
     store.read(&request.to)?;
     if request.from == request.to {
         return Err(Error::Denied(

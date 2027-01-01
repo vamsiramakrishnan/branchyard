@@ -202,15 +202,18 @@ pub enum Command {
         /// Local branch to merge into (default: the current branch)
         #[arg(long, value_name = "TARGET")]
         into: Option<String>,
-        /// Then remove the branch, running its workspace teardown, as `by rm` does
+        /// Then remove the branch, running its workspace teardown, as `by rm` does; a branch
+        /// that the merge left something of is kept: files that nobody committed, commits in a
+        /// submodule that nobody pushed, files inside another git repository, or a commit made
+        /// meanwhile
         #[arg(long)]
         rm: bool,
         /// Also perform the branch's staged effects (drafts and held calls), as approving
         /// each would
         #[arg(long)]
         promote_effects: bool,
-        /// Print JSON: the branch, what it was merged into, the merge commit and the check's
-        /// result
+        /// Print JSON: the branch, what it was merged into, the merge commit, the check's
+        /// result, and what the merge left out
         #[arg(long)]
         json: bool,
     },

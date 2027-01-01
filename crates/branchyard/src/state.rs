@@ -466,6 +466,16 @@ pub(crate) enum Acquired {
     Changed,
 }
 
+/// What [`Backend::amend`] found.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Amended {
+    Written,
+    /// Someone holds the branch's lease, live or not.
+    Held,
+    /// The stored record is not the one the caller read.
+    Changed,
+}
+
 /// A journaled step as [`Backend::begin_step`] found it.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Begun {
@@ -611,6 +621,11 @@ pub(crate) trait Backend: Send + Sync + fmt::Debug {
     /// Write what `ending` says, if given, then release the lease:
     /// atomically.
     fn finish(&self, fence: &Fence, ending: Option<&Ending<'_>>) -> Result<(), Error>;
+    /// Write what `ending` says of a branch that nobody holds, only if its
+    /// stored record is still `seen`: atomically, and with no lease taken.
+    /// Whoever finds a lease leaves it to its holder to go on, as a landing
+    /// and a wake do, and here nobody would.
+    fn amend(&self, seen: &Record, ending: &Ending<'_>) -> Result<Amended, Error>;
     /// Every held lease.
     fn leases(&self) -> Result<Vec<LeaseRow>, Error>;
     /// The branch's current incarnation; `None` for no such branch.
@@ -1352,6 +1367,16 @@ impl Store {
         }
     }
 
+    /// Write what `ending` says of a branch that nobody holds and that is
+    /// still as `seen` ([`Backend::amend`]).
+    pub fn amend(&self, seen: &Record, ending: &Ending<'_>) -> Result<Amended, Error> {
+        let amended = self.backend.amend(seen, ending)?;
+        if amended == Amended::Written {
+            self.notify();
+        }
+        Ok(amended)
+    }
+
     fn take(
         &self,
         seen: Option<&Record>,
@@ -1430,8 +1455,8 @@ impl Store {
     }
 }
 
-/// What a lease ends with: the branch's record, and the events its log gets
-/// in the same transaction.
+/// What a lease ends with, or what is amended with no lease: the branch's
+/// record, and the events its log gets in the same transaction.
 ///
 /// The fields are private and every constructor derives the
 /// [`Activity::Status`] event from the record, so a branch's status cannot
@@ -1889,6 +1914,25 @@ mod drop_tests {
         lease.finish(&Ending::settled(&done)).unwrap_err();
         full(false);
         assert!(matches!(store.hold("merged"), Err(Error::Running(_))));
+    }
+
+    /// A reader that waits for a change and looks at a held branch each time
+    /// would wake itself otherwise, and never rest.
+    #[test]
+    fn only_an_amended_record_wakes_who_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let lease = lease_on(&store, "looked-at");
+        let seen = store.read("looked-at").unwrap();
+        let appended = || *store.signal.appended.lock_recovering("appended");
+        let amend = || store.amend(&seen, &Ending::settled(&seen)).unwrap();
+        let before = appended();
+        assert_eq!(amend(), Amended::Held);
+        assert_eq!(appended(), before);
+        lease.release().unwrap();
+        let before = appended();
+        assert_eq!(amend(), Amended::Written);
+        assert_eq!(appended(), before + 1);
     }
 
     fn locked() -> Error {

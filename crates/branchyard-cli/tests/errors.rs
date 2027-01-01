@@ -6,6 +6,7 @@
 
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
 use std::fs;
+use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Output};
 
 use branchyard_testkit::{fake_agent, wait};
@@ -273,6 +274,536 @@ fn a_merge_says_which_command_frees_the_name() {
     let removed = stdout(&repo.ok(&["merge", "two", "--into", "main", "--rm"]));
     assert!(!removed.contains("frees the name"), "{removed}");
     assert!(removed.ends_with("removed two\n"), "{removed}");
+}
+
+/// A merge takes what is committed. What a person left in the branch's
+/// worktree it names, and `--rm` does not delete it.
+#[test]
+fn a_merge_names_what_nobody_committed_and_keeps_it() {
+    let repo = Repo::new();
+    repo.branch("one", &[]);
+    let worktree = repo.root.join(".branchyard/worktrees/one");
+    for n in 1..=6 {
+        fs::write(worktree.join(format!("{n}.txt")), "left\n").unwrap();
+    }
+    let merged = repo.ok(&["merge", "one", "--into", "main", "--rm"]);
+    assert_eq!(
+        stderr(&merged),
+        format!(
+            "by: one's worktree has changes that nobody committed, so main lacks them: \
+             1.txt, 2.txt, 3.txt, 4.txt, 5.txt and 1 more\n\
+             by: commit them in {}, then run `by merge one --into main --rm` again\n\
+             by: kept one; `by rm one` deletes it with all of that\n",
+            fs::canonicalize(&worktree).unwrap().display()
+        )
+    );
+    let text = stdout(&merged);
+    assert!(text.starts_with("merged one into main ("), "{text}");
+    assert!(!text.contains("removed one"), "{text}");
+    assert!(worktree.join("6.txt").is_file());
+
+    // Done as it says, they are merged, and the branch goes.
+    let there = worktree.to_str().unwrap();
+    repo.git(&["-C", there, "add", "."]);
+    repo.git(&["-C", there, "commit", "-q", "-m", "by hand"]);
+    let again = repo.json(&["merge", "one", "--into", "main", "--rm", "--json"]);
+    assert_eq!(again["late_commits"], false);
+    assert_eq!(
+        again["left_behind"],
+        serde_json::json!({
+            "uncommitted": [], "submodules": [], "not_checked_out": [], "repositories": []
+        })
+    );
+    assert_eq!(again["removed"], true);
+    assert!(repo.root.join("6.txt").is_file());
+    assert!(!worktree.exists());
+
+    // As JSON, too.
+    let out = repo.by_agent(&["run", "WRITE two.txt=2", "--name", "two"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    fs::write(repo.root.join(".branchyard/worktrees/two/left.txt"), "x").unwrap();
+    let out = repo.ok(&["merge", "two", "--into", "main", "--rm", "--json"]);
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        value["left_behind"]["uncommitted"],
+        serde_json::json!(["left.txt"])
+    );
+    assert_eq!(value["removed"], false);
+    assert!(
+        stderr(&out).contains("main lacks them: left.txt"),
+        "{out:?}"
+    );
+}
+
+/// An agent chooses the names of its files. One can hold a command for the
+/// terminal, or another line that says that all is well.
+#[test]
+fn a_merge_quotes_the_names_that_a_terminal_would_not_show() {
+    let repo = Repo::new();
+    repo.branch("one", &[]);
+    let worktree = repo.root.join(".branchyard/worktrees/one");
+    let names = [
+        "a\u{1b}[2K\rby: one is done",
+        "b\nby: one is done",
+        "c\u{202e}txt.exe",
+        "é's \"file\" \\.txt",
+    ];
+    for name in names {
+        fs::write(worktree.join(name), "").unwrap();
+    }
+    let out = repo.ok(&["merge", "one", "--into", "main"]);
+    let named = r#""a\u{1b}[2K\rby: one is done", "b\nby: one is done", "c\u{202e}txt.exe", é's "file" \.txt"#;
+    let said = stderr(&out);
+    let first = said.lines().next().unwrap();
+    assert!(
+        first.ends_with(&format!("so main lacks them: {named}")),
+        "{said}"
+    );
+    assert_eq!(said.lines().count(), 2, "{said}");
+}
+
+/// An agent can leave a file that git waits on. The merge is done by then, and
+/// whoever waits for the rest hears so.
+#[test]
+fn a_merge_says_that_it_is_done_when_it_looks_for_long() {
+    let repo = Repo::new();
+    with_submodules(&repo, &["lib"]);
+    repo.branch("one", &[]);
+    let worktree = repo.root.join(".branchyard/worktrees/one");
+    let there = worktree.to_str().unwrap();
+    repo.git(&[&["-C", there], &LOCAL[..], &["update", "--init"]].concat());
+    let pipe = worktree.join("lib/.gitignore");
+    assert!(repo.command("mkfifo").arg(pipe).status().unwrap().success());
+
+    let said = repo.dir.join("said");
+    let mut merge = repo.command(repo.by_path());
+    merge.args(["merge", "one", "--rm"]).process_group(0);
+    let mut merge = merge
+        .stderr(fs::File::create(&said).unwrap())
+        .spawn()
+        .unwrap();
+    wait::until("by to say that it is merged", || {
+        let said = fs::read_to_string(&said).unwrap();
+        said.starts_with("by: one is merged; ")
+    });
+    // As Ctrl-C does, which a terminal sends to git as well. A shell has what
+    // it runs in the background ignore that signal, and so these tests.
+    let all = rustix::process::Pid::from_child(&merge);
+    rustix::process::kill_process_group(all, rustix::process::Signal::TERM).unwrap();
+    assert!(!merge.wait().unwrap().success());
+    assert_eq!(repo.git(&["show", "main:f.txt"]), "1\n");
+    let left = repo.ok(&["ls", "--json"]);
+    assert!(stdout(&left).contains("\"merged\""), "{}", stdout(&left));
+    assert!(worktree.join("f.txt").exists());
+}
+
+/// Every command looks at the git branches first, and an agent can write where
+/// git keeps them. Whoever asks for a list gets it, and hears of that once.
+#[test]
+fn a_list_waits_for_nothing_that_is_in_place_of_a_branch() {
+    let repo = Repo::new();
+    repo.branch("one", &[]);
+    let pipe = repo.root.join(".git/refs/heads/by/one");
+    fs::remove_file(&pipe).unwrap();
+    assert!(repo.command("mkfifo").arg(pipe).status().unwrap().success());
+    let out = repo.ok(&["ls"]);
+    assert!(stdout(&out).contains(" ready "), "{}", stdout(&out));
+    let said = stderr(&out);
+    let why = ".git/refs/heads/by/one: it is no file\n";
+    assert!(said.ends_with(why) && said.lines().count() == 1, "{said}");
+}
+
+/// `--pick` merges what was judged. A commit that reaches the pick after its
+/// turn in the judging was seen by nobody.
+#[test]
+fn a_pick_that_got_a_commit_while_it_was_judged_is_not_merged() {
+    let judge = ["judge", "one", "two", "--pick", "--discard-others", "--yes"];
+    let compare = ["compare", "one", "two", "--check", "--pick", "one"];
+    for command in [&judge[..], &compare] {
+        let repo = Repo::new();
+        let one = repo.root.join(".branchyard/worktrees/one");
+        let (script, checked) = (repo.dir.join("check.sh"), repo.dir.join("checked"));
+        let (one, checked) = (one.display(), checked.display());
+        // It runs for `one`, then for `two`.
+        let second = format!(
+            "echo >> '{checked}'\n\
+             test $(wc -l < '{checked}') = 2 || exit 0\n\
+             cd '{one}' && echo > late.txt && git add . && git commit -q -m late\n"
+        );
+        fs::write(&script, second).unwrap();
+        let check = format!("sh '{}'", script.display());
+        repo.branch("one", &["--check", &check]);
+        let two = [
+            "run",
+            "WRITE g.txt=1 WRITE h.txt=2 WRITE i.txt=3",
+            "--name",
+            "two",
+        ];
+        let out = repo.by_agent(&[&two[..], &["--check", &check]].concat());
+        assert!(out.status.success(), "{}", stderr(&out));
+        let (judged, main) = (
+            repo.git(&["rev-parse", "by/one"]),
+            repo.git(&["rev-parse", "main"]),
+        );
+
+        let out = repo.by(command);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let now = repo.git(&["rev-parse", "by/one"]);
+        assert_ne!(now, judged);
+        let refused = format!(
+            "by: one changed: it holds {} now, not {}; nothing was merged\n  \
+             next: by diff one (shows what it holds now), or run this command again to judge \
+             that\n",
+            now.trim(),
+            judged.trim()
+        );
+        assert!(stderr(&out).ends_with(&refused), "{}", stderr(&out));
+        assert_eq!(repo.git(&["rev-parse", "main"]), main);
+        assert!(repo.by(&["show", "two"]).status.success());
+
+        // Judged as it is now, it is merged.
+        repo.ok(command);
+        assert!(repo.root.join("late.txt").is_file());
+    }
+}
+
+const LOCAL: [&str; 4] = ["-c", "protocol.file.allow=always", "submodule", "--quiet"];
+
+/// Commit all there is in `dir`.
+fn commit_all(repo: &Repo, dir: &str) {
+    repo.git(&["-C", dir, "add", "."]);
+    let [name, email] = ["user.name=T", "user.email=t@l"];
+    let commit = ["commit", "-q", "-m", "work"];
+    repo.git(&[&["-C", dir, "-c", name, "-c", email], &commit[..]].concat());
+}
+
+/// Add a submodule at each of `paths` to the repository's `main`.
+fn with_submodules(repo: &Repo, paths: &[&str]) {
+    let origin = repo.dir.join("lib.git");
+    let origin = origin.to_str().unwrap();
+    repo.git(&["init", "-q", "-b", "main", origin]);
+    fs::write(format!("{origin}/lib.txt"), "1\n").unwrap();
+    commit_all(repo, origin);
+    for path in paths {
+        repo.git(&[&LOCAL[..], &["add", origin, path]].concat());
+    }
+    repo.git(&["commit", "-q", "-m", "submodules"]);
+}
+
+/// A branch's commits have an id of each git repository inside its folder, and
+/// none of the files there. The merge names those with something that is
+/// nowhere else, and `--rm` keeps them.
+#[test]
+fn a_merge_names_the_repositories_that_it_has_only_an_id_of() {
+    let repo = Repo::new();
+    with_submodules(&repo, &["lib", "old"]);
+    let app = "git init -q app && cd app && echo w > w.txt && git add . \
+               && git -c user.name=T -c user.email=t@l commit -q -m own";
+    let out = repo.by_agent(&["run", &format!("SH {app}"), "--name", "one"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let worktree = fs::canonicalize(repo.root.join(".branchyard/worktrees/one")).unwrap();
+    let there = worktree.to_str().unwrap();
+    repo.git(
+        &[
+            &["-C", there],
+            &LOCAL[..],
+            &["update", "--init", "lib", "old"],
+        ]
+        .concat(),
+    );
+    for path in ["lib", "old"] {
+        fs::write(worktree.join(path).join("lib.txt"), "2\n").unwrap();
+        commit_all(&repo, &format!("{there}/{path}"));
+    }
+    commit_all(&repo, there);
+    // Nothing leads to that one's commit any more but the id that the branch has.
+    repo.git(&["-C", &format!("{there}/old"), "checkout", "-q", "HEAD~1"]);
+    repo.git(&[&["-C", there], &LOCAL[..], &["deinit", "--force", "old"]].concat());
+    fs::write(worktree.join("lib/lib.txt"), "3\n").unwrap();
+
+    let out = repo.ok(&["merge", "one", "--into", "main", "--rm", "--json"]);
+    let common = fs::canonicalize(repo.root.join(".git")).unwrap();
+    let kept = common.join("worktrees/one/modules/old");
+    let kept = kept.to_str().unwrap();
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "by: one's worktree has changes that nobody committed, so main lacks them: lib\n\
+             by: commit them in {there}, first inside each submodule and then there, then run \
+             `by merge one --into main --rm` again\n\
+             by: one's worktree has submodules with commits that nobody pushed, so main lacks \
+             them: lib\n\
+             by: in each, under {there}, `git log --all --reflog --not --remotes` shows them, \
+             and `git push origin COMMIT:refs/heads/NAME` pushes one\n\
+             by: one has submodules that are not checked out now, with commits that nobody \
+             pushed, so main lacks them; git keeps them in {kept}\n\
+             by: for each such FOLDER, `git -C FOLDER --work-tree=. log --all --reflog --not \
+             --remotes` shows them, and `git -C FOLDER --work-tree=. push origin \
+             COMMIT:refs/heads/NAME` pushes one\n\
+             by: one's worktree has files inside other git repositories, so main lacks them: \
+             app\n\
+             by: copy them from {there}, or run `by send one 'commit the files in app here, \
+             not as a git repository'` and then `by merge one --into main --rm` again\n\
+             by: kept one; `by rm one` deletes it with all of that\n"
+        )
+    );
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        value["left_behind"],
+        serde_json::json!({
+            "uncommitted": ["lib"], "submodules": ["lib"], "not_checked_out": [kept],
+            "repositories": ["app"]
+        })
+    );
+    assert_eq!(value["removed"], false);
+
+    // Done as it says, all of it is merged, and the branch goes.
+    let lib = format!("{there}/lib");
+    commit_all(&repo, &lib);
+    commit_all(&repo, there);
+    let said = stderr(&out);
+    let commands: Vec<&str> = said
+        .split('`')
+        .filter(|part| part.starts_with("git "))
+        .collect();
+    for (named, folder) in commands.chunks(2).zip([lib.as_str(), kept]) {
+        // Where the submodule is not checked out, the folder is no matter.
+        let run = |command: &str| {
+            let command = command.replace("FOLDER", kept);
+            let args: Vec<&str> = command.split(' ').skip(1).collect();
+            let at = if folder == lib { &lib } else { there };
+            repo.git(&[&["-C", at], &args[..]].concat())
+        };
+        let shown = run(named[0]);
+        let commit = shown.lines().next().unwrap();
+        let commit = commit.strip_prefix("commit ").unwrap();
+        let name = format!("ours-{}", folder.len());
+        run(&named[1].replace("COMMIT", commit).replace("NAME", &name));
+    }
+    // To git, `deinit` was for all worktrees.
+    repo.git(&[&LOCAL[..], &["update", "--init", "lib", "old"]].concat());
+    let as_files = "SH rm -rf app/.git && git rm -q --cached app";
+    let out = repo.by_agent(&["send", "one", as_files]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = repo.ok(&["merge", "one", "--into", "main", "--rm"]);
+    assert_eq!(stderr(&out), "");
+    assert!(repo.root.join("app/w.txt").is_file());
+    assert!(!worktree.exists());
+}
+
+/// Git keeps the commits of a submodule outside of the folder: when that is
+/// gone, they are still there, until somebody removes the branch.
+#[test]
+fn a_merge_keeps_a_branch_without_a_folder_for_the_commits_of_its_submodules() {
+    let repo = Repo::new();
+    with_submodules(&repo, &["lib"]);
+    repo.branch("one", &[]);
+    let worktree = repo.root.join(".branchyard/worktrees/one");
+    let there = worktree.to_str().unwrap();
+    repo.git(&[&["-C", there], &LOCAL[..], &["update", "--init"]].concat());
+    fs::write(worktree.join("lib/lib.txt"), "2\n").unwrap();
+    commit_all(&repo, &format!("{there}/lib"));
+    commit_all(&repo, there);
+    fs::remove_dir_all(&worktree).unwrap();
+
+    let out = repo.ok(&["merge", "one", "--into", "main", "--rm"]);
+    let kept = "by: kept one; `by rm one` deletes it with all of that\n";
+    assert!(stderr(&out).ends_with(kept), "{}", stderr(&out));
+    let common = fs::canonicalize(repo.root.join(".git")).unwrap();
+    let kept = common.join("worktrees/one/modules/lib");
+    let from = [&format!("--git-dir={}", kept.display()), "--work-tree=."];
+    let ours = repo.git(&[&from[..], &["rev-parse", "HEAD"]].concat());
+    let merged = repo.git(&["rev-parse", "main:lib"]);
+    assert_eq!(ours, merged, "the commit that main names is still there");
+}
+
+/// A person's settings count in a look as they do for git. But a filter of
+/// theirs, as Git LFS is one, may do what the configuration of a repository
+/// says, and in a submodule an agent can write that.
+#[test]
+fn a_merge_looks_by_the_persons_own_settings_and_runs_no_filter_inside() {
+    let mut repo = Repo::new();
+    with_submodules(&repo, &["lib"]);
+    repo.branch("one", &[]);
+    let [ran, settings, below, ignored] =
+        ["ran", "gitconfig", "below.gitconfig", "ignored"].map(|name| repo.dir.join(name));
+    let filter = format!("sh -c 'echo ran >> {}; cat'", ran.display());
+    let here = fs::canonicalize(&repo.dir).unwrap();
+    fs::write(
+        &below,
+        format!("[core]\n\texcludesFile = {}\n", ignored.display()),
+    )
+    .unwrap();
+    fs::write(&ignored, "*.mine\n").unwrap();
+    // For all repositories below a folder, and for worktrees wherever they are.
+    let of_these = [format!("{}/", here.display()), "**/worktrees/**".to_owned()];
+    let only = of_these.map(|of| {
+        format!(
+            "[filter \"big\"]\n\tclean = \"{filter}\"\n\
+             [includeIf \"gitdir:{of}\"]\n\tpath = {}\n",
+            below.display()
+        )
+    });
+    fs::write(&settings, &only[0]).unwrap();
+    repo.0
+        .set_env("GIT_CONFIG_GLOBAL", settings.to_str().unwrap());
+
+    let worktree = repo.root.join(".branchyard/worktrees/one");
+    let there = worktree.to_str().unwrap();
+    repo.git(&[&["-C", there], &LOCAL[..], &["update", "--init"]].concat());
+    fs::write(worktree.join("notes.mine"), "mine\n").unwrap();
+    let inside = format!("{there}/lib");
+    fs::write(format!("{inside}/.gitattributes"), "* filter=big\n").unwrap();
+    fs::write(format!("{inside}/lib.txt"), "2\n").unwrap();
+    commit_all(&repo, &inside);
+    fs::write(format!("{inside}/lib.txt"), "3\n").unwrap();
+    assert_eq!(repo.git(&["-C", &inside, "status", "-s"]), " M lib.txt\n");
+    assert!(ran.exists(), "git runs it when nothing tells it not to");
+    fs::remove_file(&ran).unwrap();
+
+    for only in only {
+        fs::write(&settings, only).unwrap();
+        // Something to merge, each time.
+        repo.git(&["-C", there, "commit", "-q", "--allow-empty", "-m", "more"]);
+        let out = repo.ok(&["merge", "one", "--into", "main"]);
+        let said = stderr(&out);
+        assert!(said.contains("so main lacks them: lib\n"), "{said}");
+        assert!(!said.contains("notes.mine"), "{said}");
+        assert!(!ran.exists(), "the look ran the filter");
+    }
+}
+
+/// A person can have git take every path for what it is, and then what tells
+/// git to leave out the files that were copied there would be a path as well.
+#[test]
+fn a_merge_does_not_name_what_was_copied_whatever_a_path_is_to_git() {
+    let repo = Repo::new();
+    let copy = "[workspace]\ncopy = [\".env\"]\n";
+    fs::write(repo.root.join("branchyard.toml"), copy).unwrap();
+    fs::write(repo.root.join(".env"), "key\n").unwrap();
+    repo.branch("one", &[]);
+    let worktree = repo.root.join(".branchyard/worktrees/one");
+    assert!(worktree.join(".env").exists());
+    let mut merge = repo.command(repo.by_path());
+    merge.args(["merge", "one", "--into", "main", "--rm"]);
+    let out = merge.env("GIT_LITERAL_PATHSPECS", "1").output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+    assert!(!worktree.exists());
+}
+
+/// A commit that reaches the branch while its check runs is not in the merge.
+/// The merge says so, and with `--rm` keeps the branch, for the same command
+/// to take it.
+#[test]
+fn a_merge_keeps_a_branch_that_got_a_commit_meanwhile() {
+    let repo = Repo::new();
+    for (name, flags) in [("one", &["--rm"][..]), ("two", &[])] {
+        let worktree = repo.root.join(".branchyard/worktrees").join(name);
+        let late = format!("{name}-late.txt");
+        let check = repo.dir.join(format!("{name}.sh"));
+        let script = format!(
+            "cd '{}' && test ! -e {late} || exit 0\n\
+             echo > {late} && git add {late} && git commit -q -m late\n",
+            worktree.display()
+        );
+        fs::write(&check, script).unwrap();
+        let check = format!("sh '{}'", check.display());
+        let prompt = format!("WRITE {name}.txt=1");
+        let run = ["run", &prompt, "--name", name, "--check", &check];
+        assert!(repo.by_agent(&run).status.success());
+        let merge = [&["merge", name, "--into", "main"], flags].concat();
+        let again = merge.join(" ");
+
+        let out = repo.ok(&merge);
+        let mut said = format!(
+            "by: {name} got commits while it was merged, so main lacks them: \
+             run `by {again}` again\n"
+        );
+        if !flags.is_empty() {
+            said.push_str(&format!("by: kept {name}\n"));
+        }
+        assert_eq!(stderr(&out), said);
+        // Nor does it tell anyone to remove the branch.
+        let text = stdout(&out);
+        assert!(text.starts_with(&format!("merged {name} into main (")));
+        assert!(text.ends_with(")\n"), "{text}");
+        assert!(!repo.root.join(&late).exists());
+        let shown = repo.json(&["show", name, "--json"]);
+        assert_eq!(shown["status"]["state"], "ready");
+
+        let out = repo.ok(&merge);
+        assert_eq!(stderr(&out), "");
+        assert!(repo.root.join(&late).is_file());
+        assert_eq!(worktree.exists(), flags.is_empty());
+    }
+}
+
+/// A look that fails has not found that there is nothing: the branch stays.
+/// One whose folder is gone has nothing there, and goes.
+#[test]
+fn a_merge_that_cannot_look_for_what_nobody_committed_keeps_the_branch() {
+    type Spoil = fn(&Repo, &str);
+    let ways: [Spoil; 3] = [
+        |repo, _| fs::write(repo.root.join(".git/worktrees/one/index"), "junk").unwrap(),
+        // Whose changes are these? Nobody can tell.
+        |repo, there| drop(repo.git(&["-C", there, "checkout", "-q", "--detach"])),
+        // Somebody has the branch in a folder of theirs, which git would
+        // delete with the branch.
+        |repo, there| {
+            repo.git(&["-C", there, "checkout", "-q", "--detach"]);
+            let theirs = repo.dir.join("theirs");
+            repo.git(&["worktree", "add", "-q", theirs.to_str().unwrap(), "by/one"]);
+            fs::write(theirs.join("mine.txt"), "mine\n").unwrap();
+        },
+    ];
+    for spoil in ways {
+        let repo = Repo::new();
+        repo.branch("one", &[]);
+        let worktree = repo.root.join(".branchyard/worktrees/one");
+        fs::write(worktree.join("left.txt"), "left\n").unwrap();
+        spoil(&repo, worktree.to_str().unwrap());
+        let out = repo.ok(&["merge", "one", "--into", "main", "--rm", "--json"]);
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(value["left_behind"], Value::Null);
+        assert_eq!(value["removed"], false);
+        let said = stderr(&out);
+        let kept =
+            "by: kept one; `by rm one` deletes it with what it may have that nobody committed\n";
+        assert!(said.contains(kept), "{said}");
+        assert!(worktree.join("left.txt").is_file());
+        let theirs = repo.dir.join("theirs");
+        assert_eq!(theirs.exists(), theirs.join("mine.txt").exists());
+        assert!(repo.by(&["show", "one"]).status.success());
+    }
+
+    let repo = Repo::new();
+    let out = repo.by_agent(&["run", "WRITE two.txt=2", "--name", "two"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    fs::remove_dir_all(repo.root.join(".branchyard/worktrees/two")).unwrap();
+    let out = repo.ok(&["merge", "two", "--into", "main", "--rm"]);
+    assert_eq!(stderr(&out), "");
+    assert!(stdout(&out).ends_with("removed two\n"), "{}", stdout(&out));
+    assert!(repo.root.join("two.txt").is_file());
+}
+
+/// A branch that someone moved to commits without the one it started from
+/// cannot be merged, and the refusal says where to put that right.
+#[test]
+fn a_branch_moved_off_its_base_is_refused_with_the_way_back() {
+    let repo = Repo::new();
+    fs::write(repo.root.join("second.txt"), "2\n").unwrap();
+    repo.git(&["add", "second.txt"]);
+    repo.git(&["commit", "-q", "-m", "second"]);
+    repo.branch("one", &[]);
+    let worktree = repo.root.join(".branchyard/worktrees/one");
+    let there = worktree.to_str().unwrap();
+    repo.git(&["-C", there, "reset", "-q", "--hard", "main~1"]);
+    let refused = repo.by(&["merge", "one", "--into", "main"]);
+    assert!(!refused.status.success());
+    let said = stderr(&refused);
+    assert!(said.contains("does not descend from base"), "{said}");
+    assert!(said.contains("next: by open one"), "{said}");
 }
 
 #[test]

@@ -48,12 +48,13 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use branchyard_workspace::{Commit, GitError, OnlyThere};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::record::Recorder;
 use crate::state::{Begun, Fence, ProcessRow, Record, Store};
-use crate::{harness, proc, Activity, Error, Yard};
+use crate::{git, harness, proc, Activity, Error, Yard};
 
 /// The variable naming the branch's worktree.
 pub const ENV_WORKTREE: &str = "BRANCHYARD_WORKTREE";
@@ -250,6 +251,97 @@ pub(crate) fn excluded(record: &Record) -> Vec<String> {
         .as_ref()
         .map(|w| w.copied.clone())
         .unwrap_or_default()
+}
+
+/// What only a branch's worktree has. See [`crate::Branch::left_behind`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct LeftBehind {
+    /// The paths changed since the branch's last turn, whose end commits what
+    /// is there, that nobody committed. A submodule is one of them while it
+    /// has changes of its own, which no turn commits. Files that git ignores,
+    /// or that were copied there for the agent, are not.
+    pub uncommitted: Vec<String>,
+    /// The submodules with commits that nobody pushed, as far as git knows.
+    /// The branch has at most the ids of those commits.
+    pub submodules: Vec<String>,
+    /// The same of submodules that are not checked out any more: the git
+    /// directories that still have the commits, and that go with the worktree.
+    pub not_checked_out: Vec<String>,
+    /// The folders that are git repositories of their own, and no submodules.
+    /// The branch has the id of a commit there, and none of the files.
+    pub repositories: Vec<String>,
+}
+
+impl LeftBehind {
+    /// Whether it is nothing.
+    pub fn is_empty(&self) -> bool {
+        *self == LeftBehind::default()
+    }
+}
+
+/// How long a look at a worktree may take. An agent can leave files there that
+/// git waits on for ever, and a large repository on a slow disk needs its time.
+pub(crate) const LOOK: Duration = Duration::from_secs(5 * 60);
+
+/// What the worktree of `record`'s branch has that the branch has not.
+pub(crate) fn left_behind(yard: &Yard, record: &Record) -> Result<LeftBehind, Error> {
+    let name = crate::names::validate(&record.info.name)?;
+    let own = &record.info.worktree;
+    let gone = |folder: &Path| matches!(folder.try_exists(), Ok(false));
+    // A removal deletes the folder that has the branch checked out. Git still
+    // has one on its list that somebody deleted.
+    let not_elsewhere = || {
+        let _lock = git::lock();
+        match yard.repo.workspace(&name).map_err(git::error)? {
+            Some(other) if !gone(&other.path) => Err(Error::State(format!(
+                "{} is checked out in {}, and not in its own folder {}",
+                record.info.git_branch,
+                other.path.display(),
+                own.display()
+            ))),
+            _ => Ok(()),
+        }
+    };
+    if gone(own) {
+        not_elsewhere()?;
+    }
+    let base = Commit(record.info.base.clone());
+    let workspace = yard
+        .repo
+        .workspace_on_record(name.clone(), own.clone(), base)
+        .excluding(excluded(record));
+    let look = workspace.look(LOOK);
+    let look = look.and_then(|look| Ok((look.uncommitted()?, look)));
+    let (uncommitted, look) = match look {
+        Err(GitError::NotOnBranch { expected, actual }) => {
+            not_elsewhere()?;
+            let on = actual.as_deref().unwrap_or("no branch");
+            let own = own.display();
+            let why = format!("{own} has {on} checked out, and not {expected}");
+            return Err(Error::State(why));
+        }
+        found => found.map_err(git::error)?,
+    };
+    let mut left = LeftBehind {
+        uncommitted,
+        ..LeftBehind::default()
+    };
+    for inner in look.inner_repositories().map_err(git::error)? {
+        let named = match inner.has {
+            OnlyThere::Changes => &mut left.uncommitted,
+            OnlyThere::Commits => &mut left.submodules,
+            OnlyThere::CommitsNotCheckedOut => &mut left.not_checked_out,
+            OnlyThere::Everything => &mut left.repositories,
+        };
+        // One may have a new commit, which is a change here, and more.
+        if !named.contains(&inner.path) {
+            named.push(inner.path);
+        }
+    }
+    // In a task's own repository, those that git is told to leave alone.
+    left.uncommitted
+        .extend(crate::tasks::large_changes(yard, own, &look)?);
+    Ok(left)
 }
 
 /// Which part of the lifecycle an [`Activity::Workspace`] event reports.

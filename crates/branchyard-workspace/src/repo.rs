@@ -1,13 +1,17 @@
 //! Repositories, branch workspaces, and candidates.
 
 use branchyard_support::best_effort;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use crate::git::{self, failed, identity_args, is_object_id, Git, GitError};
-use crate::{moving, BranchName};
+use crate::stand_in::text_of;
+use crate::{moving, power, BranchName};
 
 /// Config key (under `branch.by/<name>.`) holding the commit a workspace
 /// branch was created from. `git branch -D` removes it with the branch.
@@ -118,6 +122,87 @@ impl Repository {
     /// `refs/heads/main`), or `None` when HEAD is detached.
     pub fn current_branch(&self) -> Result<Option<String>, GitError> {
         current_branch_in(&self.root)
+    }
+
+    /// The commit that the local branch `branch` (`by/lead`) is at, or `None`
+    /// when there is no such branch. See [`Repository::branch_heads`].
+    pub fn branch_head(&self, branch: &str, until: Instant) -> Result<Option<Commit>, GitError> {
+        Ok(self.branch_heads([branch], until)?.remove(branch))
+    }
+
+    /// The commit that each of the local `branches` is at, without those that
+    /// do not exist. Read where gitrepository-layout(5) has it, in the
+    /// branch's own file or in the one that git packs them into now and then,
+    /// since this is asked at each look at a branch and a process costs
+    /// milliseconds. Git is asked, once, for those in neither: it may keep
+    /// its references another way.
+    ///
+    /// An agent can write where the branches' own files are. So this fails for
+    /// one that its reader would wait for, such as a named pipe, or never come
+    /// to the end of, and when git has not answered by `until`.
+    pub fn branch_heads<'a>(
+        &self,
+        branches: impl IntoIterator<Item = &'a str>,
+        until: Instant,
+    ) -> Result<BTreeMap<&'a str, Commit>, GitError> {
+        let common = power::common_dir(&power::own_git_dir(&self.root)?)?;
+        let heads = common.join("refs/heads");
+        let inside = |part| matches!(part, Component::Normal(_));
+        // And no link or folder: what one means there, git knows.
+        let is_its_own = |at: &Path| {
+            let at = fs::symlink_metadata(at);
+            at.is_ok_and(|at| !at.is_symlink() && !at.is_dir())
+        };
+        let mut found = BTreeMap::new();
+        let (mut packed, mut elsewhere) = (BTreeSet::new(), BTreeSet::new());
+        for branch in branches {
+            let name = Path::new(branch);
+            if branch.is_empty() || !name.components().all(inside) {
+                continue;
+            }
+            let own = heads.join(name);
+            match text_of(&own) {
+                Ok(at) if is_object_id(at.trim_end_matches('\n')) => {
+                    found.insert(branch, Commit(at.trim_end_matches('\n').to_owned()));
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    packed.insert(branch);
+                }
+                Err(error) if is_its_own(&own) => return Err(error.into()),
+                _ => {
+                    elsewhere.insert(branch);
+                }
+            }
+        }
+        // Read after the branches' own files: git removes one of those only
+        // once this one has what it says.
+        if !packed.is_empty() {
+            if let Ok(refs) = fs::read(common.join("packed-refs")) {
+                for (at, name) in refs.split(|byte| *byte == b'\n').filter_map(packed_branch) {
+                    if let Some(branch) = packed.take(name) {
+                        found.insert(branch, Commit(at.to_owned()));
+                    }
+                    // The branches come before the tags, which may be many.
+                    if packed.is_empty() {
+                        break;
+                    }
+                }
+            }
+            elsewhere.append(&mut packed);
+        }
+        if !elsewhere.is_empty() {
+            let listed = Git::new(&self.root)
+                .args(["for-each-ref", "--format=%(objectname) %(refname:lstrip=2)"])
+                .args(elsewhere.iter().map(|name| format!("refs/heads/{name}")))
+                .until(until)
+                .run()?;
+            for (at, name) in listed.lines().filter_map(|line| line.split_once(' ')) {
+                if let Some(branch) = elsewhere.get(name) {
+                    found.insert(branch, Commit(at.to_owned()));
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// Whether `ancestor` is reachable from `descendant` (a commit is its own
@@ -354,13 +439,19 @@ impl Repository {
         let Some(base) = self.recorded_base(&name)? else {
             return Err(GitError::MissingBase(name));
         };
-        Ok(Workspace {
+        Ok(self.workspace_on_record(name, path, base))
+    }
+
+    /// The workspace of `name` at `path`, made from `base`, as the caller has
+    /// them on record. Git is not asked whether that is still so.
+    pub fn workspace_on_record(&self, name: BranchName, path: PathBuf, base: Commit) -> Workspace {
+        Workspace {
             name,
             path,
             base,
             root: self.root.clone(),
             exclude: Vec::new(),
-        })
+        }
     }
 
     /// The base [`Repository::create_branch`] recorded for `name`.
@@ -480,15 +571,27 @@ fn canonical_new_dir(dir: &Path) -> Result<PathBuf, GitError> {
     }
 }
 
+/// The commit and the name of the local branch that a line of git's
+/// `packed-refs` is about, if it is about one.
+fn packed_branch(line: &[u8]) -> Option<(&str, &str)> {
+    let (at, name) = std::str::from_utf8(line).ok()?.split_once(" refs/heads/")?;
+    is_object_id(at).then_some((at, name))
+}
+
 fn base_key(name: &BranchName) -> String {
     format!("branch.{}.{BASE_KEY}", name.branch())
 }
 
 pub(crate) fn resolve_in(dir: &Path, rev: &str) -> Result<Commit, GitError> {
+    resolve_by(Git::new(dir), rev)
+}
+
+/// The commit that `rev` names, asked of `git`.
+pub(crate) fn resolve_by(git: Git, rev: &str) -> Result<Commit, GitError> {
     if rev.is_empty() || rev.starts_with('-') {
         return Err(GitError::InvalidRevision(rev.to_owned()));
     }
-    let (out, _) = Git::new(dir)
+    let (out, _) = git
         .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
         .arg(format!("{rev}^{{commit}}"))
         .output()?;
@@ -563,11 +666,11 @@ pub struct Workspace {
     pub name: BranchName,
     pub path: PathBuf,
     pub base: Commit,
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     /// Paths, relative to the worktree, that [`Workspace::snapshot`] and
     /// [`Workspace::diff`] leave out even when git would add them; see
     /// [`Workspace::excluding`].
-    exclude: Vec<String>,
+    pub(crate) exclude: Vec<String>,
 }
 
 /// What [`Workspace::rebase_onto`] did.
@@ -707,14 +810,6 @@ impl Workspace {
             head,
             stat,
         }))
-    }
-
-    /// Whether [`Workspace::snapshot`] would commit anything now. Does not
-    /// touch the worktree's index.
-    pub fn uncommitted(&self) -> Result<bool, GitError> {
-        let tree = self.working_tree()?;
-        let head = resolve_in(&self.path, "HEAD")?;
-        Ok(tree != tree_of(&self.path, &head)?)
     }
 
     /// Unified diff from `base` to the current working tree, including

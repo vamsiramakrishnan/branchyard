@@ -557,12 +557,21 @@ pub fn accept_owned(yard: &Yard, task: &Task, attempt: &str) -> Result<Accepted,
             target: target.clone(),
         });
     }
-    // The attempt's record at the checkpoint it is at: its files, and its
-    // conversation in `.task/`; its branch's head if it has none.
-    let head = match super::record_at(yard, &record, record.checkpoint)? {
-        Some(commit) => commit,
-        None => crate::git::commit(&root, &format!("refs/heads/{}", record.info.git_branch))?
-            .ok_or_else(|| Error::Git(format!("{} does not exist", record.info.git_branch)))?,
+    // What its branch holds, which is not what the checkpoint it is at has
+    // when something reached it since, such as its children's work; and its
+    // conversation, in the `.task/` of that checkpoint's record.
+    let files = crate::git::commit(&root, &format!("refs/heads/{}", record.info.git_branch))?;
+    let head = match (super::record_at(yard, &record, record.checkpoint)?, files) {
+        (Some(at), Some(files)) if !is_record_of(&root, &at, &files)? => {
+            let message = format!("{attempt}: what its branch holds since its last turn\n");
+            with_record(&root, &files, &at, &[at.as_str(), files.as_str()], &message)?
+        }
+        (Some(at), _) => at,
+        (None, Some(files)) => files,
+        (None, None) => {
+            let git_branch = &record.info.git_branch;
+            return Err(Error::Git(format!("{git_branch} does not exist")));
+        }
     };
     let main = crate::git::commit(&root, MAIN)?
         .ok_or_else(|| Error::Git("the task's repository has no main".into()))?;
@@ -633,40 +642,54 @@ fn merge(root: &Path, main: &str, head: &str, attempt: &str) -> Result<String, E
     match out.status.code() {
         Some(0 | 1) if conflicts.iter().all(ours) => {
             // The record as the attempt has it, whatever `main` had.
-            let mut top: Vec<String> = Git::new(root)
-                .args(["ls-tree", "-z", &tree])
-                .run()
-                .map_err(git_err)?
-                .split('\0')
-                .filter(|e| !e.is_empty() && !e.ends_with(&format!("\t{TASK_DIR}")))
-                .map(str::to_owned)
-                .collect();
-            let record = Git::new(root)
-                .args(["ls-tree", "-z", head, "--", TASK_DIR])
-                .run()
-                .map_err(git_err)?;
-            top.extend(
-                record
-                    .split('\0')
-                    .filter(|e| !e.is_empty())
-                    .map(str::to_owned),
-            );
-            let mut input = Vec::new();
-            for entry in top {
-                input.extend_from_slice(entry.as_bytes());
-                input.push(0);
-            }
-            let tree = branchyard_workspace::mktree(root, input).map_err(git_err)?;
-            let merged = commit(root, &tree, &[main, head], &format!("Accept {attempt}\n"))?;
-            branchyard_workspace::sync_new_objects(root, &merged, &[main, head])
-                .map_err(git_err)?;
-            Ok(merged)
+            let message = format!("Accept {attempt}\n");
+            with_record(root, &tree, head, &[main, head], &message)
         }
         Some(1) => Err(Error::Conflict {
             files: conflicts.into_iter().filter(|p| !ours(p)).collect(),
         }),
         _ => Err(git_err(branchyard_workspace::git::failed(args, &out))),
     }
+}
+
+/// Whether the record commit `at` is made from the commit `files`, and has
+/// its files beside the record (`.task/`).
+fn is_record_of(root: &Path, at: &str, files: &str) -> Result<bool, Error> {
+    let same = Git::new(root)
+        .args(["diff-tree", "--quiet", at, files, "--"])
+        .arg(LEAVE_OUT)
+        .test()
+        .map_err(git_err)?;
+    Ok(same && is_ancestor(root, files, at)?)
+}
+
+/// A commit on `parents` with the files of `files` (a commit or a tree) and
+/// the record (`.task/`) of the commit `record`, made without a work tree.
+fn with_record(
+    root: &Path,
+    files: &str,
+    record: &str,
+    parents: &[&str],
+    message: &str,
+) -> Result<String, Error> {
+    let listed = |args: &[&str]| -> Result<Vec<String>, Error> {
+        let git = Git::new(root).args(["ls-tree", "-z"]).args(args);
+        let out = git.run().map_err(git_err)?;
+        let entries = out.split('\0').filter(|e| !e.is_empty());
+        Ok(entries.map(str::to_owned).collect())
+    };
+    let mut top = listed(&[files])?;
+    top.retain(|entry| !entry.ends_with(&format!("\t{TASK_DIR}")));
+    top.extend(listed(&[record, "--", TASK_DIR])?);
+    let mut input = Vec::new();
+    for entry in top {
+        input.extend_from_slice(entry.as_bytes());
+        input.push(0);
+    }
+    let tree = branchyard_workspace::mktree(root, input).map_err(git_err)?;
+    let made = commit(root, &tree, parents, message)?;
+    branchyard_workspace::sync_new_objects(root, &made, parents).map_err(git_err)?;
+    Ok(made)
 }
 
 /// Finish a journaled accept: `main`, the folder's ref and the attempt's
@@ -700,11 +723,19 @@ fn finish(
         },
     };
     if let Some((mut record, lease)) = held {
-        record.info.status = BranchStatus::Merged {
-            target: "main".into(),
-            commit: journal.new.clone(),
-        };
-        lease.finish(&crate::state::Ending::settled(&record))?;
+        // What reached the attempt after this was journaled is not in it.
+        let holds = crate::git::commit(root, &format!("refs/heads/{}", record.info.git_branch))?;
+        let has = |holds: String| is_ancestor(root, &holds, &journal.new);
+        match holds.map(has).transpose()? {
+            Some(false) => lease.release()?,
+            Some(true) | None => {
+                record.info.status = BranchStatus::Merged {
+                    target: "main".into(),
+                    commit: journal.new.clone(),
+                };
+                lease.finish(&crate::state::Ending::settled(&record))?;
+            }
+        }
     }
     branchyard_support::cleanup_file(journal_path(owned));
     Ok(())
