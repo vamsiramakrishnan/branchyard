@@ -915,16 +915,17 @@ fn a_look_leaves_nothing_behind() {
     assert_eq!(inner(&ws).unwrap(), []);
     assert_eq!(left(), [""; 0]);
 
-    let now = std::time::SystemTime::now();
     let hours = Duration::from_secs(2 * 60 * 60);
-    for (name, at) in [
-        ("branchyard-look-1", now - hours),
-        ("branchyard-look-2", now),
+    for (name, ago) in [
+        ("branchyard-look-1", hours),
+        ("branchyard-look-2", Duration::ZERO),
     ] {
         let folder = common.join(name);
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("HEAD"), "").unwrap();
-        fs::File::open(&folder).unwrap().set_modified(at).unwrap();
+        let folder = fs::File::open(&folder).unwrap();
+        let made = folder.metadata().unwrap().modified().unwrap();
+        folder.set_modified(made - ago).unwrap();
     }
     assert_eq!(uncommitted(&ws).unwrap(), [""; 0]);
     assert_eq!(left(), ["branchyard-look-2"], "another look is at work");

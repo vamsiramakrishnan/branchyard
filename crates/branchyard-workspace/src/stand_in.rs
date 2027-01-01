@@ -18,8 +18,9 @@ use std::io::{self, ErrorKind, Read as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{symlink, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+use branchyard_support::time;
 use rustix::fs::OFlags;
 
 use crate::git::{failed, Git, GitError};
@@ -36,8 +37,8 @@ const NO_WAIT: i32 = OFlags::NONBLOCK.bits() as i32;
 /// What the names of the folders with our git directories start with.
 const PREFIX: &str = "branchyard-look-";
 
-/// How old such a folder is that a killed process left.
-const STRAY: Duration = Duration::from_secs(60 * 60);
+/// How old such a folder is that a killed process left, in milliseconds.
+const STRAY: u64 = 60 * 60 * 1000;
 
 /// The settings of a repository that say how it keeps its files. None can name
 /// a program.
@@ -59,8 +60,8 @@ impl StandIns {
     pub(crate) fn new(common: &Path, until: Instant) -> io::Result<StandIns> {
         for entry in fs::read_dir(common)?.flatten() {
             let ours = entry.file_name().to_string_lossy().starts_with(PREFIX);
-            let made = || entry.metadata()?.modified();
-            if ours && made().is_ok_and(|made| made.elapsed().is_ok_and(|age| age > STRAY)) {
+            let made = || time::system_time_ms(entry.metadata().ok()?.modified().ok()?);
+            if ours && made().is_some_and(|made| time::now_ms().saturating_sub(made) > STRAY) {
                 branchyard_support::cleanup_dir(entry.path());
             }
         }
