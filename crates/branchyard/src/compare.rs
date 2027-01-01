@@ -265,7 +265,7 @@ pub(crate) fn compare(
     let store = yard.store();
     let mut attempts = Vec::new();
     for name in names {
-        let record = crate::candidate::current(yard, name)?;
+        let record = crate::candidate::shown(yard, name)?;
         let events = crate::record::read(&store, name)?;
         let files = match &record.info.candidate {
             Some(candidate) => {
@@ -347,7 +347,7 @@ pub(crate) fn fan(yard: &Yard, name: &str) -> Result<Vec<String>, Error> {
 /// The diff from attempt `a`'s candidate to `b`'s.
 pub(crate) fn between(yard: &Yard, a: &str, b: &str) -> Result<String, Error> {
     let commit = |name: &str| -> Result<String, Error> {
-        let record = crate::candidate::current(yard, name)?;
+        let record = crate::candidate::shown(yard, name)?;
         Ok(match record.info.candidate {
             Some(candidate) => candidate.commit,
             None => record.info.base,

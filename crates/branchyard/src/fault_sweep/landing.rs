@@ -195,6 +195,8 @@ enum Struck {
     Failure,
     /// A person made a commit to the lead's branch.
     ByHand,
+    /// A person made a commit to a piece's branch.
+    ByHandToAPiece,
 }
 
 /// What the module's documentation says, or what is wrong.
@@ -252,8 +254,14 @@ fn judge(trial: &Trial, way: Way, by: Struck) -> Result<(), String> {
         &format!("main..{LEAD}"),
     ]);
     let commits = commits.lines().count();
-    let by_hand = usize::from(by == Struck::ByHand);
-    check(commits == PIECES.len() + by_hand, || {
+    let more = match by {
+        Struck::Engine | Struck::Failure => 0..=0,
+        Struck::ByHand => 1..=1,
+        // One that came too late for the merge of the piece lands by itself.
+        Struck::ByHandToAPiece => 0..=1,
+    };
+    let whole = more.map(|more| PIECES.len() + more).any(|n| n == commits);
+    check(whole, || {
         format!("{commits} commits on the lead's branch; {ways:#?}")
     })?;
     // The lead has all of it, in its folder and as its candidate, and went on
@@ -302,6 +310,37 @@ fn a_piece_that_cannot_be_read_keeps_no_other_from_landing() {
         let status = yard.store().read(name).unwrap().info.status;
         assert!(matches!(status, BranchStatus::Merged { .. }), "{status:?}");
     }
+}
+
+/// What a pass of the landing found of a piece, such as its reviewer's
+/// verdict, says nothing of a commit that reached the piece since, and a
+/// person may have discarded it: that pass lands neither it nor those that go
+/// with it.
+#[test]
+fn a_piece_that_changed_since_it_was_read_is_not_landed_as_it_was() {
+    let trial = trial(Way::Shared);
+    let yard = trial.yard().unwrap();
+    let read = |name: &str| crate::candidate::current(&yard, name).unwrap();
+    let held = |read: &[&Record]| {
+        let held = crate::integrate::Group::as_read(&yard, read, LEAD).unwrap();
+        held.map(|group| group.len())
+    };
+
+    let (ant, bee) = (read("ant"), read("bee"));
+    assert_eq!(held(&[&ant, &bee]), Some(2));
+    let mine = trial.commit_by_hand("by/ant");
+    assert_eq!(held(&[&ant, &bee]), None);
+    let ant = read("ant");
+    assert_eq!(ant.info.candidate.as_ref().unwrap().commit, mine);
+    assert_eq!(held(&[&ant, &bee]), Some(2));
+    let base = trial.git(&["rev-parse", "main"]);
+    trial.git(&["update-ref", "refs/heads/by/ant", &base]);
+    assert_eq!(held(&[&ant, &bee]), None, "it has nothing to land now");
+
+    let (cat, dog) = (read("cat"), read("dog"));
+    assert_eq!(held(&[&cat, &dog]), Some(2));
+    yard.discard("dog", "not needed").unwrap();
+    assert_eq!(held(&[&cat, &dog]), None, "nobody wants it any more");
 }
 
 /// One in so many points is tried.
@@ -389,22 +428,39 @@ fn two_engines_land_each_piece_once_whatever_git_did() {
     beside_another(1, |n| Fault::Git("pause", n));
 }
 
+/// A person commits to `branch` while a landing is held at one of its `git`
+/// calls. In the end the lead's branch has that commit.
+fn beside_a_person(way: Way, branch: &str, by: Struck, first: usize) {
+    let what = format!("A landing held for a commit to {branch}");
+    sweep_some(&what, (first, EVERY, 5), |at| {
+        let trial = trial(way);
+        let Some(held) = trial.held(Act::Land, Fault::Git("pause", at)) else {
+            return (false, Ok(()));
+        };
+        let mine = trial.commit_by_hand(branch);
+        let ended = trial.let_go(held);
+        let judged = judge(&trial, way, by).and_then(|()| {
+            let log = trial.git(&["rev-list", LEAD]);
+            check(log.lines().any(|commit| commit == mine), || {
+                "the commit made during the landing is not in".into()
+            })
+        });
+        (
+            true,
+            judged.map_err(|why| format!("{why} (landing: {ended})")),
+        )
+    });
+}
+
 /// The branch that the pieces land in may be checked out by a person, or by
 /// the lead's own agent, who commits to it.
 #[test]
 fn a_commit_to_the_leads_branch_during_a_landing_is_never_lost() {
-    sweep_some("A landing held for a commit", (5, EVERY, 5), |at| {
-        let trial = trial(Way::Own);
-        let Some(held) = trial.held(Act::Land, Fault::Git("pause", at)) else {
-            return (false, Ok(()));
-        };
-        let mine = trial.commit_by_hand(LEAD);
-        let ended = trial.let_go(held);
-        let log = trial.git(&["rev-list", LEAD]);
-        let judged = check(log.lines().any(|commit| commit == mine), || {
-            format!("the commit made during the landing is gone (landing: {ended})")
-        })
-        .and_then(|()| judge(&trial, Way::Own, Struck::ByHand));
-        (true, judged)
-    });
+    beside_a_person(Way::Own, LEAD, Struck::ByHand, 5);
+}
+
+/// It lands with the piece, or after it.
+#[test]
+fn a_commit_to_a_piece_during_its_landing_is_never_left_out() {
+    beside_a_person(Way::Shared, "by/ant", Struck::ByHandToAPiece, 8);
 }

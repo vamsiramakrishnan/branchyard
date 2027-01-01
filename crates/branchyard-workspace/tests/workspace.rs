@@ -1,6 +1,6 @@
 //! Hermetic tests against temporary repositories. Requires `git` and `sh`.
 
-#![allow(clippy::unwrap_used)] // tests: a panic is the failure report
+#![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
 use branchyard_testkit::wait;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,8 +10,8 @@ use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use branchyard_workspace::{
-    BranchName, Candidate, Check, CheckResult, Commit, GitError, IntegrationError, Repository,
-    Staged,
+    BranchName, Candidate, Check, CheckResult, Commit, GitError, InnerRepository, IntegrationError,
+    OnlyThere, Repository, Staged,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -118,6 +118,31 @@ fn git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap()
+}
+
+/// A commit of all that is in `dir`, a repository that has no identity set.
+fn commit_all(dir: &Path, message: &str) {
+    let identity = ["-c", "user.name=T", "-c", "user.email=t@localhost"];
+    git(dir, &["add", "--all"]);
+    git(
+        dir,
+        &[&identity[..], &["commit", "-q", "-m", message]].concat(),
+    );
+}
+
+/// A repository `name` beside the fixture's, with a commit of one.txt.
+fn beside(fixture: &Fixture, name: &str) -> PathBuf {
+    let dir = fixture.dir.join(name);
+    git(&fixture.dir, &["init", "-q", "-b", "main", name]);
+    fs::write(dir.join("one.txt"), "one\n").unwrap();
+    commit_all(&dir, "one");
+    dir
+}
+
+/// `git submodule` in `dir`, which may take one from this machine.
+fn submodule(dir: &Path, args: &[&str]) {
+    let local = ["-c", "protocol.file.allow=always", "submodule", "--quiet"];
+    git(dir, &[&local, args].concat());
 }
 
 fn sh(script: &str, timeout: Duration) -> Check {
@@ -462,14 +487,323 @@ fn snapshot_without_changes_is_none() {
 }
 
 #[test]
-fn snapshot_rejects_head_off_branch() {
+fn snapshot_and_uncommitted_reject_head_off_branch() {
     let fixture = Fixture::new();
     let ws = fixture.workspace("wander");
-    git(&ws.path, &["checkout", "-q", "--detach"]);
-    assert!(matches!(
-        ws.snapshot("x"),
-        Err(GitError::NotOnBranch { .. })
-    ));
+    for (moved, on) in [("--detach", None), ("-bmine", Some("mine"))] {
+        git(&ws.path, &["checkout", "-q", moved]);
+        for refused in [ws.snapshot("x").err(), ws.uncommitted().err()] {
+            let Some(GitError::NotOnBranch { expected, actual }) = refused else {
+                panic!("{refused:?}");
+            };
+            assert_eq!((&*expected, actual.as_deref()), ("by/wander", on));
+        }
+    }
+}
+
+/// A snapshot commits nothing of what changed inside a submodule, so a look
+/// at the repositories inside names it, and not as something to commit here.
+#[test]
+fn a_submodule_with_changes_that_nobody_committed_there_is_named() {
+    let fixture = Fixture::new();
+    let theirs = beside(&fixture, "theirs");
+    submodule(
+        &fixture.root(),
+        &["add", theirs.to_str().unwrap(), "their dir"],
+    );
+    git(&fixture.root(), &["commit", "-q", "-m", "a submodule"]);
+    let ws = fixture.workspace("one");
+    let named = || ws.inner_repositories().unwrap();
+    let has = |has| {
+        let path = "their dir".to_owned();
+        InnerRepository { path, has }
+    };
+    assert_eq!(named(), [], "nobody checked it out");
+    submodule(&ws.path, &["update", "--init"]);
+    assert_eq!(named(), []);
+
+    let inside = ws.path.join("their dir");
+    fs::write(inside.join("new.txt"), "new\n").unwrap();
+    // Whatever git is told to show of it.
+    git(&inside, &["config", "status.showUntrackedFiles", "no"]);
+    git(&ws.path, &["config", "submodule.their dir.ignore", "all"]);
+    assert_eq!(named(), [has(OnlyThere::Changes)]);
+    assert_eq!(ws.uncommitted().unwrap(), [""; 0]);
+    // Committed there, the commit is what nobody committed here.
+    commit_all(&inside, "theirs");
+    assert_eq!(named(), [has(OnlyThere::Commits)]);
+    assert_eq!(ws.uncommitted().unwrap(), ["their dir"]);
+    fs::write(inside.join("one.txt"), "more\n").unwrap();
+    assert_eq!(named(), [has(OnlyThere::Changes), has(OnlyThere::Commits)]);
+    git(&ws.path, &["commit", "-q", "-a", "-m", "their commit"]);
+    assert_eq!(ws.uncommitted().unwrap(), [""; 0]);
+
+    // To git the folder is then one that nobody checked out.
+    fs::remove_file(inside.join(".git")).unwrap();
+    assert_eq!(named(), [has(OnlyThere::Everything)]);
+    assert_eq!(ws.uncommitted().unwrap(), [""; 0]);
+}
+
+/// An agent writes the configuration of a repository inside its worktree, and
+/// with it, which programs git runs there. A look at the worktree runs none:
+/// it is made outside the agent's sandbox.
+#[cfg(unix)]
+#[test]
+fn a_look_runs_no_program_that_a_repository_inside_names() {
+    let fixture = Fixture::new();
+    let theirs = beside(&fixture, "theirs");
+    submodule(&fixture.root(), &["add", theirs.to_str().unwrap(), "lib"]);
+    git(&fixture.root(), &["commit", "-q", "-m", "a submodule"]);
+    let ws = fixture.workspace("one");
+    submodule(&ws.path, &["update", "--init"]);
+    let inside = ws.path.join("lib");
+    fs::write(inside.join(".gitattributes"), "* filter=a=b\n").unwrap();
+    commit_all(&inside, "attributes");
+    git(&inside, &["push", "-q", "origin", "HEAD:refs/heads/ours"]);
+
+    let ran = fixture.dir.join("ran");
+    let program = format!("sh -c 'echo ran >> {}; cat'", ran.display());
+    // Git would wait for what this one says, and it for git.
+    let fetches = program.replace("; cat", "");
+    for (key, value) in [
+        ("core.fsmonitor", program.as_str()),
+        ("filter.a=b.clean", &program),
+        ("filter.a=b.required", "true"),
+        ("core.repositoryformatversion", "1"),
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.uploadpack", &fetches),
+    ] {
+        git(&inside, &["config", key, value]);
+    }
+    // Written again as it was, a file is compared, and by its filter.
+    let write_again = || fs::write(inside.join("one.txt"), "one\n").unwrap();
+    write_again();
+    let plain = Command::new("git")
+        .args(["--no-optional-locks", "status", "--porcelain"])
+        .current_dir(&inside)
+        .output()
+        .unwrap();
+    assert!(plain.status.success());
+    assert!(ran.exists(), "git runs them when nothing tells it not to");
+    fs::remove_file(&ran).unwrap();
+    write_again();
+    assert_eq!(ws.uncommitted().unwrap(), ["lib"], "its commit changed");
+    assert_eq!(ws.inner_repositories().unwrap(), []);
+    assert!(!ran.exists(), "a look ran what the repository names");
+
+    // Nor does it fetch a commit that is missing.
+    let head = git(&inside, &["rev-parse", "HEAD"]);
+    let (folder, file) = head.trim().split_at(2);
+    let objects = git(&inside, &["rev-parse", "--git-path", "objects"]);
+    let object = inside.join(objects.trim()).join(folder).join(file);
+    fs::remove_file(object).unwrap();
+    ws.inner_repositories().unwrap_err();
+    assert_eq!(ws.uncommitted().unwrap(), ["lib"]);
+    assert!(
+        !ran.exists(),
+        "a look fetched from where the repository says"
+    );
+}
+
+/// A submodule's commits go with the worktree unless somebody pushed them,
+/// also when a commit of the worktree names them.
+#[test]
+fn a_submodule_with_commits_that_nobody_pushed_is_named() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let deep = beside(&fixture, "deep");
+    let theirs = beside(&fixture, "theirs");
+    submodule(&theirs, &["add", deep.to_str().unwrap(), "deep"]);
+    commit_all(&theirs, "with one of its own");
+    // Main names a commit that is on no branch there, as after a squash.
+    git(
+        &theirs,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    git(&theirs, &["checkout", "-q", "--detach"]);
+    fs::write(theirs.join("squashed.txt"), "old\n").unwrap();
+    commit_all(&theirs, "squashed since");
+    let squashed = git(&theirs, &["rev-parse", "HEAD"]);
+    git(&theirs, &["checkout", "-q", "main"]);
+    submodule(&root, &["add", theirs.to_str().unwrap(), "their dir"]);
+    let ours = root.join("their dir");
+    git(&ours, &["fetch", "-q", "origin", squashed.trim()]);
+    git(&ours, &["checkout", "-q", squashed.trim()]);
+    commit_all(&root, "a submodule");
+
+    let ws = fixture.workspace("one");
+    let named = || -> Vec<String> {
+        let found = ws.inner_repositories().unwrap().into_iter();
+        let commits = found.filter(|inner| inner.has == OnlyThere::Commits);
+        commits.map(|inner| inner.path).collect()
+    };
+    assert_eq!(named(), [""; 0], "nobody checked it out");
+    submodule(&ws.path, &["update", "--init", "--recursive"]);
+    assert_eq!(named(), [""; 0], "as it was fetched");
+
+    let inside = ws.path.join("their dir");
+    fs::write(inside.join("new.txt"), "new\n").unwrap();
+    commit_all(&inside, "new");
+    assert_eq!(named(), ["their dir"]);
+    commit_all(&ws.path, "names it");
+    assert_eq!(ws.uncommitted().unwrap(), [""; 0]);
+    assert_eq!(named(), ["their dir"]);
+    git(
+        &inside,
+        &["push", "-q", "origin", "HEAD:refs/heads/theirs-now"],
+    );
+    assert_eq!(named(), [""; 0], "pushed");
+
+    // Nothing of the worktree's names these.
+    git(&inside, &["checkout", "-q", "-b", "side"]);
+    fs::write(inside.join("side.txt"), "side\n").unwrap();
+    commit_all(&inside, "side");
+    git(&inside, &["checkout", "-q", "--detach", "HEAD~1"]);
+    assert_eq!(ws.uncommitted().unwrap(), [""; 0]);
+    assert_eq!(named(), ["their dir"], "on another branch");
+    git(&inside, &["branch", "-q", "-D", "side"]);
+    fs::write(inside.join("one.txt"), "stashed\n").unwrap();
+    git(
+        &inside,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@localhost",
+            "stash",
+            "-q",
+        ],
+    );
+    assert_eq!(ws.uncommitted().unwrap(), [""; 0]);
+    assert_eq!(named(), ["their dir"], "in the stash");
+    git(&inside, &["stash", "drop", "-q"]);
+    assert_eq!(named(), [""; 0]);
+
+    // A release may be under a tag alone.
+    git(&theirs, &["checkout", "-q", "--detach"]);
+    fs::write(theirs.join("version.txt"), "1\n").unwrap();
+    commit_all(&theirs, "release");
+    git(&theirs, &["tag", "v1"]);
+    git(&inside, &["fetch", "-q", "origin", "tag", "v1"]);
+    git(&inside, &["checkout", "-q", "v1"]);
+    assert_eq!(named(), [""; 0], "a tag of theirs");
+
+    fs::write(inside.join("deep/new.txt"), "new\n").unwrap();
+    commit_all(&inside.join("deep"), "deep inside");
+    assert_eq!(named(), ["their dir/deep"]);
+
+    // A look that fails has not found that there is nothing.
+    fs::write(inside.join(".git"), "gitdir: nowhere\n").unwrap();
+    ws.inner_repositories().unwrap_err();
+}
+
+/// Of a repository that is no submodule, the worktree's commits have an id
+/// that nobody can fetch.
+#[test]
+fn a_repository_that_is_no_submodule_is_named_until_its_files_are_committed() {
+    let fixture = Fixture::new();
+    let ws = fixture.workspace("one");
+    let app = ws.path.join("new app");
+    fs::create_dir(&app).unwrap();
+    git(&app, &["init", "-q"]);
+    fs::write(app.join("main.txt"), "work\n").unwrap();
+    commit_all(&app, "work");
+    git(&app, &["tag", "v1"]);
+    assert_eq!(ws.uncommitted().unwrap(), ["new app/"]);
+    ws.snapshot("the app").unwrap().unwrap();
+    let named = [InnerRepository {
+        path: "new app".to_owned(),
+        has: OnlyThere::Everything,
+    }];
+    assert_eq!(ws.uncommitted().unwrap(), [""; 0]);
+    assert_eq!(ws.inner_repositories().unwrap(), named);
+
+    // To git the folder is then one that nobody checked out.
+    fs::remove_dir_all(app.join(".git")).unwrap();
+    assert_eq!(ws.uncommitted().unwrap(), [""; 0]);
+    assert_eq!(ws.inner_repositories().unwrap(), named);
+    git(&ws.path, &["rm", "-q", "--cached", "new app"]);
+    ws.snapshot("its files").unwrap().unwrap();
+    assert_eq!(ws.inner_repositories().unwrap(), []);
+    assert_eq!(git(&ws.path, &["show", "HEAD:new app/main.txt"]), "work\n");
+}
+
+/// An index may name one folder many times and lead out of the worktree, by a
+/// conflict, a link that somebody put there or an agent's own hand. A look
+/// goes into what lies in the worktree, and into each repository once.
+#[cfg(unix)]
+#[test]
+fn a_look_for_inner_repositories_goes_into_each_of_the_worktree_once() {
+    let fixture = Fixture::new();
+    let theirs = beside(&fixture, "theirs");
+    submodule(&fixture.root(), &["add", theirs.to_str().unwrap(), "lib"]);
+    git(&fixture.root(), &["commit", "-q", "-m", "a submodule"]);
+    let ws = fixture.workspace("one");
+    submodule(&ws.path, &["update", "--init"]);
+    let inside = ws.path.join("lib");
+    fs::write(inside.join("new.txt"), "new\n").unwrap();
+    let named = [InnerRepository {
+        path: "lib".to_owned(),
+        has: OnlyThere::Changes,
+    }];
+
+    let head = git(&inside, &["rev-parse", "HEAD"]);
+    let sides = [1, 2, 3].map(|side| format!("160000 {} {side}\tlib\n", head.trim()));
+    let mut conflict = Command::new("git")
+        .args(["update-index", "--index-info"])
+        .current_dir(&ws.path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let none = format!("0 {} 0\tlib\n", "0".repeat(40));
+    let mut to = conflict.stdin.take().unwrap();
+    std::io::Write::write_all(&mut to, (none + &sides.concat()).as_bytes()).unwrap();
+    drop(to);
+    assert!(conflict.wait().unwrap().success());
+    assert!(git(&ws.path, &["status", "--porcelain"]).contains("UU lib"));
+    assert_eq!(ws.inner_repositories().unwrap(), named);
+
+    // Somebody's own checkout stays when the worktree goes.
+    fs::write(theirs.join("new.txt"), "new\n").unwrap();
+    fs::remove_dir_all(&inside).unwrap();
+    std::os::unix::fs::symlink(&theirs, &inside).unwrap();
+    assert_eq!(ws.inner_repositories().unwrap(), []);
+}
+
+/// Git lists every file there is, and one may have any name.
+#[cfg(target_os = "linux")] // Not every file system takes the name (APFS does not).
+#[test]
+fn a_look_for_inner_repositories_passes_a_name_that_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let fixture = Fixture::new();
+    let odd = std::ffi::OsStr::from_bytes(b"caf\xe9");
+    fs::write(fixture.root().join(odd), "x\n").unwrap();
+    commit_all(&fixture.root(), "an odd name");
+    let ws = fixture.workspace("one");
+    assert!(ws.path.join(odd).exists());
+    assert_eq!(ws.inner_repositories().unwrap(), []);
+}
+
+/// What was put there for the agent's use is not work, whether git ignores
+/// it or not; a file that only the index still has is.
+#[test]
+fn uncommitted_names_work_and_not_what_was_put_there() {
+    let fixture = Fixture::new();
+    let copied = ["env", "x.log", "gone"].map(str::to_owned);
+    let ws = fixture.workspace("one").excluding(copied);
+    fs::create_dir(ws.path.join("env")).unwrap();
+    for file in ["env/new", "x.log", "y.log"] {
+        fs::write(ws.path.join(file), "theirs\n").unwrap();
+    }
+    assert_eq!(ws.uncommitted().unwrap(), [""; 0]);
+    fs::write(ws.path.join("staged.txt"), "staged\n").unwrap();
+    git(&ws.path, &["add", "staged.txt"]);
+    fs::remove_file(ws.path.join("staged.txt")).unwrap();
+    assert_eq!(ws.uncommitted().unwrap(), ["staged.txt"]);
+    fs::write(ws.path.join("a.txt"), "changed\n").unwrap();
+    git(&ws.path, &["branch", "-q", "--set-upstream-to=main"]);
+    assert_eq!(ws.uncommitted().unwrap(), ["a.txt", "staged.txt"]);
 }
 
 #[test]

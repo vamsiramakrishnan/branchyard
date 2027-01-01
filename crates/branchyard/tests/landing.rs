@@ -924,6 +924,80 @@ fn what_an_engine_left_ready_lands_when_the_graph_is_resumed() {
     }
 }
 
+/// Git cannot tell what the branch of one child holds. It is left for its
+/// parent, and the others land, also where they share their parent's check.
+#[test]
+fn a_child_whose_commit_is_missing_holds_up_no_other() {
+    for shared in [false, true] {
+        let f = Fixture::new();
+        let options = TaskOptions {
+            check: shared.then(|| vec!["true".into()]),
+            ..delegating(&f, None)
+        };
+        let p = parent(&f, options.clone());
+        let names = ["a", "b", "c"];
+        finished(&f, &p, names.map(|name| writes(name, "good", None)).into());
+        left_to_land(&f, &names);
+        parked(&f);
+        f.lose("b");
+        let elsewhere = branchyard::Yard::open(&f.root).unwrap();
+        elsewhere.resume_graph(&options).unwrap();
+        elsewhere.wait_here();
+
+        assert_eq!(landed(&f), ["a", "c"], "shared: {shared}");
+        assert_eq!(status(&f, "b"), BranchStatus::Ready);
+        let landing = p.delegate.inspect("b").unwrap().landing.unwrap();
+        let why = landing.note.unwrap();
+        assert!(landing.left && why.contains("121212"), "{why}");
+    }
+}
+
+/// So do the others when something happens to one of them while children land:
+/// git loses its commit, someone moves it off the commit that it started from,
+/// or removes it.
+#[test]
+fn a_child_that_is_lost_while_others_land_holds_up_no_other() {
+    type Lose = fn(&Fixture);
+    let ways: [(Option<&str>, Lose); 3] = [
+        (Some("what it holds cannot be read"), |f| f.lose("b")),
+        (Some("does not descend from base"), |f| {
+            let off = f.git(&["commit-tree", "-m", "off", "by/b^{tree}"]);
+            f.git(&["update-ref", "refs/heads/by/b", off.trim()]);
+        }),
+        (None, |f| f.yard.remove("b").unwrap()),
+    ];
+    for ((left, lose), shared) in ways.into_iter().flat_map(|way| [(way, false), (way, true)]) {
+        let f = Fixture::new();
+        let options = TaskOptions {
+            check: shared.then(|| vec!["true".into()]),
+            ..delegating(&f, None)
+        };
+        let p = parent(&f, options.clone());
+        let (check, began, end) = checking(&f, "a");
+        let children = [("a", check), ("b", None), ("c", None)];
+        let children = children.map(|(name, check)| writes(name, "good", check));
+        finished(&f, &p, children.into());
+        left_to_land(&f, &["a", "b", "c"]);
+        parked(&f);
+        let elsewhere = branchyard::Yard::open(&f.root).unwrap();
+        std::thread::scope(|scope| {
+            let looks = scope.spawn(|| elsewhere.resume_graph(&options).unwrap());
+            wait::until("the check of a", || began.exists().then_some(()));
+            lose(&f);
+            fs::write(&end, "").unwrap();
+            looks.join().unwrap();
+        });
+        elsewhere.wait_here();
+
+        assert_eq!(landed(&f), ["a", "c"], "{left:?}, shared: {shared}");
+        if let Some(why) = left {
+            let landing = p.delegate.inspect("b").unwrap().landing.unwrap();
+            let note = landing.note.unwrap();
+            assert!(landing.left && note.contains(why), "{note}");
+        }
+    }
+}
+
 /// A child that is ready during a look that lands nobody: its own engine found
 /// their parent held and left it to that look, which looks once more.
 #[test]
@@ -1539,6 +1613,53 @@ fn a_reviewer_asks_for_changes_the_child_makes_them_and_it_lands() {
     // What was approved is the candidate that landed, not the merge.
     let kid = f.yard.branch("kid").unwrap().info().clone();
     assert_eq!(landing.reviewed, Some(kid.candidate.unwrap().commit));
+}
+
+/// A commit that reaches a child while the check it shares runs has no
+/// approval, and lands once its reviewer has seen it. The parent's branch
+/// moves under the same check, so that the merge is made again: for the work
+/// that was approved.
+#[test]
+fn a_commit_made_while_children_land_is_reviewed_before_it_lands() {
+    let f = Fixture::new();
+    let (count, once) = (f.dir.join("runs"), f.dir.join("once"));
+    let (a, root) = (f.root.join(".branchyard/worktrees/a"), &f.root);
+    let commit = format!(
+        "test -f {once} || {{ touch {once}; \
+         cd {a} && echo late > late.txt && git add late.txt && git commit -q -m late && \
+         cd {root} && git update-ref refs/heads/by/root \
+         $(git commit-tree -p by/root -m moved by/root^{{tree}}); }}",
+        once = once.display(),
+        a = a.display(),
+        root = root.display()
+    );
+    let options = TaskOptions {
+        check: counted(&count, &commit),
+        ..delegating(&f, None)
+    };
+    let p = parent(&f, options);
+    let children = ["a", "b"].map(|name| {
+        let dir = f.dir.join(format!("verdicts-{name}"));
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..2 {
+            fs::write(dir.join(format!("{i}.json")), r#"{"approve": true}"#).unwrap();
+        }
+        let rubric = format!("REPLY_SEQUENCE {}", dir.display());
+        reviewed(format!("WRITE {name}.txt=good"), name, rubric)
+    });
+    all_at_once(&f, &p, children.into());
+
+    assert_eq!(settled(&f, "root"), BranchStatus::Ready);
+    let log = f.git(&["log", "--format=%s", "by/root"]);
+    assert!(log.contains("moved"), "{log}");
+    assert_eq!(f.git(&["show", "by/root:late.txt"]), "late\n");
+    assert_eq!(reviewers(&f, "a").len(), 2);
+    assert_eq!(reviewers(&f, "b").len(), 1);
+    let landings = landings(&f, "root");
+    let approved = |said: &str| said.contains("approved it");
+    let of_a = landings.iter().filter(|(name, _)| name == "a");
+    let of_a: Vec<bool> = of_a.map(|(_, said)| approved(said)).collect();
+    assert_eq!(of_a, [true, false, true, false], "{landings:?}");
 }
 
 /// Something else merges a ready child into another branch, and holds it while

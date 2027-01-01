@@ -425,13 +425,19 @@ impl Repository {
         let Some(base) = self.recorded_base(&name)? else {
             return Err(GitError::MissingBase(name));
         };
-        Ok(Workspace {
+        Ok(self.workspace_on_record(name, path, base))
+    }
+
+    /// The workspace of `name` at `path`, made from `base`, as the caller has
+    /// them on record. Git is not asked whether that is still so.
+    pub fn workspace_on_record(&self, name: BranchName, path: PathBuf, base: Commit) -> Workspace {
+        Workspace {
             name,
             path,
             base,
             root: self.root.clone(),
             exclude: Vec::new(),
-        })
+        }
     }
 
     /// The base [`Repository::create_branch`] recorded for `name`.
@@ -787,15 +793,40 @@ impl Workspace {
         }))
     }
 
-    /// The paths [`Workspace::snapshot`] would commit now. Does not touch
-    /// the worktree's index.
+    /// The paths changed in the worktree that nobody committed on
+    /// `by/<name>`, which [`Workspace::snapshot`] would commit now. What
+    /// changed inside a git repository there is not among them
+    /// ([`Workspace::inner_repositories`]). Fails if HEAD left `by/<name>`.
+    /// Does not touch the worktree's index.
     pub fn uncommitted(&self) -> Result<Vec<String>, GitError> {
-        let tree = self.working_tree()?;
-        let changed = Git::new(&self.path)
-            .args(["diff-tree", "-r", "-z", "--name-only", "HEAD", &tree])
+        moving::finish(&self.path)?;
+        let exclude = self.exclude.iter();
+        let status = Git::new(&self.path)
+            .args(["--no-optional-locks", "status", "--porcelain=v1", "-z"])
+            .args(["--branch", "--no-renames", "--untracked-files=all"])
+            // Git would look inside a submodule by that one's configuration.
+            .args(["--ignore-submodules=dirty"])
+            .args(["--", "."])
+            .args(exclude.map(|path| format!(":(exclude,literal){path}")))
             .run()?;
-        let paths = changed.split_terminator('\0');
-        Ok(paths.map(str::to_owned).collect())
+        let mut lines = status.split_terminator('\0');
+        // `## BRANCH...UPSTREAM`, or `## HEAD (no branch)`. In a folder with no
+        // checkout of its own, git speaks for the repository that it lies in.
+        let head = lines.next().and_then(|line| line.strip_prefix("## "));
+        let branch = head.and_then(|head| head.split("...").next());
+        let branch = branch.filter(|name| !name.contains(' '));
+        if branch != Some(self.name.branch().as_str()) {
+            return Err(GitError::NotOnBranch {
+                expected: self.name.branch(),
+                actual: branch.map(str::to_owned),
+            });
+        }
+        // Two letters and a space, then the path.
+        let mut paths: Vec<String> = lines
+            .filter_map(|line| line.get(3..).map(str::to_owned))
+            .collect();
+        paths.sort();
+        Ok(paths)
     }
 
     /// Unified diff from `base` to the current working tree, including

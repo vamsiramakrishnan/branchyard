@@ -192,7 +192,7 @@ For each attempt:
 
 The ranking is the judge's when its verdict was used, else by deterministic score (ties: fewer turns, then name). The **proposed pick** is the best-ranked attempt that can be picked: a judge ranking a failed check first does not get it picked, and its reason says so. `by judge` prints a table (rank, branch, harness, score, check, status, +/-, cost, time, why), who judged, and the pick; `--json` prints the `Judgement`. Each attempt gets a `judged` event (score, rank, picked, by whom, reason, check), and its outcome row its score (and `judged_best` for the pick).
 
-`--pick` merges the pick through the same code as `by compare --pick` (its check on the exact merge result, compare-and-swap of the target), and `--discard-others` removes the rest after a confirmation or with `--yes`. `by fan --judge` judges the fan's attempts when they finish and prints the table and the pick, without merging.
+`--pick` merges the pick through the same code as `by compare --pick` (its check on the exact merge result, compare-and-swap of the target), and only the commit that was judged: when the attempt got another one meanwhile, nothing is merged or discarded. `--discard-others` removes the rest after a confirmation or with `--yes`. `by fan --judge` judges the fan's attempts when they finish and prints the table and the pick, without merging.
 
 The judge is pluggable: `Judge` is a trait (`name`, `verdict(yard, prompt, candidates) -> text`); `HarnessJudge` (or `branchyard::harness_judge(spec, options)`) is the harness implementation, and SDK callers may pass their own.
 

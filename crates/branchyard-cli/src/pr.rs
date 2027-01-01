@@ -1164,7 +1164,7 @@ pub fn publish(branch: &Branch, gh: &Gh, args: &PrArgs) -> Result<Published, Pub
         (true, _) => None,
         (false, Some((_, run))) if run.commit == candidate.commit => Some(run.clone()),
         (false, _) => {
-            let run = branch.verify_candidate()?;
+            let run = branch.verify_candidate(&candidate)?;
             if let Some(run) = &run {
                 branch.record_pull_request(PullRequestActivity::Checked(run.clone()))?;
             }
@@ -1197,9 +1197,9 @@ pub fn publish(branch: &Branch, gh: &Gh, args: &PrArgs) -> Result<Published, Pub
         });
     let pushed = match (&before.pushed, args.force, restack_rewrote) {
         (Some(last), false, true) => {
-            branch.push_candidate_leased(&args.git_remote, &head, &last.commit)?
+            branch.push_candidate_leased(&candidate, &args.git_remote, &head, &last.commit)?
         }
-        _ => branch.push_candidate(&args.git_remote, &head, args.force)?,
+        _ => branch.push_candidate(&candidate, &args.git_remote, &head, args.force)?,
     };
     branch.record_pull_request(PullRequestActivity::Pushed(pushed.clone()))?;
 

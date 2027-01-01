@@ -1181,6 +1181,7 @@
           "not_running",
           "revision_conflict",
           "running",
+          "stale_candidate",
           "stale_revision",
           "state",
           "steer_refused",

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::git;
 use crate::record::Recorder;
 use crate::state::Ending;
-use crate::{Activity, Branch, Error};
+use crate::{Activity, Branch, CandidateInfo, Error};
 
 /// One step on the way from a branch to a merged pull request. Serialized
 /// as an object tagged by `kind`, such as
@@ -351,24 +351,23 @@ impl Branch {
         Ok(self.yard().store().read(&self.info().name)?.check)
     }
 
-    /// Run the branch's check on its current candidate, checked out alone
-    /// in a temporary worktree (not merged into anything), with the timeout
-    /// `merge` uses. `None` when the branch has no check. Records nothing;
-    /// see [`Branch::record_pull_request`].
-    pub fn verify_candidate(&self) -> Result<Option<CheckRun>, Error> {
-        let record = crate::candidate::current(self.yard(), &self.info().name)?;
-        let candidate = record
-            .info
-            .candidate
-            .ok_or_else(|| Error::NoCandidate(self.info().name.clone()))?;
-        let Some(argv) = record.check else {
+    /// Run the branch's check on `candidate`, checked out alone in a temporary
+    /// worktree (not merged into anything), with the timeout `merge` uses.
+    /// `None` when the branch has no check. Records nothing; see
+    /// [`Branch::record_pull_request`].
+    ///
+    /// This and the pushes below take the candidate that the caller read from
+    /// the branch, and not whatever the branch holds by then: a commit that
+    /// reaches it while its check runs was not checked.
+    pub fn verify_candidate(&self, candidate: &CandidateInfo) -> Result<Option<CheckRun>, Error> {
+        let Some(argv) = self.check()? else {
             return Ok(None);
         };
         let check = branchyard_workspace::Check {
             argv: argv.clone(),
             timeout: crate::ops::CHECK_TIMEOUT,
         };
-        let commit = branchyard_workspace::Commit(candidate.commit);
+        let commit = branchyard_workspace::Commit(candidate.commit.clone());
         let verified = git::lend(
             || self.yard().repo.worktree_at(&commit),
             |worktree| worktree.check(&check),
@@ -395,15 +394,11 @@ impl Branch {
     /// [`branchyard_workspace::Repository::push_leased`]. Records nothing.
     pub fn push_candidate_leased(
         &self,
+        candidate: &CandidateInfo,
         remote: &str,
         remote_branch: &str,
         expected: &str,
     ) -> Result<Pushed, Error> {
-        let record = crate::candidate::current(self.yard(), &self.info().name)?;
-        let candidate = record
-            .info
-            .candidate
-            .ok_or_else(|| Error::NoCandidate(self.info().name.clone()))?;
         let commit = branchyard_workspace::Commit(candidate.commit.clone());
         self.yard()
             .repo
@@ -417,25 +412,20 @@ impl Branch {
         Ok(Pushed {
             remote: remote.to_owned(),
             remote_branch: remote_branch.to_owned(),
-            commit: candidate.commit,
+            commit: commit.0,
             forced: true,
         })
     }
 
-    /// Push the branch's current candidate commit to `remote` as
-    /// `refs/heads/<remote_branch>`; see
-    /// [`branchyard_workspace::Repository::push`]. Records nothing.
+    /// Push `candidate`'s commit to `remote` as `refs/heads/<remote_branch>`;
+    /// see [`branchyard_workspace::Repository::push`]. Records nothing.
     pub fn push_candidate(
         &self,
+        candidate: &CandidateInfo,
         remote: &str,
         remote_branch: &str,
         force: bool,
     ) -> Result<Pushed, Error> {
-        let record = crate::candidate::current(self.yard(), &self.info().name)?;
-        let candidate = record
-            .info
-            .candidate
-            .ok_or_else(|| Error::NoCandidate(self.info().name.clone()))?;
         let commit = branchyard_workspace::Commit(candidate.commit.clone());
         self.yard()
             .repo
@@ -444,7 +434,7 @@ impl Branch {
         Ok(Pushed {
             remote: remote.to_owned(),
             remote_branch: remote_branch.to_owned(),
-            commit: candidate.commit,
+            commit: commit.0,
             forced: force,
         })
     }

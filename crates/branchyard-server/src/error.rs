@@ -108,6 +108,7 @@ pub fn sdk(error: &branchyard::Error) -> ApiError {
         E::DirtyTarget(_) => (S::CONFLICT, "dirty_target"),
         E::AlreadyMerged { .. } => (S::CONFLICT, "already_merged"),
         E::InvalidCandidate(_) => (S::UNPROCESSABLE_ENTITY, "invalid_candidate"),
+        E::StaleCandidate { .. } => (S::CONFLICT, "stale_candidate"),
         E::Denied(_) => (S::FORBIDDEN, "denied"),
         E::Usage(_) => (S::BAD_REQUEST, "usage"),
         E::Running(_) => (S::CONFLICT, "running"),

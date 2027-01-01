@@ -87,6 +87,14 @@ impl Fixture {
         git(&self.root, args)
     }
 
+    /// Have git lose the commit that `by/<name>` is at.
+    pub fn lose(&self, name: &str) {
+        let refs = self.root.join(".git/refs/heads/by");
+        // Git may have packed them all.
+        fs::create_dir_all(&refs).unwrap();
+        fs::write(refs.join(name), format!("{}\n", "12".repeat(20))).unwrap();
+    }
+
     /// Options that run the fake agent through an ACP profile.
     /// A Gemini CLI turn driven by the fake agent, which has no permission
     /// system of its own. Gemini CLI keeps a restricting policy only in a

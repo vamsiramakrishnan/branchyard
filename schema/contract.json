@@ -4559,7 +4559,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -5117,7 +5117,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -10008,7 +10008,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -10880,7 +10880,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -20226,7 +20226,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -20596,7 +20596,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -21190,7 +21190,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -22592,7 +22592,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -23969,7 +23969,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -26174,7 +26174,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -28410,7 +28410,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -36433,7 +36433,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -41747,7 +41747,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -48429,7 +48429,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -53469,7 +53469,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -54466,7 +54466,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -58026,7 +58026,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -58854,7 +58854,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -59889,7 +59889,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."
@@ -62282,7 +62282,7 @@
                 "state",
                 "reason"
               ],
-              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and is never integrated, its record and cost\nare kept, and it no longer counts against its parent's\n`max_children`."
+              "description": "Settled and set aside on purpose, with the reason (`by discard`):\nit runs no more turns and nothing integrates it by itself, its\nrecord and cost are kept, and it no longer counts against its\nparent's `max_children`."
             }
           ],
           "description": "Serialized as an object tagged by `state`, such as\n`{\"state\": \"failed\", \"reason\": \"...\"}`."

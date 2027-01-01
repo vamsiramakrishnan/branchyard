@@ -64,7 +64,7 @@ After every `by run`, `by send`, and `by fork`, the CLI prints `next` lines with
 | `budget_exceeded` | over budget: LIMIT | A limit you set (`--budget-usd`, `--max-turns`, `--max-minutes`) stopped it. | `by diff NAME` for what it has; `by send NAME "…" --max-turns N` with a higher limit |
 | `failed` | failed: REASON | The turn ended in failure: the harness errored or died, or a plan was rejected. | `by log NAME`; `by send NAME "…"` to try again; `by rm NAME` |
 | `merged` | merged into TARGET | The candidate was integrated. The worktree stays until you remove it. | `by rm NAME` |
-| `discarded` | discarded: REASON | Set aside on purpose with `by discard`: never integrated, record and cost kept. | `by rm NAME` |
+| `discarded` | discarded: REASON | Set aside on purpose with `by discard`: nothing integrates it by itself, record and cost kept. | `by rm NAME`; `by merge NAME` still takes its work |
 
 ## What a branch needs from you
 

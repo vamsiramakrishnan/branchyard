@@ -51,19 +51,10 @@ pub(crate) fn merge_many(yard: &Yard, names: &[String], target: &str) -> Result<
         ));
     }
     let mut seen = BTreeSet::new();
-    let mut held = Vec::new();
-    for name in names {
-        if !seen.insert(name.as_str()) {
-            return Err(Error::Denied(format!("{name} is named twice")));
-        }
-        held.push(ops::hold(yard, name)?);
+    if let Some(name) = names.iter().find(|name| !seen.insert(name.as_str())) {
+        return Err(Error::Denied(format!("{name} is named twice")));
     }
-    let mut group = Group::new(yard, target);
-    for (record, lease) in held {
-        group.add(record, lease)?;
-    }
-    let all: Vec<usize> = (0..names.len()).collect();
-    let merged = group.integrate(&all, Rule::AllOrNone)?.merged;
+    let merged = Group::of_all(yard, names, target)?.integrate_all()?;
     candidate::moved(yard, target);
     Ok(merged)
 }
@@ -165,9 +156,41 @@ impl<'a> Group<'a> {
         }
     }
 
+    /// Hold all of `names`, to integrate them into `target`.
+    pub fn of_all(yard: &'a Yard, names: &[String], target: &'a str) -> Result<Group<'a>, Error> {
+        let held = names.iter().map(|name| ops::hold(yard, name));
+        let held: Vec<(Record, Lease)> = held.collect::<Result<_, _>>()?;
+        let mut group = Group::new(yard, target);
+        for (record, lease) in held {
+            group.add(record, lease)?;
+        }
+        Ok(group)
+    }
+
+    /// Hold all of `read`, to integrate them into `target`. `None` when one of
+    /// them has changed since it was read: what was found of its work then
+    /// says nothing of what it has now.
+    pub fn as_read(
+        yard: &'a Yard,
+        read: &[&Record],
+        target: &'a str,
+    ) -> Result<Option<Group<'a>>, Error> {
+        let names: Vec<String> = read.iter().map(|r| r.info.name.clone()).collect();
+        let group = match Group::of_all(yard, &names, target) {
+            Err(Error::NoCandidate(_)) => return Ok(None),
+            group => group?,
+        };
+        let unchanged = |(member, read): (&Member, &&Record)| {
+            let (held, read) = (&member.record.info, &read.info);
+            held.status == read.status && held.candidate == read.candidate
+        };
+        let all = group.members.iter().zip(read).all(unchanged);
+        Ok(all.then_some(group))
+    }
+
     /// Hold those of `names` that no other engine holds and that `fit` says
     /// are still to be integrated into `target`. The others are not in it.
-    pub fn hold(
+    pub fn of_fit(
         yard: &'a Yard,
         names: &[String],
         target: &'a str,
@@ -243,6 +266,13 @@ impl<'a> Group<'a> {
             Some(lease) => lease.release(),
             None => Ok(()),
         }
+    }
+
+    /// Integrate all the members together, or none of them
+    /// ([`Group::integrate`]).
+    pub fn integrate_all(&mut self) -> Result<MergedAll, Error> {
+        let all: Vec<usize> = (0..self.len()).collect();
+        Ok(self.integrate(&all, Rule::AllOrNone)?.merged)
     }
 
     /// Integrate the members `which` together, in that order, as `rule`

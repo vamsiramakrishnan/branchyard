@@ -651,10 +651,10 @@ fn large_files_are_chunked_shared_between_tasks_and_restored_byte_for_byte() {
         Pointer::parse(head.as_bytes()).unwrap().size,
         v3.len() as u64
     );
-    assert_eq!(branch.uncommitted().unwrap(), [""; 0]);
+    assert!(branch.left_behind().unwrap().is_empty());
     // An edit since the last checkpoint is seen, and refuses a rewind.
     fs::write(worktree.join("big.bin"), b"edited by hand").unwrap();
-    assert_eq!(branch.uncommitted().unwrap(), ["big.bin"]);
+    assert_eq!(branch.left_behind().unwrap().uncommitted, ["big.bin"]);
     let refused = branch.rewind(2).unwrap_err();
     assert!(refused.to_string().contains("big.bin"), "{refused}");
     fs::write(worktree.join("big.bin"), &v3).unwrap();

@@ -37,6 +37,7 @@ mod branch;
 mod check;
 pub mod git;
 pub mod include;
+mod inner;
 mod integrate;
 pub mod materialize;
 mod moving;
@@ -48,6 +49,7 @@ mod worktree_list;
 pub use branch::{BranchName, InvalidBranchName, BRANCH_PREFIX};
 pub use check::{Check, OUTPUT_TAIL_BYTES};
 pub use git::{Git, GitError};
+pub use inner::{InnerRepository, OnlyThere};
 pub use integrate::{
     CheckResult, Integrated, IntegratedMany, IntegrationError, MergedCandidate, MergedWorktree,
     Verified,

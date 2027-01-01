@@ -572,13 +572,13 @@ pub(crate) fn rewind(yard: &Yard, name: &str, to: u32) -> Result<Rewound, Error>
                 "{name} has not started, so it has no checkpoints"
             )))
         }
-        BranchStatus::Merged { target, .. } => {
-            return Err(Error::Denied(format!(
-                "{name} was merged into {target}; rewinding it would leave the merge behind. \
-                 Fork it at the checkpoint instead"
-            )))
-        }
         _ => {}
+    }
+    if let Some(target) = crate::ops::merged_into(&store, &record)? {
+        return Err(Error::Denied(format!(
+            "{name} was merged into {target}; rewinding it would leave the merge behind. \
+             Fork it at the checkpoint instead"
+        )));
     }
     let events = record::read(&store, name)?;
     let list = recorded(&events);

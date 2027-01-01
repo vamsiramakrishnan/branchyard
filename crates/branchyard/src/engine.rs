@@ -3104,7 +3104,11 @@ pub(crate) fn conclude(
             },
             _ => BranchStatus::Failed { reason: error },
         };
-        // `git` may have failed after the commit, which is on the branch then.
+    }
+    // The branch may hold more than that. `git` may have failed after the
+    // commit, and one with the files it started from may have taken back what
+    // was merged, which is then left to merge.
+    if snapshot_failed || info.candidate.is_none() {
         let along = branchyard_support::best_effort(
             "see what the turn committed",
             crate::candidate::along(yard, record),

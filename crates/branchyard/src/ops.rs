@@ -71,9 +71,17 @@ pub(crate) fn hold(yard: &Yard, name: &str) -> Result<(Record, Lease), Error> {
     }
 }
 
-/// [`hold`] for a step that ends the branch, whatever its git branch holds
-/// and even when git cannot tell: its record comes as it is stored.
-fn hold_to_end(yard: &Yard, name: &str) -> Result<(Record, Lease), Error> {
+/// [`hold`] for a step that takes nothing from the git branch: where git
+/// cannot tell what that holds, the record comes as it is stored.
+pub(crate) fn hold_anyway(yard: &Yard, name: &str) -> Result<(Record, Lease), Error> {
+    match hold(yard, name) {
+        Err(Error::Git(_)) => hold_as_stored(yard, name),
+        held => held,
+    }
+}
+
+/// [`hold`] without a look at what the git branch holds.
+fn hold_as_stored(yard: &Yard, name: &str) -> Result<(Record, Lease), Error> {
     recover::stale(yard, name)?;
     match yard.store().hold(name)? {
         (record, Taken::Granted(lease)) => Ok((record, lease)),
@@ -119,13 +127,27 @@ fn exclude(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn merge(yard: &Yard, name: &str, target: &str) -> Result<Merged, Error> {
+/// Merge what `name` offers into `target`, and nothing when that is not
+/// `offered`, if given.
+pub(crate) fn merge(
+    yard: &Yard,
+    name: &str,
+    offered: Option<&str>,
+    target: &str,
+) -> Result<Merged, Error> {
     let store = yard.store();
     let (mut record, lease) = hold(yard, name)?;
     let fence = lease.fence().clone();
     let Some(candidate) = record.info.candidate.clone() else {
         return Err(Error::NoCandidate(name.to_owned()));
     };
+    if let Some(offered) = offered.filter(|offered| *offered != candidate.commit) {
+        return Err(Error::StaleCandidate {
+            branch: name.to_owned(),
+            expected: offered.to_owned(),
+            actual: candidate.commit,
+        });
+    }
     let branch = names::validate(name)?;
     // After whoever else in this process integrates into it, so that this
     // starts from what they leave.
@@ -192,14 +214,14 @@ pub(crate) fn merge(yard: &Yard, name: &str, target: &str) -> Result<Merged, Err
 }
 
 /// Set a settled branch aside: it ends `discarded` with `reason`, keeps its
-/// record, worktree and cost, runs no more turns and is never merged, and
-/// what waits for it is blocked. A branch still `waiting` for its
-/// prerequisites never starts. Refused while a turn runs, while it waits
-/// on its children, and once merged;
-/// discarding a discarded branch again changes nothing.
+/// record, worktree and cost and runs no more turns. Nothing merges it by
+/// itself (a merge that names it does), and what waits for it is blocked. A
+/// branch still `waiting` for its prerequisites never starts. Refused while a
+/// turn runs, while it waits on its children, and once merged; discarding a
+/// discarded branch again changes nothing.
 pub(crate) fn discard(yard: &Yard, name: &str, reason: &str) -> Result<BranchInfo, Error> {
     let store = yard.store();
-    let (mut record, lease) = hold(yard, name)?;
+    let (mut record, lease) = hold_anyway(yard, name)?;
     match &record.info.status {
         BranchStatus::Running => return Err(Error::Running(name.to_owned())),
         BranchStatus::Merged { target, .. } => {
@@ -235,23 +257,22 @@ pub(crate) fn discard(yard: &Yard, name: &str, reason: &str) -> Result<BranchInf
     Ok(record.info)
 }
 
-/// Whether `record` is merged into `target`, whose head is `head`: it says
-/// so, and the target still has that merge.
+/// Whether `record`, as [`hold`] gives it, is merged into `target`, whose
+/// head is `head`: it says so, and the target still has what it offers.
+/// Someone may have merged more of it with plain git since the merge that
+/// its status names, so that one alone does not tell.
 pub(crate) fn is_merged(yard: &Yard, record: &Record, target: &str, head: &str) -> bool {
-    match &record.info.status {
-        BranchStatus::Merged {
-            target: into,
-            commit,
-        } => into == target && still_in(yard, commit, head),
-        _ => false,
-    }
+    let info = &record.info;
+    let into = matches!(&info.status, BranchStatus::Merged { target: into, .. } if into == target);
+    let offered = info.candidate.as_ref();
+    into && offered.is_some_and(|candidate| still_in(yard, &candidate.commit, head))
 }
 
-/// Whether the history of `head` has `merge`, which brought a branch into
+/// Whether the history of `head` has `commit`, which a merge brought into
 /// it. Someone may have taken it out again since, with `git reset` or by
 /// rewinding the branch. One that git does not know any more is not in it.
-pub(crate) fn still_in(yard: &Yard, merge: &str, head: &str) -> bool {
-    let has = git::test(&yard.root, &["merge-base", "--is-ancestor", merge, head]);
+pub(crate) fn still_in(yard: &Yard, commit: &str, head: &str) -> bool {
+    let has = git::test(&yard.root, &["merge-base", "--is-ancestor", commit, head]);
     has.unwrap_or(false)
 }
 
@@ -447,7 +468,7 @@ pub(crate) fn remove_noting(
     note: Option<Activity>,
 ) -> Result<Option<crate::WorkspaceReport>, Error> {
     let store = yard.store();
-    let (record, lease) = hold_to_end(yard, name)?;
+    let (record, lease) = hold_as_stored(yard, name)?;
     // Journaled so a removal cut short says so; repeating it finishes it.
     store
         .backend()
@@ -465,7 +486,7 @@ pub(crate) fn remove_noting(
     for activity in crate::snapshots::release_all(yard, &record) {
         recorder.record(activity)?;
     }
-    let merged = was_merged(&store, &record)?;
+    let merged = merged_into(&store, &record)?.is_some();
     let branch = names::validate(name)?;
     // Links into a prepared environment go first, and only links: what
     // they point at is shared.
@@ -508,19 +529,20 @@ pub(crate) fn remove_noting(
     Ok(teardown)
 }
 
-/// Whether the work of `record`'s last turn was merged. Commits made by hand
-/// since then make the branch `ready` again, and are on its git branch alone.
-fn was_merged(store: &Store, record: &Record) -> Result<bool, Error> {
-    if matches!(record.info.status, BranchStatus::Merged { .. }) {
-        return Ok(true);
+/// Where the work of `record`'s last turn was merged, if it was. Commits made
+/// by hand since then make the branch `ready` again, and are on its git
+/// branch alone.
+pub(crate) fn merged_into(store: &Store, record: &Record) -> Result<Option<String>, Error> {
+    if let BranchStatus::Merged { target, .. } = &record.info.status {
+        return Ok(Some(target.clone()));
     }
     let events = crate::record::read(store, &record.info.name)?;
     let last = events.iter().rev().find_map(|event| match &event.activity {
-        Activity::Status(BranchStatus::Merged { .. }) => Some(true),
-        Activity::Status(BranchStatus::Running) => Some(false),
+        Activity::Status(BranchStatus::Merged { target, .. }) => Some(Some(target.clone())),
+        Activity::Status(BranchStatus::Running) => Some(None),
         _ => None,
     });
-    Ok(last == Some(true))
+    Ok(last.flatten())
 }
 
 /// Remove the credentials provisioning wrote in the branch's private home,

@@ -90,9 +90,9 @@ fn judge(trial: &Trial) -> Result<(), String> {
     // right by the look for what nobody committed, and not taken for that.
     let lead = yard.branch(NAME).map_err(|e| format!("inspect: {e}"))?;
     let left = lead
-        .uncommitted()
-        .map_err(|e| format!("uncommitted: {e}"))?;
-    check(left.is_empty(), || format!("nobody committed {left:?}"))?;
+        .left_behind()
+        .map_err(|e| format!("left behind: {e}"))?;
+    check(left.is_empty(), || format!("only the folder has {left:?}"))?;
     let folder = lead.info().worktree.display().to_string();
     let behind = trial.git(&["-C", &folder, "status", "--porcelain"]);
     check(behind.is_empty(), || format!("the lead's folder: {behind}"))?;

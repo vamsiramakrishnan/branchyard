@@ -24,6 +24,7 @@ use branchyard_support::{best_effort, best_effort_once};
 use branchyard_workspace::BRANCH_PREFIX;
 
 use crate::state::{Amended, Ending, Lease, Record};
+use crate::wake::is_parked;
 use crate::{git, Activity, BranchStatus, CandidateInfo, Error, Yard};
 
 /// What a branch that started from `base` offers with its git branch at
@@ -63,9 +64,9 @@ fn follows(status: &BranchStatus) -> bool {
         BranchStatus::Running => false,
         // It has no git branch yet.
         BranchStatus::Waiting | BranchStatus::Blocked { .. } => false,
-        // It offers nothing any more.
-        BranchStatus::Discarded { .. } => false,
-        BranchStatus::Ready
+        // Nothing lands it, but whoever names it may merge it after all.
+        BranchStatus::Discarded { .. }
+        | BranchStatus::Ready
         | BranchStatus::NoChanges
         | BranchStatus::WaitingOnChildren
         | BranchStatus::AwaitingPlanApproval
@@ -85,6 +86,39 @@ fn recorded(record: &Record) -> &str {
     }
 }
 
+/// What `record` settles to: while it waits on its children, what it ends as
+/// if nothing wakes it. A merge ends its waiting, and what it waited with
+/// stays in the record.
+fn settles(record: &mut Record) -> &mut BranchStatus {
+    match record.parked.as_mut() {
+        Some(parked) if is_parked(&record.info.status) => &mut parked.ended,
+        _ => &mut record.info.status,
+    }
+}
+
+/// Whether the local branch `target` has `commit`.
+fn has(root: &Path, target: &str, commit: &str) -> Result<bool, Error> {
+    match git::local_branch(root, target)? {
+        Some(there) => git::test(root, &["merge-base", "--is-ancestor", commit, &there]),
+        None => Ok(false),
+    }
+}
+
+/// Whether `record`'s branch, at `head` with the files that it started from,
+/// has something to merge all the same: its work was merged, and it has taken
+/// that back since, which the target does not know.
+fn takes_back(yard: &Yard, record: &Record, head: &str) -> Result<bool, Error> {
+    let events = crate::record::read(&yard.store(), &record.info.name)?;
+    let merged = events.iter().rev().find_map(|event| match &event.activity {
+        Activity::Status(BranchStatus::Merged { target, .. }) => Some(target),
+        _ => None,
+    });
+    match merged {
+        Some(target) => Ok(!has(yard.root(), target, head)?),
+        None => Ok(false),
+    }
+}
+
 /// `record` as it should be stored, when its git branch is elsewhere than it
 /// says; `None` when it is there, or when the status does not go by it.
 pub(crate) fn along(yard: &Yard, record: &Record) -> Result<Option<Along>, Error> {
@@ -100,30 +134,25 @@ pub(crate) fn along(yard: &Yard, record: &Record) -> Result<Option<Along>, Error
         return Ok(None);
     }
     let root = yard.root();
-    // Brought up to where it was merged, it has nothing new for that, and
-    // stays merged; but what it holds may go elsewhere.
-    let still = match &info.status {
-        BranchStatus::Merged { target, .. } => {
-            let has =
-                |there: &String| git::test(root, &["merge-base", "--is-ancestor", &head, there]);
-            let there = git::local_branch(root, target)?;
-            there.as_ref().map(has).transpose()? == Some(true)
-        }
-        _ => false,
-    };
-    let candidate = of(root, &info.base, &head)?;
+    let mut candidate = of(root, &info.base, &head)?;
+    if candidate.is_none() && takes_back(yard, record, &head)? {
+        candidate = Some(CandidateInfo {
+            commit: head.clone(),
+            files_changed: 0,
+            insertions: 0,
+            deletions: 0,
+        });
+    }
     if candidate.is_none() && info.candidate.is_none() {
         return Ok(None);
     }
     let was = info.status.clone();
     let mut record = record.clone();
-    // While it waits on its children: what it settles to if it is not woken.
-    let settles = match record.parked.as_mut() {
-        Some(parked) => &mut parked.ended,
-        None => &mut record.info.status,
-    };
-    match (&candidate, &settles) {
-        (_, BranchStatus::Merged { .. }) if still => {}
+    let settles = settles(&mut record);
+    match (&candidate, &*settles) {
+        // Brought up to where it was merged, it has nothing new for that, and
+        // stays merged; but what it holds may go elsewhere.
+        (_, BranchStatus::Merged { target, .. }) if has(root, target, &head)? => {}
         (Some(_), BranchStatus::NoChanges | BranchStatus::Merged { .. }) => {
             *settles = BranchStatus::Ready;
         }
@@ -199,7 +228,7 @@ pub(crate) fn moved(yard: &Yard, target: &str) {
     match current(yard, name) {
         Err(Error::UnknownBranch(_)) => {}
         brought => {
-            best_effort(&along_with(name), brought);
+            best_effort_once(&along_with(name), brought);
         }
     }
 }

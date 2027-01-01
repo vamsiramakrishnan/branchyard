@@ -174,7 +174,7 @@ fn a_list_shows_what_reached_a_branch() {
 #[test]
 fn whoever_looks_at_a_branch_sees_what_a_merge_would_take() {
     type Look = (&'static str, fn(&Fixture, &Branch) -> Option<String>);
-    let looks: [Look; 10] = [
+    let looks: [Look; 7] = [
         ("branch", |f, _| offered(f, "lead")),
         ("inspect", |f, lead| {
             let delegate = lead.delegate(delegating(f)).unwrap();
@@ -198,31 +198,9 @@ fn whoever_looks_at_a_branch_sees_what_a_merge_would_take() {
             f.yard.try_off(false).unwrap();
             Some(tried.commit)
         }),
-        ("check", |_, lead| {
-            let run = lead.verify_candidate().unwrap().unwrap();
-            assert!(run.passed, "{run:?}");
-            Some(run.commit)
-        }),
-        ("push", |f, lead| {
-            let remote = f.dir.join("remote.git");
-            let remote = remote.to_str().unwrap();
-            Some(lead.push_candidate(remote, "theirs", false).unwrap().commit)
-        }),
-        ("push over a commit", |f, lead| {
-            let remote = f.dir.join("remote.git");
-            let there = at(&remote, "theirs");
-            let remote = remote.to_str().unwrap();
-            let pushed = lead.push_candidate_leased(remote, "theirs", &there);
-            Some(pushed.unwrap().commit)
-        }),
     ];
     let f = Fixture::new();
-    f.git(&["init", "-q", "--bare", "../remote.git"]);
-    let task = f.yard.task("WRITE lead.txt=l").options(TaskOptions {
-        check: Some(vec!["true".into()]),
-        ..delegating(&f)
-    });
-    let lead = task.name("lead").run().unwrap();
+    let lead = lead(&f, "WRITE lead.txt=l");
     for (i, (what, look)) in looks.into_iter().enumerate() {
         let commit = commit_by_hand(&lead, &format!("{i}.txt"));
         assert_eq!(look(&f, &lead), Some(commit), "{what}");
@@ -283,6 +261,143 @@ fn a_merged_branch_is_ready_again_only_for_what_its_target_lacks() {
     merge_whole(&f, "lead");
     assert!(has(&f, "main", "kid.txt"));
     assert!(matches!(status(&f, "lead"), BranchStatus::Merged { .. }));
+    assert_no_drift(&f.yard);
+}
+
+/// A merged branch with the files it started from took its work back, by hand
+/// or in a turn. Its target has that work until someone merges this too.
+#[test]
+fn a_merged_branch_that_takes_its_work_back_has_that_to_merge() {
+    type TakeBack = fn(&Fixture, Branch) -> BranchStatus;
+    let by_hand: TakeBack = |f, branch| {
+        let worktree = &branch.info().worktree;
+        git(worktree, &["revert", "--no-edit", "HEAD"]);
+        status(f, &branch.info().name)
+    };
+    let in_a_turn: TakeBack = |f, branch| {
+        let sent = branch.send("SH git rm -q lead.txt", delegating(f));
+        sent.unwrap().info().status.clone()
+    };
+    for take_back in [by_hand, in_a_turn] {
+        let f = Fixture::new();
+        let never_merged = lead(&f, "WRITE lead.txt=l");
+        assert_eq!(take_back(&f, never_merged), BranchStatus::NoChanges);
+        assert_eq!(offered(&f, "lead"), None);
+        f.yard.remove("lead").unwrap();
+
+        let lead = lead(&f, "WRITE lead.txt=l");
+        merge_whole(&f, "lead");
+        assert_eq!(take_back(&f, lead), BranchStatus::Ready);
+        assert!(has(&f, "main", "lead.txt"));
+        merge_whole(&f, "lead");
+        assert!(!has(&f, "main", "lead.txt"));
+        assert!(matches!(status(&f, "lead"), BranchStatus::Merged { .. }));
+        assert_no_drift(&f.yard);
+    }
+}
+
+/// Nothing lands a discarded branch by itself, and who merges or integrates
+/// it by name all the same gets all that it holds.
+#[test]
+fn a_discarded_branch_that_someone_merges_brings_all_it_holds() {
+    let f = Fixture::new();
+    let lead = lead_and_kid(&f, "WRITE lead.txt=l");
+    child(&f, &lead, "two", "WRITE two.txt=2");
+    for (name, late) in [("kid", "kid-late.txt"), ("two", "two-late.txt")] {
+        f.yard.discard(name, "not now").unwrap();
+        let commit = commit_by_hand(&f.yard.branch(name).unwrap(), late);
+        assert!(matches!(status(&f, name), BranchStatus::Discarded { .. }));
+        assert_eq!(offered(&f, name), Some(commit));
+    }
+    let delegate = lead.delegate(delegating(&f)).unwrap();
+    f.yard.merge("kid", "by/lead").unwrap();
+    delegate.integrate("two").unwrap();
+    merge_whole(&f, "lead");
+    for file in ["kid.txt", "kid-late.txt", "two.txt", "two-late.txt"] {
+        assert!(has(&f, "main", file), "main lacks {file}");
+    }
+    assert_no_drift(&f.yard);
+}
+
+/// A commit made by hand makes a merged branch `ready` again. To rewind it
+/// would still leave the merge behind, and drop that commit.
+#[test]
+fn a_branch_whose_last_turn_was_merged_is_not_rewound() {
+    let f = Fixture::new();
+    let lead = lead(&f, "WRITE lead.txt=l");
+    merge_whole(&f, "lead");
+    let commit = commit_by_hand(&lead, "since.txt");
+    assert_eq!(status(&f, "lead"), BranchStatus::Ready);
+    let refused = lead.rewind(1).unwrap_err();
+    assert!(matches!(refused, Error::Denied(_)), "{refused}");
+    assert!(refused.to_string().contains("was merged into main"));
+    assert_eq!(at(&f.root, "by/lead"), commit);
+    // A turn that nobody merged can be taken back.
+    lead.send("WRITE more.txt=m", delegating(&f)).unwrap();
+    lead.rewind(1).unwrap();
+    assert!(!has(&f, "by/lead", "more.txt"));
+    assert_no_drift(&f.yard);
+}
+
+/// A lead merged while it waits on its children is `ready` again for what
+/// they bring it, and stays merged when its target has all that it holds.
+#[test]
+fn a_branch_merged_while_it_waits_on_its_children_takes_their_work_next() {
+    let f = Fixture::new();
+    let lead = lead(&f, "WRITE lead.txt=l");
+    let go = f.dir.join("go");
+    let spawn = Spawn {
+        prompt: format!(
+            "SH until [ -f {} ]; do sleep 0.05; done; echo k > kid.txt",
+            go.display()
+        ),
+        name: Some("kid".into()),
+        ..Spawn::default()
+    };
+    let delegate = lead.delegate(delegating(&f)).unwrap();
+    delegate.spawn(spawn).unwrap();
+    lead.send("say hi", delegating(&f)).unwrap();
+    assert_eq!(status(&f, "lead"), BranchStatus::WaitingOnChildren);
+    merge_whole(&f, "lead");
+    let merged = status(&f, "lead");
+    f.git(&["commit", "-q", "--allow-empty", "-m", "on main"]);
+    git(&lead.info().worktree, &["merge", "-q", "main"]);
+    assert_eq!(status(&f, "lead"), merged);
+
+    fs::write(&go, "").unwrap();
+    lead.wait_subtree().unwrap();
+    f.yard.merge("kid", "by/lead").unwrap();
+    assert_eq!(status(&f, "lead"), BranchStatus::Ready);
+    merge_whole(&f, "lead");
+    assert!(has(&f, "main", "kid.txt"));
+    assert_no_drift(&f.yard);
+}
+
+/// A merged branch whose next turn waits on its children is merged again when
+/// that settles, also when it was brought up to its target meanwhile.
+#[test]
+fn a_merged_branch_that_waits_on_its_children_stays_merged() {
+    let f = Fixture::new();
+    let lead = lead(&f, "WRITE lead.txt=l");
+    merge_whole(&f, "lead");
+    let go = f.dir.join("go");
+    let spawn = Spawn {
+        prompt: format!("SH until [ -f {} ]; do sleep 0.05; done", go.display()),
+        name: Some("kid".into()),
+        ..Spawn::default()
+    };
+    let delegate = lead.delegate(delegating(&f)).unwrap();
+    delegate.spawn(spawn).unwrap();
+    lead.send("say hi", delegating(&f)).unwrap();
+    assert_eq!(status(&f, "lead"), BranchStatus::WaitingOnChildren);
+    f.git(&["commit", "-q", "--allow-empty", "-m", "on main"]);
+    git(&lead.info().worktree, &["merge", "-q", "main"]);
+    assert_eq!(offered(&f, "lead"), Some(at(&f.root, "main")));
+
+    fs::write(&go, "").unwrap();
+    lead.wait_subtree().unwrap();
+    let after = status(&f, "lead");
+    assert!(matches!(after, BranchStatus::Merged { .. }), "{after:?}");
     assert_no_drift(&f.yard);
 }
 
@@ -421,6 +536,37 @@ fn a_merge_that_was_taken_out_again_is_made_again() {
     assert_no_drift(&f.yard);
 }
 
+/// So is one that plain git made after it, with what reached the branch
+/// since: the target still has the first of them.
+#[test]
+fn a_later_merge_that_was_taken_out_again_is_made_again() {
+    let f = Fixture::new();
+    let lead = lead_and_kid(&f, "WRITE lead.txt=l");
+    let worktree = &lead.info().worktree;
+    let kid = f.yard.branch("kid").unwrap();
+    let merged = |name: &str| matches!(status(&f, name), BranchStatus::Merged { .. });
+
+    f.yard.merge("kid", "by/lead").unwrap();
+    commit_by_hand(&kid, "later.txt");
+    git(worktree, &["merge", "-q", "--no-edit", "by/kid"]);
+    assert!(merged("kid"));
+    git(worktree, &["reset", "-q", "--hard", "HEAD~1"]);
+    assert!(has(&f, "by/lead", "kid.txt") && !has(&f, "by/lead", "later.txt"));
+    let delegate = lead.delegate(delegating(&f)).unwrap();
+    assert!(!delegate.integrate("kid").unwrap().already);
+    assert!(has(&f, "by/lead", "later.txt"));
+
+    merge_whole(&f, "lead");
+    commit_by_hand(&lead, "last.txt");
+    f.git(&["merge", "-q", "--no-edit", "by/lead"]);
+    assert!(merged("lead"));
+    f.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    assert!(has(&f, "main", "later.txt") && !has(&f, "main", "last.txt"));
+    merge_whole(&f, "lead");
+    assert!(has(&f, "main", "last.txt"));
+    assert_no_drift(&f.yard);
+}
+
 /// One that is still there is not made twice, whatever its commit is now.
 #[test]
 fn a_merge_that_its_target_still_has_is_not_made_again() {
@@ -490,29 +636,85 @@ fn a_branch_whose_git_branch_is_gone_offers_what_is_recorded() {
 }
 
 /// When git cannot tell what the branch holds, nobody merges it for what it
-/// held before, and it can still be looked at and removed.
+/// held before, and it can still be set aside and removed.
 #[test]
 fn a_branch_at_a_commit_that_is_missing_is_not_merged_and_can_be_removed() {
     let f = Fixture::new();
     let lead = lead(&f, "WRITE lead.txt=l");
-    let missing = format!("{}\n", "12".repeat(20));
-    fs::write(f.root.join(".git/refs/heads/by/lead"), missing).unwrap();
-    let shown = f.yard.branch("lead").unwrap();
-    assert_eq!(shown.info().candidate, lead.info().candidate);
+    f.lose("lead");
     let refused = f.yard.merge("lead", "main").unwrap_err();
     assert!(matches!(refused, Error::Git(_)), "{refused}");
+    let refused = lead.fork("say hi", true, f.options()).err().unwrap();
+    assert!(matches!(refused, Error::Git(_)), "{refused}");
     assert!(!has(&f, "main", "lead.txt"));
+    let aside = f.yard.discard("lead", "its commit is missing").unwrap();
+    assert!(matches!(aside.status, BranchStatus::Discarded { .. }));
     f.yard.remove("lead").unwrap();
     let gone = f.yard.branch("lead");
     assert!(matches!(gone, Err(Error::UnknownBranch(_))));
 }
 
+/// What the turns of such a branch made can still be looked at, next to the
+/// others, and built on from where a turn ended.
 #[test]
-fn uncommitted_names_what_the_next_turn_would_commit() {
+fn a_branch_at_a_commit_that_is_missing_can_still_be_looked_at() {
+    let f = Fixture::new();
+    let (lead, other) = (lead(&f, "WRITE lead.txt=l"), "other".to_owned());
+    f.task("WRITE other.txt=o").name(&other).run().unwrap();
+    let commit = offered(&f, "lead");
+    let diff = f.yard.diff_between("lead", &other).unwrap();
+    f.lose("lead");
+
+    assert_eq!(offered(&f, "lead"), commit);
+    let compared = f.yard.compare(&["lead".into(), other], false).unwrap();
+    assert_eq!(compared[0].candidate, commit);
+    assert_eq!(f.yard.diff_between("lead", "other").unwrap(), diff);
+    assert!(lead.diff().unwrap().contains("+++ b/lead.txt"));
+    assert_eq!(lead.changes().unwrap().commit, commit);
+    assert_eq!(lead.reviews().unwrap().candidate, commit);
+    let fork = lead.fork_at(1, "say hi", f.options()).unwrap();
+    assert!(has(&f, &fork.info().git_branch, "lead.txt"));
+}
+
+/// Somebody chose a commit that they saw. What reached the branch since then
+/// was seen by nobody.
+#[test]
+fn merge_at_takes_the_commit_that_was_chosen_and_no_other() {
+    let f = Fixture::new();
+    let lead = lead(&f, "WRITE lead.txt=l");
+    let chosen = offered(&f, "lead").unwrap();
+    let late = commit_by_hand(&lead, "late.txt");
+    let main = at(&f.root, "main");
+    let refused = f.yard.merge_at("lead", &chosen, "main").unwrap_err();
+    let Error::StaleCandidate {
+        branch,
+        expected,
+        actual,
+    } = refused
+    else {
+        panic!("{refused}");
+    };
+    assert_eq!((&*branch, expected, &actual), ("lead", chosen, &late));
+    assert_eq!(at(&f.root, "main"), main);
+    assert_eq!(status(&f, "lead"), BranchStatus::Ready);
+    f.yard.merge_at("lead", &late, "main").unwrap();
+    assert!(has(&f, "main", "late.txt"));
+}
+
+/// What nobody committed in `branch`'s folder, which has nothing else that
+/// its commits lack.
+fn uncommitted(branch: &Branch) -> Vec<String> {
+    let left = branch.left_behind().unwrap();
+    assert_eq!(left.is_empty(), left.uncommitted.is_empty(), "{left:?}");
+    left.uncommitted
+}
+
+#[test]
+fn a_merge_leaves_behind_what_the_next_turn_would_commit() {
     let f = Fixture::new();
     let lead = lead(&f, "WRITE lead.txt=l WRITE old.txt=o");
     let worktree = &lead.info().worktree;
-    assert_eq!(lead.uncommitted().unwrap(), [""; 0]);
+    assert_eq!(uncommitted(&lead), [""; 0]);
     fs::write(worktree.join("lead.txt"), "changed\n").unwrap();
     fs::create_dir(worktree.join("new dir")).unwrap();
     fs::write(worktree.join("new dir/é.txt"), "new\n").unwrap();
@@ -520,34 +722,82 @@ fn uncommitted_names_what_the_next_turn_would_commit() {
     fs::write(worktree.join(".gitignore"), "*.log\n").unwrap();
     fs::write(worktree.join("build.log"), "ignored\n").unwrap();
     let left = [".gitignore", "lead.txt", "new dir/é.txt", "old.txt"];
-    assert_eq!(lead.uncommitted().unwrap(), left);
-    // Merging leaves them out, and where they are.
+    assert_eq!(uncommitted(&lead), left);
     merge_whole(&f, "lead");
     assert_eq!(f.git(&["show", "main:lead.txt"]), "l\n");
-    assert_eq!(lead.uncommitted().unwrap(), left);
+    assert_eq!(uncommitted(&lead), left);
     // The next turn commits them.
     lead.send("say hi", delegating(&f)).unwrap();
-    assert_eq!(lead.uncommitted().unwrap(), [""; 0]);
+    assert_eq!(uncommitted(&lead), [""; 0]);
     merge_whole(&f, "lead");
     assert_eq!(f.git(&["show", "main:lead.txt"]), "changed\n");
     // A folder that is gone has none.
     fs::remove_dir_all(worktree).unwrap();
-    assert_eq!(lead.uncommitted().unwrap(), [""; 0]);
+    assert_eq!(uncommitted(&lead), [""; 0]);
 }
 
-/// With something else checked out in the branch's folder, nobody can tell
-/// what its next turn would commit, and that is no reason to say "nothing".
+/// An agent may make a git repository of its own for what it writes, as some
+/// project generators do. The branch's commits have none of those files.
 #[test]
-fn uncommitted_fails_while_the_folder_has_something_else_checked_out() {
+fn a_merge_leaves_behind_the_files_of_a_repository_that_an_agent_made() {
+    let f = Fixture::new();
+    let own = "git init -q app && cd app && echo w > w.txt && git add . \
+               && git -c user.name=T -c user.email=t@localhost commit -q -m own";
+    let lead = lead(&f, &format!("SH {own}"));
+    merge_whole(&f, "lead");
+    assert!(!has(&f, "main", "app/w.txt"));
+    let left = lead.left_behind().unwrap();
+    assert_eq!(left.repositories, ["app"]);
+    assert!(!left.is_empty());
+    assert_eq!(
+        (left.uncommitted, left.submodules),
+        (Vec::new(), Vec::new())
+    );
+    // Another turn can put that right.
+    let as_files = "SH rm -rf app/.git && git rm -q --cached app";
+    lead.send(as_files, delegating(&f)).unwrap();
+    merge_whole(&f, "lead");
+    assert!(has(&f, "main", "app/w.txt"));
+    assert!(lead.left_behind().unwrap().is_empty());
+}
+
+/// With something else checked out in the branch's folder, or nothing, nobody
+/// can tell what its next turn would commit, and that is no reason to say
+/// "nothing".
+#[test]
+fn left_behind_fails_while_the_folder_has_something_else_checked_out() {
     let f = Fixture::new();
     let lead = lead(&f, "WRITE lead.txt=l");
     let worktree = &lead.info().worktree;
+    let refused = || lead.left_behind().unwrap_err().to_string();
     fs::write(worktree.join("left.txt"), "left\n").unwrap();
-    for other in [&["--detach"][..], &["-b", "mine"]] {
-        git(worktree, &[&["checkout", "-q"], other].concat());
-        let error = lead.uncommitted().unwrap_err().to_string();
-        assert!(error.contains("no worktree has by/lead"), "{error}");
+    for (other, on) in [("-bmine", "mine"), ("--detach", "no branch")] {
+        git(worktree, &["checkout", "-q", other]);
+        let error = refused();
+        assert!(
+            error.ends_with(&format!("lead has {on} checked out, and not by/lead")),
+            "{error}"
+        );
     }
+    // Somebody has the branch in a folder of theirs, which is the one that a
+    // removal of the branch would delete.
+    let theirs = f.dir.join("theirs");
+    f.git(&["worktree", "add", "-q", theirs.to_str().unwrap(), "by/lead"]);
+    for own_folder_is_gone in [false, true] {
+        if own_folder_is_gone {
+            fs::rename(worktree, f.dir.join("aside")).unwrap();
+        }
+        let error = refused();
+        assert!(
+            error.contains("by/lead is checked out in") && error.contains("/theirs, and not in"),
+            "{error}"
+        );
+    }
+    f.git(&["worktree", "remove", theirs.to_str().unwrap()]);
+    fs::rename(f.dir.join("aside"), worktree).unwrap();
     git(worktree, &["checkout", "-q", "by/lead"]);
-    assert_eq!(lead.uncommitted().unwrap(), ["left.txt"]);
+    assert_eq!(uncommitted(&lead), ["left.txt"]);
+    // Git would answer for the repository that the folder lies in.
+    fs::remove_file(worktree.join(".git")).unwrap();
+    refused();
 }

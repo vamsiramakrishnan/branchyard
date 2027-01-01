@@ -405,6 +405,27 @@ fn a_lead_that_stopped_goes_on_and_still_knows_which_piece_is_half_done() {
     }
 }
 
+/// Once a piece is joined, its work is in the lead's branch, whatever becomes
+/// of its own.
+#[test]
+fn a_piece_that_git_lost_after_it_was_joined_stops_nobody() {
+    let f = Fixture::new();
+    let pieces = r#"[
+      {"name": "service", "prompt": "WRITE service.txt=service"},
+      {"name": "button", "prompt": "LIMIT WRITE button.txt=half"}]"#;
+    let opts = options(&f, &plan(pieces), "", "EXIT");
+    f.yard
+        .plan_split(spec("grep whole button.txt"), &opts)
+        .unwrap();
+    assert!(!f.yard.run_split("export", &opts).unwrap().done);
+    f.lose("export-service");
+    let opts = options(&f, &plan(pieces), "", "WRITE button.txt=whole");
+    let report = f.yard.run_split("export", &opts).unwrap();
+    assert!(report.done, "{report:?}");
+    assert!(report.pieces[0].joined, "{report:?}");
+    assert_eq!(on(&f, "export", "service.txt"), "service\n");
+}
+
 #[test]
 fn a_piece_that_finished_later_is_no_longer_a_half_done_one() {
     let f = Fixture::new();

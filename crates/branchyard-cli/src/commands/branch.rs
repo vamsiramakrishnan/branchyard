@@ -1,6 +1,7 @@
 //! Looking at and finishing branches: `by ls`, `show`, `diff`, `log`, `merge` and `rm`.
 
 use super::*;
+use branchyard::LeftBehind;
 
 /// Explain one recorded branch without re-running its harness or contacting a provider.
 pub fn explain(target: &Target, name: &str, as_json: bool) -> Outcome {
@@ -804,77 +805,150 @@ impl<'a> Following<'a> {
     }
 }
 
-/// [`merge`] without removing, and locally without printing, for a command
-/// whose stdout is JSON (`by compare --pick --json`, `by judge --pick
-/// --json`). Remotely the server's merge line is still printed.
-pub fn merge_quietly(target: &Target, branch: &str, into: Option<&str>) -> Outcome {
+/// Merge `branch`, which `by compare --pick` or `by judge --pick` judged at
+/// `commit`, unless it holds something else by now. With `quietly`, for a
+/// command whose stdout is JSON, it prints nothing but, remotely, the server's
+/// line.
+pub fn merge_judged(
+    target: &Target,
+    branch: &str,
+    commit: &str,
+    into: Option<&str>,
+    quietly: bool,
+) -> Outcome {
+    let failed = |error| Failure::from(crate::errors::sdk(&error, Some(branch)));
     if let Target::Remote(remote) = target {
-        return remote::merge(remote, branch, into).map(drop);
+        // A server merges what the branch holds when it gets to it.
+        let now = remote.repo.branch(branch)?.candidate;
+        if let Some(now) = now.filter(|now| now.commit != commit) {
+            return Err(failed(branchyard::Error::StaleCandidate {
+                branch: branch.to_owned(),
+                expected: commit.to_owned(),
+                actual: now.commit,
+            }));
+        }
+        return match quietly {
+            true => remote::merge(remote, branch, into).map(drop),
+            false => merge_as(target, branch, into, false, false),
+        };
     }
     let yard = open()?;
     let target = match into {
         Some(target) => target.to_owned(),
         None => yard.current_branch()?.ok_or_else(detached_head)?,
     };
-    yard.merge(branch, &target)?;
+    let merged = yard.merge_at(branch, commit, &target).map_err(failed)?;
     let left_out = LeftOut::of(&yard, branch);
+    if !quietly {
+        print_merged(
+            &merged.branch,
+            &merged.target,
+            &merged.previous,
+            &merged.commit,
+            left_out.is_nothing(),
+        )?;
+    }
     left_out.say(&target, &merge_again(branch, into, false));
     Ok(())
 }
 
-pub fn merge(target: &Target, branch: &str, into: Option<&str>, remove: bool) -> Outcome {
-    merge_as(target, branch, into, remove, false)
-}
-
-/// What nobody committed in a branch's worktree, so that merging the branch
-/// left it out.
+/// What merging a branch left out: commits that reached it once the merge had
+/// begun, and what only its worktree has.
 #[derive(Default)]
 pub(crate) struct LeftOut {
     branch: String,
     worktree: PathBuf,
-    /// `None` when nobody could look for them.
-    paths: Option<Vec<String>>,
+    /// Whether there are such commits: the branch is `ready` again for them.
+    commits: bool,
+    /// What only the worktree has; `None` when nobody could look.
+    behind: Option<LeftBehind>,
 }
 
 impl LeftOut {
-    /// How many of the paths it names.
-    const NAMED: usize = 5;
-
     /// What it is for `branch`, just merged. A look that fails says so, and
     /// no more: the merge is done.
     pub(crate) fn of(yard: &Yard, branch: &str) -> LeftOut {
-        let found = yard.branch(branch).and_then(|branch| {
-            Ok(LeftOut {
-                branch: branch.info().name.clone(),
-                worktree: branch.info().worktree.clone(),
-                paths: Some(branch.uncommitted()?),
-            })
-        });
-        best_effort("look for changes that nobody committed", found).unwrap_or_default()
+        let look = "look for what the merge left out";
+        let mut left_out = LeftOut {
+            branch: branch.to_owned(),
+            ..LeftOut::default()
+        };
+        if let Some(branch) = best_effort(look, yard.branch(branch)) {
+            let info = branch.info();
+            left_out.worktree.clone_from(&info.worktree);
+            left_out.commits = info.status == BranchStatus::Ready;
+            left_out.behind = best_effort(look, branch.left_behind());
+        }
+        left_out
     }
 
-    /// Say that `target` lacks it, and that the command `again` takes it once
-    /// it is committed.
-    pub(crate) fn say(&self, target: &str, again: &str) {
-        let LeftOut {
-            branch, worktree, ..
-        } = self;
-        let paths = self.paths.as_deref().unwrap_or_default();
-        if paths.is_empty() {
-            return;
-        }
-        let named = paths[..paths.len().min(Self::NAMED)].join(", ");
-        let more = match paths.len().saturating_sub(Self::NAMED) {
-            0 => String::new(),
-            more => format!(" and {more} more"),
-        };
-        eprintln!(
-            "by: {branch}'s worktree has changes that nobody committed, so {target} lacks them: \
-             {named}{more}\n\
-             by: commit them in {}, then run `{again}` again",
-            worktree.display()
-        );
+    /// Whether the merge took all there is, as far as anyone can tell.
+    fn is_nothing(&self) -> bool {
+        !self.commits && self.behind.as_ref().is_some_and(LeftBehind::is_empty)
     }
+
+    /// Say what `target` lacks for it, and how it gets there: `again` is the
+    /// command that merges the branch once more.
+    pub(crate) fn say(&self, target: &str, again: &str) {
+        let branch = &self.branch;
+        if self.commits {
+            eprintln!(
+                "by: {branch} got commits while it was merged, so {target} lacks them: \
+                 run `{again}` again"
+            );
+        }
+        let Some(behind) = &self.behind else {
+            return;
+        };
+        let worktree = self.worktree.display();
+        if let Some(named) = some_of(&behind.uncommitted) {
+            eprintln!(
+                "by: {branch}'s worktree has changes that nobody committed, so {target} lacks \
+                 them: {named}\n\
+                 by: commit them in {worktree}, then run `{again}` again"
+            );
+        }
+        if let Some(named) = some_of(&behind.submodules) {
+            eprintln!(
+                "by: {branch}'s worktree has submodules with commits that nobody pushed, so \
+                 {target} lacks them: {named}\n\
+                 by: push them from {worktree}"
+            );
+        }
+        if let Some(named) = some_of(&behind.repositories) {
+            let ask = format!("commit the files in {named} here, not as a git repository");
+            eprintln!(
+                "by: {branch}'s worktree has files inside other git repositories, so {target} \
+                 lacks them: {named}\n\
+                 by: copy them from {worktree}, or run `by send {} {}` and then `{again}` again",
+                shell_quote(branch),
+                shell_quote(&ask)
+            );
+        }
+    }
+
+    /// Say that the branch stays for it, though it was to be removed.
+    fn say_kept(&self) {
+        let branch = &self.branch;
+        let with = match &self.behind {
+            Some(behind) if behind.is_empty() => return eprintln!("by: kept {branch}"),
+            Some(_) => "all of that",
+            None => "what it may have that nobody committed",
+        };
+        let name = shell_quote(branch);
+        eprintln!("by: kept {branch}; `by rm {name}` deletes it with {with}");
+    }
+}
+
+/// The first few of `paths`, and how many more there are; `None` for none.
+fn some_of(paths: &[String]) -> Option<String> {
+    const NAMED: usize = 5;
+    let (named, more) = paths.split_at(paths.len().min(NAMED));
+    let named = (!named.is_empty()).then(|| named.join(", "))?;
+    Some(match more.len() {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    })
 }
 
 /// The command that merges `branch` again as this one did.
@@ -890,10 +964,10 @@ fn merge_again(branch: &str, into: Option<&str>, remove: bool) -> String {
 }
 
 /// `by merge`, and with `json` the branch, what it merged into, the merge
-/// commit, the check's result (`null` for a branch with no check) and the
-/// uncommitted paths it left out (`null` when nobody could look for them) as
-/// one object. With `remove`, a branch that may have any is kept: they are
-/// nowhere else. A server removes as asked, and does not look.
+/// commit, the check's result (`null` for a branch with no check) and what
+/// the merge left out (`null` when nobody could look) as one object. With
+/// `remove`, a branch that the merge may have left something of is kept. A
+/// server removes as asked, and does not look.
 pub fn merge_as(
     target: &Target,
     branch: &str,
@@ -905,7 +979,7 @@ pub fn merge_as(
         Target::Remote(remote) => {
             let check = remote::inspect(remote, branch).ok().and_then(|i| i.check);
             match remote::merge(remote, branch, into) {
-                Ok(merged) => (merged, check, LeftOut::default()),
+                Ok(merged) => (merged, check, None),
                 Err(Failure::Remote(error)) => {
                     return emit_report(json, crate::errors::remote(&error, Some(branch)))
                 }
@@ -920,26 +994,20 @@ pub fn merge_as(
             };
             let check = check_of(&yard, branch);
             match yard.merge(branch, &into) {
-                Ok(merged) => (merged, check, LeftOut::of(&yard, branch)),
+                Ok(merged) => (merged, check, Some(LeftOut::of(&yard, branch))),
                 Err(error) => return fail_in(json, &error, Some(branch)),
             }
         }
     };
+    let whole = left_out.as_ref().is_none_or(LeftOut::is_nothing);
     let asked = remove;
-    let none_left = match target {
-        Target::Remote(_) => true,
-        Target::Local => left_out.paths.as_ref().is_some_and(Vec::is_empty),
-    };
-    let remove = asked && none_left;
+    let remove = asked && whole;
     let say_left_out = || {
-        left_out.say(&merged.target, &merge_again(branch, into, asked));
-        if asked && !none_left {
-            let which = match left_out.paths {
-                Some(_) => "those changes",
-                None => "what it may have that nobody committed",
-            };
-            let name = shell_quote(branch);
-            eprintln!("by: kept {branch}; `by rm {name}` deletes it with {which}");
+        if let Some(left_out) = &left_out {
+            left_out.say(&merged.target, &merge_again(branch, into, asked));
+            if asked && !whole {
+                left_out.say_kept();
+            }
         }
     };
     if json {
@@ -952,7 +1020,8 @@ pub fn merge_as(
             Some(command) => serde_json::json!({ "command": command, "result": "passed" }),
             None => serde_json::Value::Null,
         };
-        value["uncommitted"] = serde_json::json!(left_out.paths);
+        value["late_commits"] = serde_json::json!(left_out.as_ref().map(|left| left.commits));
+        value["left_behind"] = serde_json::json!(left_out.and_then(|left| left.behind));
         value["removed"] = serde_json::json!(remove);
         return print(&json::text(&value));
     }
@@ -961,7 +1030,7 @@ pub fn merge_as(
         &merged.target,
         &merged.previous,
         &merged.commit,
-        !asked,
+        !asked && whole,
     )?;
     say_left_out();
     if remove {

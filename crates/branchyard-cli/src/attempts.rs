@@ -527,24 +527,11 @@ pub fn compare(env: &Env, target: &Target, args: &CompareArgs) -> Outcome {
             .next("by compare BRANCH BRANCH..., or --fan NAME")
             .into());
     }
-    if let Some(pick) = &args.pick {
-        if let Some(attempt) = attempts.iter().find(|attempt| &attempt.branch == pick) {
-            check_git_pick(attempt)?;
-        }
-        if !attempts.iter().any(|a| &a.branch == pick) {
-            let names: Vec<&str> = attempts.iter().map(|a| a.branch.as_str()).collect();
-            return Err(crate::errors::Report::usage(format!(
-                "{pick} is not one of the compared attempts: {}",
-                names.join(", ")
-            ))
-            .next(format!(
-                "pick one of them: --pick {}",
-                names.first().copied().unwrap_or_default()
-            ))
-            .into());
-        }
-    }
-    if args.json && args.pick.is_none() {
+    let pick = match &args.pick {
+        Some(pick) => Some(picked(&attempts, pick)?),
+        None => None,
+    };
+    if args.json && pick.is_none() {
         return print(&json::text(
             &serde_json::to_value(&attempts).unwrap_or_default(),
         ));
@@ -552,7 +539,7 @@ pub fn compare(env: &Env, target: &Target, args: &CompareArgs) -> Outcome {
     if !args.json {
         print(&compare_table(&attempts, style(env)))?;
     }
-    let Some(pick) = &args.pick else {
+    let Some(pick) = pick else {
         return Ok(());
     };
     let names: Vec<String> = attempts.iter().map(|a| a.branch.clone()).collect();
@@ -560,15 +547,33 @@ pub fn compare(env: &Env, target: &Target, args: &CompareArgs) -> Outcome {
     if args.json {
         return print(&json::text(&json!({
             "attempts": attempts,
-            "picked": pick,
+            "picked": pick.branch,
             "removed": removed,
         })));
     }
     Ok(())
 }
 
+/// The one of `attempts` that `--pick` names.
+fn picked<'a>(attempts: &'a [Attempt], pick: &str) -> Result<&'a Attempt, Failure> {
+    let Some(attempt) = attempts.iter().find(|attempt| attempt.branch == pick) else {
+        let names: Vec<&str> = attempts.iter().map(|a| a.branch.as_str()).collect();
+        return Err(crate::errors::Report::usage(format!(
+            "{pick} is not one of the compared attempts: {}",
+            names.join(", ")
+        ))
+        .next(format!(
+            "pick one of them: --pick {}",
+            names.first().copied().unwrap_or_default()
+        ))
+        .into());
+    };
+    check_git_pick(attempt)?;
+    Ok(attempt)
+}
+
 /// Keep result selection separate from a Git merge and loser removal.
-pub(crate) fn check_git_pick(attempt: &Attempt) -> Result<(), Failure> {
+fn check_git_pick(attempt: &Attempt) -> Result<(), Failure> {
     if attempt.is_deliverable() {
         return Err(crate::errors::Report::new(
             "unsupported",
@@ -580,23 +585,29 @@ pub(crate) fn check_git_pick(attempt: &Attempt) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Merge `pick` through the validated merge `by merge` uses, then, with
-/// `--discard-others`, remove the rest of `names` after asking (or with
-/// `--yes`). Returns what was removed. `by compare --pick` and `by judge
-/// --pick` both end here.
+/// Merge `pick`, as it was judged, through the validated merge `by merge`
+/// uses, then, with `--discard-others`, remove the rest of `names` after
+/// asking (or with `--yes`). Returns what was removed. `by compare --pick` and
+/// `by judge --pick` both end here.
 pub fn pick_and_discard(
     env: &Env,
     target: &Target,
     names: &[String],
-    pick: &str,
+    pick: &Attempt,
     args: &CompareArgs,
 ) -> Result<Vec<String>, Failure> {
+    check_git_pick(pick)?;
+    let Attempt {
+        branch: pick,
+        candidate,
+        ..
+    } = pick;
+    let Some(judged) = candidate else {
+        return Err(branchyard::Error::NoCandidate(pick.clone()).into());
+    };
     // The existing validated merge: the pick's check runs on the exact
     // merge result, and the target moves only by compare-and-swap.
-    match args.json {
-        true => commands::merge_quietly(target, pick, args.into.as_deref())?,
-        false => commands::merge(target, pick, args.into.as_deref(), false)?,
-    }
+    commands::merge_judged(target, pick, judged, args.into.as_deref(), args.json)?;
     let others: Vec<&str> = names
         .iter()
         .map(String::as_str)

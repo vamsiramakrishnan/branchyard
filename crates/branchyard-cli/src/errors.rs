@@ -162,6 +162,7 @@ pub(crate) const KINDS: &[(&str, Exit)] = &[
     ("already_merged", Exit::Failed),
     ("no_candidate", Exit::Failed),
     ("invalid_candidate", Exit::Failed),
+    ("stale_candidate", Exit::Failed),
     ("no_plan", Exit::Failed),
     ("running", Exit::Failed),
     ("branch_busy", Exit::Failed),
@@ -435,6 +436,11 @@ pub(crate) fn sdk(error: &Error, branch: Option<&str>) -> Report {
         Error::GuardUnavailable { cause, reason } => guard_unavailable(cause.as_str(), reason),
         Error::StaleRevision { .. } => Report::new(error.kind(), error.to_string())
             .next("by graph (reads the current revision and state)"),
+        Error::StaleCandidate { branch, .. } if is_name(branch) => {
+            Report::new(error.kind(), error.to_string())
+                .next(format!("by diff {branch} (shows what it holds now)"))
+                .next("run this command again to judge that")
+        }
         Error::DirtyTarget(_) => Report::new(error.kind(), error.to_string())
             .next("commit or stash your changes on the target worktree, then retry"),
         Error::NoCandidate(name) if is_name(name) => Report::new(error.kind(), error.to_string())
@@ -1326,6 +1332,11 @@ mod tests {
                 target: "main".into(),
             },
             Error::InvalidCandidate("c".into()),
+            Error::StaleCandidate {
+                branch: "b".into(),
+                expected: "a".into(),
+                actual: "c".into(),
+            },
             Error::Denied("no".into()),
             Error::Usage("no".into()),
             Error::Running("b".into()),
@@ -1378,6 +1389,7 @@ mod tests {
                 | Error::DirtyTarget(_)
                 | Error::AlreadyMerged { .. }
                 | Error::InvalidCandidate(_)
+                | Error::StaleCandidate { .. }
                 | Error::Denied(_)
                 | Error::Usage(_)
                 | Error::Running(_)

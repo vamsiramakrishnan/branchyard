@@ -1742,7 +1742,11 @@ pub(crate) fn fork(
         ));
     }
     let store = yard.store();
-    let parent = crate::candidate::current(yard, name)?;
+    let parent = match at {
+        // That is there, wherever the branch is now.
+        Some(_) => crate::candidate::shown(yard, name)?,
+        None => crate::candidate::current(yard, name)?,
+    };
     crate::sandbox_delegation::check_fork(&parent)?;
     // At a checkpoint: its commit, and what the parent's events say of it.
     let checkpoint = match at {
