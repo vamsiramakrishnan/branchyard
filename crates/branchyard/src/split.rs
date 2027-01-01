@@ -1081,7 +1081,7 @@ fn join_left(yard: &Yard, spec: &SplitSpec, plan: &SplitPlan) -> Result<(), Erro
         if spec.taken_over.contains(&piece.name) {
             continue;
         }
-        let record = yard.store().read(&spec.branch_of(&piece.name))?;
+        let record = crate::candidate::current(yard, &spec.branch_of(&piece.name))?;
         let ended =
             crate::land::stopped(&record).is_some() || record.info.status == BranchStatus::Ready;
         if ended && record.info.candidate.is_some() {

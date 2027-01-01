@@ -1,13 +1,14 @@
 //! Repositories, branch workspaces, and candidates.
 
 use branchyard_support::best_effort;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::git::{self, failed, identity_args, is_object_id, Git, GitError};
-use crate::{moving, BranchName};
+use crate::{moving, power, BranchName};
 
 /// Config key (under `branch.by/<name>.`) holding the commit a workspace
 /// branch was created from. `git branch -D` removes it with the branch.
@@ -118,6 +119,54 @@ impl Repository {
     /// `refs/heads/main`), or `None` when HEAD is detached.
     pub fn current_branch(&self) -> Result<Option<String>, GitError> {
         current_branch_in(&self.root)
+    }
+
+    /// The commit that the local branch `branch` (`by/lead`) is at, or `None`
+    /// when there is no such branch. See [`Repository::branch_heads`].
+    pub fn branch_head(&self, branch: &str) -> Result<Option<Commit>, GitError> {
+        Ok(self.branch_heads([branch])?.remove(branch))
+    }
+
+    /// The commit that each of the local `branches` is at, without those that
+    /// do not exist. Read from each branch's own file, where
+    /// gitrepository-layout(5) has it, since this is asked at each look at a
+    /// branch and a process costs milliseconds. Git is asked, once, for those
+    /// that have no such file: it may have packed its references, or keep
+    /// them another way.
+    pub fn branch_heads<'a>(
+        &self,
+        branches: impl IntoIterator<Item = &'a str>,
+    ) -> Result<BTreeMap<&'a str, Commit>, GitError> {
+        let heads = power::common_dir(&power::own_git_dir(&self.root)?)?.join("refs/heads");
+        let inside = |part| matches!(part, Component::Normal(_));
+        let (mut found, mut elsewhere) = (BTreeMap::new(), BTreeSet::new());
+        for branch in branches {
+            let name = Path::new(branch);
+            if branch.is_empty() || !name.components().all(inside) {
+                continue;
+            }
+            let at = fs::read_to_string(heads.join(name));
+            match at.as_deref().map(|at| at.trim_end_matches('\n')) {
+                Ok(at) if is_object_id(at) => {
+                    found.insert(branch, Commit(at.to_owned()));
+                }
+                _ => {
+                    elsewhere.insert(branch);
+                }
+            }
+        }
+        if !elsewhere.is_empty() {
+            let listed = Git::new(&self.root)
+                .args(["for-each-ref", "--format=%(objectname) %(refname:lstrip=2)"])
+                .args(elsewhere.iter().map(|name| format!("refs/heads/{name}")))
+                .run()?;
+            for (at, name) in listed.lines().filter_map(|line| line.split_once(' ')) {
+                if let Some(branch) = elsewhere.get(name) {
+                    found.insert(branch, Commit(at.to_owned()));
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// Whether `ancestor` is reachable from `descendant` (a commit is its own
@@ -709,12 +758,15 @@ impl Workspace {
         }))
     }
 
-    /// Whether [`Workspace::snapshot`] would commit anything now. Does not
-    /// touch the worktree's index.
-    pub fn uncommitted(&self) -> Result<bool, GitError> {
+    /// The paths [`Workspace::snapshot`] would commit now. Does not touch
+    /// the worktree's index.
+    pub fn uncommitted(&self) -> Result<Vec<String>, GitError> {
         let tree = self.working_tree()?;
-        let head = resolve_in(&self.path, "HEAD")?;
-        Ok(tree != tree_of(&self.path, &head)?)
+        let changed = Git::new(&self.path)
+            .args(["diff-tree", "-r", "-z", "--name-only", "HEAD", &tree])
+            .run()?;
+        let paths = changed.split_terminator('\0');
+        Ok(paths.map(str::to_owned).collect())
     }
 
     /// Unified diff from `base` to the current working tree, including

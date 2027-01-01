@@ -35,6 +35,7 @@ use branchyard_testkit::{wait, Scratch};
 
 use crate::{Activity, BranchStatus, Error, PlanActivity, PlanPhase, Policy, TaskOptions, Yard};
 
+mod arrival;
 mod landing;
 #[cfg(target_os = "linux")]
 mod power;
@@ -71,6 +72,10 @@ enum Act {
     /// Pieces of a task made ready to land, and landed ([`landing`]).
     Pieces,
     Land,
+    /// A lead and its child, which neither runs, and the child merged into
+    /// the lead's branch ([`arrival`]).
+    Pair,
+    Arrive,
 }
 
 impl Act {
@@ -90,6 +95,8 @@ impl Act {
             Act::Split => "split",
             Act::Pieces => "pieces",
             Act::Land => "land",
+            Act::Pair => "pair",
+            Act::Arrive => "arrive",
         }
     }
 
@@ -113,6 +120,8 @@ impl Act {
     fn after(self) -> Option<Act> {
         match self {
             Act::Run | Act::Plan | Act::Recover | Act::Split | Act::Pieces | Act::Land => None,
+            Act::Pair => None,
+            Act::Arrive => Some(Act::Pair),
             Act::Approve | Act::Replan | Act::Reject => Some(Act::Plan),
             _ => Some(Act::Run),
         }
@@ -633,6 +642,24 @@ impl Trial {
         }
     }
 
+    /// The end of the turn said what its branch holds, whatever failed: whoever
+    /// waited for the turn goes by that, and looks no further.
+    fn names_what_it_committed(&self) -> Result<(), String> {
+        let store = crate::state::Store::open(&self.root()).map_err(|e| format!("store: {e}"))?;
+        let record = store.backend().read(NAME);
+        let Some(record) = record.map_err(|e| format!("read: {e}"))? else {
+            return Ok(());
+        };
+        let of = format!("refs/heads/{}", record.info.git_branch);
+        let holds = self.git(&["for-each-ref", "--format=%(objectname)", &of]);
+        let said = record.info.candidate.map(|c| c.commit);
+        let said = said.unwrap_or(record.info.base);
+        check(holds.is_empty() || holds == said, || {
+            let status = record.info.status;
+            format!("its branch is at {holds}, and its turn ended {status:?} with {said}")
+        })
+    }
+
     /// The target holds the work, once, and the repository is sound.
     fn whole(&self, act: Act, yard: &Yard, before: Option<BranchStatus>) -> Result<(), String> {
         let tree = self.git(&["ls-tree", "-r", "--name-only", "main"]);
@@ -780,6 +807,8 @@ fn engine_child() {
         "split" => assert!(split::run(&yard, Path::new(&agent)).unwrap().done),
         "pieces" => landing::pieces(&yard, Path::new(&agent)).unwrap(),
         "land" => landing::land(&yard, Path::new(&agent)).unwrap(),
+        "pair" => arrival::pair(&yard, Path::new(&agent)).unwrap(),
+        "arrive" => arrival::arrive(&yard).unwrap(),
         "send" => {
             let branch = yard.branch(NAME).unwrap();
             drop(
@@ -1024,7 +1053,13 @@ fn a_turn_survives_a_crash_after_every_git_call() {
 
 #[test]
 fn a_turn_survives_one_failed_git_call_wherever_it_is() {
-    sweep_faults(Act::Run, 15, |n| Fault::Git("fail", n));
+    sweep("Run, one failed git call", 15, |n| {
+        let trial = Trial::ready_for(Act::Run, None);
+        struck(&trial, Act::Run, Fault::Git("fail", n), |trial| {
+            trial.names_what_it_committed()?;
+            trial.judge(Act::Run)
+        })
+    });
 }
 
 #[test]

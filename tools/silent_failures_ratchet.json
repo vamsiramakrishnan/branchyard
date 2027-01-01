@@ -46,7 +46,7 @@
       "why": "a branch's dependents and its parent, and its children, read with the fallback of 'none'. Not told apart from an absent record."
     },
     "crates/branchyard/src/land.rs": {
-      "count": 2,
+      "count": 1,
       "why": "children's records while landing: an unreadable child is skipped, as one that is gone is."
     },
     "crates/branchyard/src/map.rs": {

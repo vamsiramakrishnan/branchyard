@@ -3104,6 +3104,15 @@ pub(crate) fn conclude(
             },
             _ => BranchStatus::Failed { reason: error },
         };
+        // `git` may have failed after the commit, which is on the branch then.
+        let along = branchyard_support::best_effort(
+            "see what the turn committed",
+            crate::candidate::along(yard, record),
+        );
+        if let Some(along) = along.flatten() {
+            recorder.record(along.said)?;
+            *record = along.record;
+        }
     }
     if driven.submitted {
         // The summary a rewind left for this turn reached the harness, and

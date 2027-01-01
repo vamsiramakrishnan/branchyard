@@ -41,7 +41,7 @@ pub(crate) fn own_git_dir(dir: &Path) -> Result<PathBuf, GitError> {
 
 /// The directory that all the worktrees of `own`'s repository share: its
 /// objects, references and configuration.
-fn common_dir(own: &Path) -> Result<PathBuf, GitError> {
+pub(crate) fn common_dir(own: &Path) -> Result<PathBuf, GitError> {
     let common = own.join("commondir");
     if !common.is_file() {
         return Ok(own.to_owned());

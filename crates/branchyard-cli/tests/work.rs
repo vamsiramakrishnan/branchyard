@@ -90,9 +90,9 @@ fn a_command_starts_as_many_git_processes_with_ten_branches_as_with_one() {
         "the cost of a command grows with the branches"
     );
     // The most each may start. Raising one is a decision: the change that
-    // needs it says why.
-    // Raising one is a decision: the change that needs it says why.
-    let most = [("run", 52), ("ls", 10), ("show", 30), ("merge", 35)];
+    // needs it says why. A merge leaves out what nobody committed: with its
+    // last 7 it finds those files, to name them.
+    let most = [("run", 52), ("ls", 10), ("show", 30), ("merge", 42)];
     let over = among
         .iter()
         .zip(&most)

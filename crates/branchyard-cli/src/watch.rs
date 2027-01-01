@@ -536,6 +536,8 @@ impl Source {
                     "ingest the connector audit log",
                     yard.ingest_connector_audit(),
                 );
+                // What a person committed in a worktree since the last look.
+                branchyard_support::best_effort_once("look at the git branches", yard.catch_up());
                 yard.branches()?
             }
             Source::Remote { repo, .. } => repo.branches()?,

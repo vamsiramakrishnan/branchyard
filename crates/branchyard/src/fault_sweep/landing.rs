@@ -188,13 +188,13 @@ fn go_on(yard: &Yard, name: &str, left: bool, agent: &Path) -> Result<(), Error>
 
 /// What struck a landing.
 #[derive(Clone, Copy, PartialEq)]
-enum Struck<'a> {
+enum Struck {
     /// Its engine stopped, or another one landed the pieces beside it.
     Engine,
     /// A write or a git call failed, and the engine went on.
     Failure,
-    /// A person made this commit to the lead's branch.
-    ByHand(&'a str),
+    /// A person made a commit to the lead's branch.
+    ByHand,
 }
 
 /// What the module's documentation says, or what is wrong.
@@ -252,17 +252,17 @@ fn judge(trial: &Trial, way: Way, by: Struck) -> Result<(), String> {
         &format!("main..{LEAD}"),
     ]);
     let commits = commits.lines().count();
-    let by_hand = usize::from(matches!(by, Struck::ByHand(_)));
+    let by_hand = usize::from(by == Struck::ByHand);
     check(commits == PIECES.len() + by_hand, || {
         format!("{commits} commits on the lead's branch; {ways:#?}")
     })?;
     // The lead has all of it, in its folder and as its candidate, and went on
     // with it in a turn it was woken for, unless its log says why that did not
-    // start. Only a commit made after that turn is not in its candidate.
+    // start.
     let lead = look(NAME)?.info;
     let candidate = lead.candidate.map(|c| c.commit).unwrap_or_default();
     let since = trial.git(&["rev-list", &format!("{candidate}..{LEAD}")]);
-    let whole = since.is_empty() || by == Struck::ByHand(&since);
+    let whole = since.is_empty();
     let log = yard.branch(NAME).and_then(|branch| branch.events());
     let refused = log.map_err(|e| format!("events: {e}"))?.iter().any(|event| {
         matches!(&event.activity, Activity::Warning(why) if why.contains("could not start"))
@@ -284,11 +284,31 @@ fn judge(trial: &Trial, way: Way, by: Struck) -> Result<(), String> {
     Ok(())
 }
 
+/// A piece whose record cannot be read keeps no other back, and the engine
+/// says which one it is.
+#[test]
+fn a_piece_that_cannot_be_read_keeps_no_other_from_landing() {
+    let trial = trial(Way::Own);
+    let yard = trial.yard().unwrap();
+    let db = rusqlite::Connection::open(trial.root().join(".branchyard/state.db")).unwrap();
+    db.execute("UPDATE branches SET record = '{' WHERE name = 'ant'", [])
+        .unwrap();
+    let land = || crate::land::settle(&yard, NAME, None);
+    let ((), survived) = branchyard_support::collect_failures(land);
+
+    let said: Vec<&str> = survived.iter().map(|f| f.context.as_str()).collect();
+    assert!(said.contains(&"read ant to land it"), "{survived:?}");
+    for name in ["bee", "dog"] {
+        let status = yard.store().read(name).unwrap().info.status;
+        assert!(matches!(status, BranchStatus::Merged { .. }), "{status:?}");
+    }
+}
+
 /// One in so many points is tried.
 const EVERY: usize = 13;
 
 /// The faults to survive at the `first` step and each [`EVERY`] after it.
-fn survives(way: Way, by: Struck<'static>, first: usize, fault: impl Fn(usize) -> Fault + Sync) {
+fn survives(way: Way, by: Struck, first: usize, fault: impl Fn(usize) -> Fault + Sync) {
     let what = format!("Landing, {:?}", fault(0));
     sweep_some(&what, (first, EVERY, 5), |at| {
         struck(&trial(way), Act::Land, fault(at), |trial| {
@@ -384,7 +404,7 @@ fn a_commit_to_the_leads_branch_during_a_landing_is_never_lost() {
         let judged = check(log.lines().any(|commit| commit == mine), || {
             format!("the commit made during the landing is gone (landing: {ended})")
         })
-        .and_then(|()| judge(&trial, Way::Own, Struck::ByHand(&mine)));
+        .and_then(|()| judge(&trial, Way::Own, Struck::ByHand));
         (true, judged)
     });
 }

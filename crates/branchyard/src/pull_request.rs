@@ -323,19 +323,7 @@ impl Branch {
                 return Ok(Restacked::Conflict(files))
             }
         };
-        let candidate = match git::same_tree(&yard.root, &onto_commit.0, &to)? {
-            true => None,
-            false => {
-                let (files_changed, insertions, deletions) =
-                    git::numstat(&yard.root, &onto_commit.0, &to)?;
-                Some(crate::CandidateInfo {
-                    commit: to.clone(),
-                    files_changed,
-                    insertions,
-                    deletions,
-                })
-            }
-        };
+        let candidate = crate::candidate::of(&yard.root, &onto_commit.0, &to)?;
         record.info.base = onto_commit.0.clone();
         let was = record.info.status.clone();
         record.info.status = restacked_status(&was, candidate.is_some());
@@ -368,7 +356,7 @@ impl Branch {
     /// `merge` uses. `None` when the branch has no check. Records nothing;
     /// see [`Branch::record_pull_request`].
     pub fn verify_candidate(&self) -> Result<Option<CheckRun>, Error> {
-        let record = self.yard().store().read(&self.info().name)?;
+        let record = crate::candidate::current(self.yard(), &self.info().name)?;
         let candidate = record
             .info
             .candidate
@@ -411,7 +399,7 @@ impl Branch {
         remote_branch: &str,
         expected: &str,
     ) -> Result<Pushed, Error> {
-        let record = self.yard().store().read(&self.info().name)?;
+        let record = crate::candidate::current(self.yard(), &self.info().name)?;
         let candidate = record
             .info
             .candidate
@@ -443,7 +431,7 @@ impl Branch {
         remote_branch: &str,
         force: bool,
     ) -> Result<Pushed, Error> {
-        let record = self.yard().store().read(&self.info().name)?;
+        let record = crate::candidate::current(self.yard(), &self.info().name)?;
         let candidate = record
             .info
             .candidate

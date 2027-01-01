@@ -740,7 +740,7 @@ impl Branch {
     /// The candidate against the base, file by file and bounded; no files
     /// while there is no candidate. See [`Changes`].
     pub fn changes(&self) -> Result<Changes, Error> {
-        let info = self.yard().store().read(&self.info().name)?.info;
+        let info = crate::candidate::current(self.yard(), &self.info().name)?.info;
         let Some(candidate) = &info.candidate else {
             return Ok(Changes {
                 base: info.base,
@@ -771,10 +771,7 @@ impl Branch {
     /// current one is `addressed_in` the current candidate when the lines
     /// it names were changed since.
     pub fn reviews(&self) -> Result<Reviews, Error> {
-        let current = self
-            .yard()
-            .store()
-            .read(&self.info().name)?
+        let current = crate::candidate::current(self.yard(), &self.info().name)?
             .info
             .candidate
             .map(|c| c.commit);

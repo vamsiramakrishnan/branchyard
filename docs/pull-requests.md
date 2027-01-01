@@ -195,6 +195,8 @@ diff --git a/src/parser.rs b/src/parser.rs
 
 `by open <branch> [--editor EDITOR] [--print]` starts an editor on the branch's worktree: `--editor`, else `$VISUAL`, else `$EDITOR`. `--editor` takes a known short name (`code`, `cursor`, `windsurf`, `zed`, `subl`, `idea` and the other JetBrains launchers, `fleet`, `xcode` for `xed`, `vim`, `nvim`, `emacs`, `hx`, `nano`, `micro`, `kak`, with aliases such as `vscode` and `sublime`) or any command line, split like a shell, with the worktree added as its last argument. With no editor set it refuses and lists the names; a named editor not on `PATH` is refused by name. `--print` prints the worktree's path instead, for `cd "$(by open b --print)"`. A branch without a worktree (waiting, or removed) is refused.
 
+Commit what you change there, and it goes wherever the branch goes next: `by merge`, `by pr`, `by diff` and `by fork` all take it ([what a branch offers](durability.md#what-a-branch-offers)). If you forget to commit, `by merge` names the files it left out. The branch's next turn commits them too.
+
 ## The events
 
 Every step is an `Activity::PullRequest` event on the branch's log, shown by `by log` and `by log --json` (`{"activity": "pull_request", "pull_request": {"kind": …}}`) and tagged by `kind`:

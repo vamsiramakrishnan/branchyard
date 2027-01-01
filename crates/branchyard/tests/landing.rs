@@ -299,8 +299,8 @@ fn a_child_of_an_idle_parent_lands_without_waking_it() {
 }
 
 /// An engine that stops after a child landed in an idle parent, before the
-/// parent's record says so: whoever is next says it, so that merging the
-/// parent does not leave out the child's work.
+/// parent's record says so: recovery says it, so that merging the parent does
+/// not leave out the child's work.
 #[test]
 fn what_landed_in_an_idle_parent_before_a_crash_goes_where_the_parent_goes() {
     let f = Fixture::new();
@@ -327,6 +327,10 @@ fn what_landed_in_an_idle_parent_before_a_crash_goes_where_the_parent_goes() {
     drop(db);
 
     let yard = branchyard::Yard::open(&f.root).unwrap();
+    let mut listed = yard.branches().unwrap().into_iter();
+    let root = listed.find(|info| info.name == "root").unwrap();
+    let head = f.git(&["rev-parse", "by/root"]);
+    assert_eq!(root.candidate.unwrap().commit, head.trim());
     yard.merge("root", "main").unwrap();
     for (file, text) in [("own.txt", "o\n"), ("kid.txt", "k\n")] {
         assert_eq!(f.git(&["show", &format!("main:{file}")]), text);

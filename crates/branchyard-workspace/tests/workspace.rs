@@ -1195,6 +1195,47 @@ fn check_commit_reports_each_outcome() {
     fixture.assert_no_integration_worktrees();
 }
 
+/// Whichever way git keeps the branch, and from any of its worktrees.
+#[test]
+fn branch_head_is_where_git_has_the_branch() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let head = |branch: &str| fixture.repo.branch_head(branch).unwrap();
+    let at = fixture.head("main");
+    let main = Some(at.clone());
+    assert_eq!(head("main"), main);
+    let one = Some(fixture.candidate("one", "one.txt", "1\n").head);
+    assert_ne!(one, main);
+    assert_eq!(head("by/one"), one);
+    let linked = Repository::open(&fixture.dir.join("one")).unwrap();
+    assert_eq!(linked.branch_head("by/one").unwrap(), one);
+
+    git(&root, &["pack-refs", "--all"]);
+    assert!(!root.join(".git/refs/heads/by/one").exists());
+    assert_eq!(head("by/one"), one);
+    // Moved since it was packed.
+    git(&root, &["update-ref", "refs/heads/by/one", "main"]);
+    assert_eq!(head("by/one"), main);
+    git(
+        &root,
+        &["symbolic-ref", "refs/heads/also", "refs/heads/main"],
+    );
+    assert_eq!(head("also"), main);
+
+    // Several at once: one packed, one in its own file, and none of the rest.
+    let two = fixture.candidate("two", "two.txt", "2\n").head;
+    git(&root, &["pack-refs", "--all"]);
+    git(&root, &["update-ref", "refs/heads/by/one", "main~0"]);
+    let none = ["by/three", "by", "", "..", "by/../main", "/main"];
+    for name in none {
+        assert_eq!(head(name), None, "{name:?}");
+    }
+    let all = none.into_iter().chain(["by/two", "by/one"]);
+    let heads = fixture.repo.branch_heads(all).unwrap();
+    let heads: Vec<_> = heads.into_iter().collect();
+    assert_eq!(heads, [("by/one", at), ("by/two", two)]);
+}
+
 /// A candidate the target fast-forwarded to, then built on, is on the
 /// target's first-parent line itself: it brought itself in, not the
 /// unrelated commit after it.

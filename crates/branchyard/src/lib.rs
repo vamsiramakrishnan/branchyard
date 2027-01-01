@@ -101,6 +101,7 @@ mod assignment;
 mod broker;
 mod bundle;
 pub mod bundles;
+mod candidate;
 mod capabilities;
 mod capacity;
 mod changes;
@@ -451,6 +452,18 @@ impl Yard {
     /// to reconcile a long-lived yard, as the server does.
     pub fn recover(&self) -> Result<Vec<Recovery>, Error> {
         recover::all(self)
+    }
+
+    /// Bring every branch that has no turn along with its git branch, as
+    /// opening the repository does and [`Yard::branch`] does for one: for a
+    /// long-lived yard, whose [`Yard::branches`] shows what a person
+    /// committed in a worktree since then only after this.
+    pub fn catch_up(&self) -> Result<(), Error> {
+        let store = self.store();
+        let leases = store.backend().leases()?;
+        let held = leases.iter().map(|row| row.branch.as_str()).collect();
+        candidate::all(self, &store.list()?, &held);
+        Ok(())
     }
 
     /// What the engine that ran `branch`'s last turn left, for whoever takes
@@ -942,7 +955,7 @@ impl Yard {
 
     /// Look up one branch by name.
     pub fn branch(&self, name: &str) -> Result<Branch, Error> {
-        let record = self.store().read(name)?;
+        let record = candidate::shown(self, name)?;
         let alive = self.liveness()?;
         let info = with_liveness(
             with_awaiting(record.info, &parked(self.store().effects().asks(true)?)),
@@ -1099,6 +1112,8 @@ impl Yard {
     /// the check fails, or if the merge conflicts.
     pub fn merge(&self, branch: &str, target: &str) -> Result<Merged, Error> {
         let merged = ops::merge(self, branch, target)?;
+        // Merged into another branch of Branchyard's, which offers it now.
+        candidate::moved(self, target);
         // The outcome store learns the merge; it never undoes one.
         best_effort(
             "record the fleet outcome",
@@ -2734,11 +2749,39 @@ impl Branch {
     /// Unified diff of the candidate against the branch's base; empty when
     /// there is no candidate.
     pub fn diff(&self) -> Result<String, Error> {
-        let info = self.yard.store().read(&self.info.name)?.info;
+        let info = candidate::current(&self.yard, &self.info.name)?.info;
         match &info.candidate {
             None => Ok(String::new()),
             Some(candidate) => git::diff(&self.yard.root, &info.base, &candidate.commit),
         }
+    }
+
+    /// The paths changed in this branch's worktree that nobody committed since
+    /// its last turn, whose end commits what is there: merging the branch
+    /// leaves them out. None when its worktree is gone, and an error while
+    /// that has something else checked out.
+    pub fn uncommitted(&self) -> Result<Vec<String>, Error> {
+        let yard = &self.yard;
+        let record = yard.store().read(&self.info.name)?;
+        let _lock = git::lock();
+        let workspace = yard.repo.workspace(&names::validate(&record.info.name)?);
+        let workspace = workspace.map_err(git::error)?;
+        let worktree = workspace.as_ref().map(|found| &found.path);
+        let worktree = worktree.unwrap_or(&record.info.worktree);
+        if matches!(worktree.try_exists(), Ok(false)) {
+            return Ok(Vec::new());
+        }
+        let workspace = workspace.ok_or_else(|| {
+            Error::State(format!(
+                "no worktree has {} checked out",
+                record.info.git_branch
+            ))
+        })?;
+        let workspace = workspace.excluding(workspace::excluded(&record));
+        let mut paths = workspace.uncommitted().map_err(git::error)?;
+        // In a task's own repository, those that git is told to leave alone.
+        paths.extend(tasks::before_reset(yard, &workspace.path)?);
+        Ok(paths)
     }
 
     /// The structured output contract stored with this branch, when requested.

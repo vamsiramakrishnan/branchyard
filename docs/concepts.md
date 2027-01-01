@@ -11,7 +11,7 @@ This page explains the core terms you will see in `by ls`, `by show`, and `branc
 | **Base** | The Git revision the branch started from (`--base`, defaulting to `HEAD`). | `by show NAME` |
 | **Turn** | One prompt sent to the harness and all the work the harness performs until it stops. `by run` runs turn 1; `by send` adds a follow-up turn. | `by log NAME` |
 | **Checkpoint** | The snapshot commit created at the end of every turn. You can roll a branch back to an earlier checkpoint with `by rewind NAME --to N`, or branch off from one with `by fork NAME --at N`. | `by show NAME` |
-| **Candidate** | The net change a branch offers: the diff between its base commit and its latest checkpoint. This is what `by diff` displays and what `by merge` integrates. A branch has no candidate until a turn modifies at least one file. | `by diff NAME` |
+| **Candidate** | The net change a branch offers: everything its Git branch holds beyond its base commit. That is what its turns committed, and what you commit to it or merge into it yourself. This is what `by diff` displays and what `by merge` integrates. A branch has no candidate while it holds nothing new. | `by diff NAME` |
 | **Check** | A verification command (such as `--check "cargo test"`) that must pass on the exact merged tree before `by merge` updates your target branch. | `by merge NAME` |
 
 ## Ways to start work

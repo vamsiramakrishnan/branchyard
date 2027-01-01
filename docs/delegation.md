@@ -224,6 +224,8 @@ A child inherits its parent's check unless its spawn gives one (`Spawned.check`,
 
 **Already contained is not an error.** A child whose candidate the parent's branch already contains, say brought in by a sibling that merged it, is recorded `merged` through the commit that brought it in, and the result says `already: true` and `via` (`5a8d4a6 Merge words (b1242a7...) into by/root`). Whenever the parent's branch moves, however it moved (an integration, a merge its harness ran itself, a turn's checkpoint), Branchyard records as merged each of its `ready` or `interrupted` children whose candidate it now contains, with a warning on the child's log naming the commit; what depends on them is looked at again ([task graphs](graph.md#dependencies)). Never `git merge` children by hand to get around a check: their status follows, but the check does not run.
 
+Merging the parent takes its children's work along, also when the parent has had no turn since it arrived: after `by merge kid --into by/lead`, `by merge lead` brings both to `main` ([what a branch offers](durability.md#what-a-branch-offers)).
+
 **Resolving a conflict between siblings.** There is no resolve verb: the conflict is resolved in the conflicting child's branch, by the child, and the integration is repeated. A child's candidate keeps the commits its harness made itself, merges included, as long as its worktree stays on `by/<child>` and its work still descends from its base, so a child can merge another branch of the repository into its work. When `by integrate a b` reports `b conflicts with by/root plus a in calc.py`, nothing moved; then:
 
 ```sh

@@ -23,6 +23,8 @@ When run in an interactive terminal, `by watch` opens a live TUI dashboard (buil
 
 When stdout is piped rather than attached to a terminal, `by watch` prints one line per state change. It reads local event logs incrementally and works identically with `--remote`, streaming live events from the server.
 
+`by watch` also shows what you do by hand. Commit something in a branch's folder, and the next refresh shows the branch `ready`, so that `m` merges it ([what a branch offers](durability.md#what-a-branch-offers)).
+
 You can also act on the selected branch directly from `by watch`. Each shortcut key runs the corresponding `by` command (forwarding `--remote` and other global flags), and the footer bar lists the shortcuts that apply to the currently selected branch:
 
 | Key | Action | Command run |

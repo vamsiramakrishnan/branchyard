@@ -202,15 +202,16 @@ pub enum Command {
         /// Local branch to merge into (default: the current branch)
         #[arg(long, value_name = "TARGET")]
         into: Option<String>,
-        /// Then remove the branch, running its workspace teardown, as `by rm` does
+        /// Then remove the branch, running its workspace teardown, as `by rm` does; a branch
+        /// whose worktree has files that nobody committed is kept
         #[arg(long)]
         rm: bool,
         /// Also perform the branch's staged effects (drafts and held calls), as approving
         /// each would
         #[arg(long)]
         promote_effects: bool,
-        /// Print JSON: the branch, what it was merged into, the merge commit and the check's
-        /// result
+        /// Print JSON: the branch, what it was merged into, the merge commit, the check's
+        /// result and the files that nobody committed
         #[arg(long)]
         json: bool,
     },

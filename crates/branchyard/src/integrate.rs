@@ -36,14 +36,14 @@ use crate::ops::{self, CHECK_TIMEOUT};
 use crate::record::Recorder;
 use crate::state::{Begun, Ending, Lease, Record};
 use crate::{
-    git, names, Activity, BranchStatus, CheckReport, CheckVerdict, Error, FailedCheck,
+    candidate, git, names, Activity, BranchStatus, CheckReport, CheckVerdict, Error, FailedCheck,
     IntegrationCheck, Merged, MergedAll, Yard,
 };
 
 /// Integrate `names`' candidates into `target`, all or none; see the
 /// module documentation. A branch already recorded as merged into
-/// `target`, or whose candidate `target` already contains, is reported
-/// with `already` and changes nothing.
+/// `target`, which still has that merge, or whose candidate `target`
+/// already contains, is reported with `already` and changes nothing.
 pub(crate) fn merge_many(yard: &Yard, names: &[String], target: &str) -> Result<MergedAll, Error> {
     if names.is_empty() {
         return Err(Error::Denied(
@@ -63,7 +63,9 @@ pub(crate) fn merge_many(yard: &Yard, names: &[String], target: &str) -> Result<
         group.add(record, lease)?;
     }
     let all: Vec<usize> = (0..names.len()).collect();
-    Ok(group.integrate(&all, Rule::AllOrNone)?.merged)
+    let merged = group.integrate(&all, Rule::AllOrNone)?.merged;
+    candidate::moved(yard, target);
+    Ok(merged)
 }
 
 /// This process's turn at committing to `branch`, whose log `say` writes to.
@@ -96,6 +98,8 @@ struct Member {
     candidate: Candidate,
     /// Until it is integrated or given back.
     lease: Option<Lease>,
+    /// Merged into the target before, which still has it.
+    merged: bool,
 }
 
 /// What an attempt does about a branch that does not go with the others.
@@ -204,6 +208,7 @@ impl<'a> Group<'a> {
             record,
             candidate,
             lease: Some(lease),
+            merged: false,
         });
         Ok(())
     }
@@ -248,6 +253,11 @@ impl<'a> Group<'a> {
         let _turn = git::target(&yard.root, target);
         let expected = git::local_branch(&yard.root, target)?
             .ok_or_else(|| Error::Git(format!("no local branch named {target}")))?;
+        for index in which {
+            if let Some(member) = self.members.get_mut(*index) {
+                member.merged = ops::is_merged(yard, &member.record, target, &expected);
+            }
+        }
         let mut tried = Tried {
             merged: MergedAll {
                 target: target.to_owned(),
@@ -377,7 +387,7 @@ impl<'a> Group<'a> {
         // One that has a sibling's work goes with that sibling.
         let mut earlier: Vec<String> = Vec::new();
         if rule == Rule::AllOrNone {
-            for (_, member) in some().filter(|(_, m)| !self.is_merged(m)) {
+            for (_, member) in some().filter(|(_, m)| !m.merged) {
                 let stray = crate::scope::strays(self.yard, &member.record, &head, &earlier)?;
                 let here = |name: &String| some().any(|(_, m)| m.record.info.name == *name);
                 if let Some(stray) =
@@ -391,7 +401,7 @@ impl<'a> Group<'a> {
         }
         let mut merged = Vec::new();
         for (index, member) in some() {
-            if self.is_merged(member) {
+            if member.merged {
                 merged.push(index);
                 continue;
             }
@@ -433,12 +443,6 @@ impl<'a> Group<'a> {
         Ok(merged)
     }
 
-    /// Whether `member` was recorded as merged into the target before.
-    fn is_merged(&self, member: &Member) -> bool {
-        matches!(&member.record.info.status,
-            BranchStatus::Merged { target, .. } if target == self.target)
-    }
-
     /// Each distinct check of `members`, with the branches whose it is. One
     /// that was merged before brings none.
     fn checks(&self, members: &[usize]) -> Vec<(Vec<String>, Vec<String>)> {
@@ -447,7 +451,7 @@ impl<'a> Group<'a> {
             let Some(check) = member.record.check.as_ref() else {
                 continue;
             };
-            if self.is_merged(member) {
+            if member.merged {
                 continue;
             }
             let name = member.record.info.name.clone();
@@ -477,7 +481,7 @@ impl<'a> Group<'a> {
             let Some(member) = self.members.get(*index) else {
                 continue;
             };
-            let (Some(lease), false) = (&member.lease, self.is_merged(member)) else {
+            let (Some(lease), false) = (&member.lease, member.merged) else {
                 continue;
             };
             let intent = json!({
@@ -494,7 +498,9 @@ impl<'a> Group<'a> {
                 .iter()
                 .any(|c| c.head == member.candidate.head && c.merge.is_none());
             if let (Begun::Done(outcome), true) = (begun, contained) {
-                if let Ok(merged) = serde_json::from_value::<Merged>(outcome) {
+                let merged = serde_json::from_value::<Merged>(outcome).ok();
+                let here = |m: &Merged| ops::still_in(self.yard, &m.commit, &staged.previous().0);
+                if let Some(merged) = merged.filter(here) {
                     recorded.insert(*index, merged);
                 }
             }
@@ -506,7 +512,7 @@ impl<'a> Group<'a> {
     fn abandon(&self, members: &[usize]) {
         let store = self.yard.store();
         for member in members.iter().filter_map(|i| self.members.get(*i)) {
-            if let (Some(lease), false) = (&member.lease, self.is_merged(member)) {
+            if let (Some(lease), false) = (&member.lease, member.merged) {
                 best_effort(
                     "abandon the merge step",
                     store
@@ -529,7 +535,7 @@ impl<'a> Group<'a> {
             };
             let step = self.step(member);
             let head = member.candidate.head.0.clone();
-            let was_merged = self.is_merged(member);
+            let was_merged = member.merged;
             let Some(member) = self.members.get_mut(index) else {
                 continue;
             };

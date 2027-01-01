@@ -17,8 +17,8 @@ use crate::memory::store::{
 use crate::memory::{EventRef, MemoryKind, NewObservation, ObservationKind, Visibility};
 use crate::models::UsageBackend;
 use crate::state::{
-    Acquired, Backend, Begun, Ending, Fence, Owner, PoolBackend, PortBackend, ProcessRow, Record,
-    SandboxBackend, SandboxKind, SandboxRow, SlotRow, SlotState,
+    Acquired, Amended, Backend, Begun, Ending, Fence, Owner, PoolBackend, PortBackend, ProcessRow,
+    Record, SandboxBackend, SandboxKind, SandboxRow, SlotRow, SlotState,
 };
 use crate::storage::StorageBackend;
 use crate::timers::TimerBackend;
@@ -373,6 +373,46 @@ pub(crate) fn taken_as_read(s: Opened) {
     assert_eq!(store.events_since("b", 0, 100).unwrap().len(), said + 1);
     // Held, it is the holder that is told of, whatever was read.
     assert!(matches!(from(&read), Acquired::Held(_)));
+}
+
+/// A branch that nobody holds is amended from the record as it was read, or
+/// not at all, and is not held by it.
+pub(crate) fn amended_as_read(s: Opened) {
+    let store = &s.backend;
+    assert!(store.reserve("b", &owner("a")).unwrap());
+    let first = granted(store.acquire(&record("b"), &owner("a"), TTL).unwrap());
+    let read = store.read("b").unwrap().unwrap();
+    let mut next = read.clone();
+    next.info.prompt = "amended".into();
+    next.info.children = vec!["not its own to say".into()];
+    let amend = |seen: &Record| {
+        let ending = Ending::changed(&next, &seen.info.status).after(event(1).activity);
+        store.amend(seen, &ending).unwrap()
+    };
+    let is = |prompt: &str, events: u64| {
+        let stored = store.read("b").unwrap().unwrap();
+        assert_eq!(stored.info.prompt, prompt);
+        assert_eq!(stored.info.children, read.info.children);
+        assert_eq!(store.event_count("b").unwrap(), events);
+    };
+    assert_eq!(amend(&read), Amended::Held);
+    is(&read.info.prompt, 0);
+    store.finish(&first, None).unwrap();
+    assert_eq!(amend(&read), Amended::Written);
+    is("amended", 1);
+    assert!(store.leases().unwrap().is_empty());
+    // Another engine changed it since that one was read.
+    assert_eq!(amend(&read), Amended::Changed);
+    is("amended", 1);
+    // What the lease was before stays over, and a new one is the next.
+    assert!(matches!(store.renew(&first, TTL), Err(Error::Fenced(_))));
+    let next = granted(store.acquire(&record("b"), &owner("b"), TTL).unwrap());
+    assert_eq!(next.generation, first.generation + 1);
+    let mut gone = read.clone();
+    gone.info.name = "gone".into();
+    let ending = Ending::settled(&gone);
+    assert_eq!(store.amend(&gone, &ending).unwrap(), Amended::Changed);
+    assert!(store.read("gone").unwrap().is_none());
 }
 
 pub(crate) fn fencing(s: Opened) {
@@ -3903,7 +3943,7 @@ pub(crate) fn timers(s: Opened) {
 /// Generate one `#[test]` per conformance check for a backend.
 macro_rules! suite {
     ($open:expr) => {
-        suite!($open; fencing, taken_as_read, expiry, steps, cancels, steers, records, removed_children,
+        suite!($open; fencing, taken_as_read, amended_as_read, expiry, steps, cancels, steers, records, removed_children,
             reservations, events,
             concurrent_appends, contended_feed, races, storage, artifact_capture, messages, message_logs, delivery, handoffs, handoff_fencing, handoff_retries, graph, ports, sandboxes,
             outcomes, knowledge, memory_observations, memory_rows, memory_fence, memory_commit_order, pools, usage, effects, timers,

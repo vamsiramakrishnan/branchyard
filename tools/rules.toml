@@ -144,8 +144,8 @@ id = "a-merge-cut-short-is-recognised"
 what = "A merge whose engine stopped after moving the target is recorded as done, not made again."
 contract = ["T4"]
 file = "crates/branchyard/src/ops.rs"
-find = '''let landed = landed(yard, name, target, &candidate.commit, &intent)?;'''
-replace = '''let landed = landed(yard, name, target, &candidate.commit, &intent)?.filter(|_| false);'''
+find = '''                break landed(yard, name, target, &candidate.commit, &intent)?'''
+replace = '''                break landed(yard, name, target, &candidate.commit, &intent)?.filter(|_| false)'''
 package = "branchyard"
 tests = ["durable::a_merge_cut_short_after_moving_the_target_is_recognised_not_repeated"]
 
@@ -460,13 +460,212 @@ tests = ["landing::a_child_that_something_else_holds_is_not_reviewed"]
 
 [[rule]]
 id = "what-landed-before-a-crash-is-in-the-parents-candidate"
-what = "An engine that stops after a child landed in an idle parent, before the parent's record says so, leaves that to recovery: merging the parent does not leave the child's work out."
-contract = []
+what = "An engine that stops after a child landed in an idle parent, before the parent's record says so, leaves that to recovery."
+contract = ["P2"]
 file = "crates/branchyard/src/recover.rs"
-find = '''        let landed = crate::land::caught_up(yard, &record)?;'''
-replace = '''        let landed = crate::land::caught_up(yard, &record)?.filter(|_| false);'''
+find = '''            crate::candidate::along(yard, &record),
+        )
+        .flatten();'''
+replace = '''            crate::candidate::along(yard, &record),
+        )
+        .flatten()
+        .filter(|_| false);'''
 package = "branchyard"
 tests = ["landing::what_landed_in_an_idle_parent_before_a_crash_goes_where_the_parent_goes"]
+
+# ---- What a branch offers ----
+
+[[rule]]
+id = "a-merge-takes-what-the-git-branch-holds"
+what = "A step between turns, such as a merge, takes what the git branch holds by then, not what the last turn left there."
+contract = ["P2"]
+file = "crates/branchyard/src/ops.rs"
+find = '''        let taken = match candidate::along(yard, &seen)? {'''
+replace = '''        let taken = match candidate::along(yard, &seen)?.filter(|_| false) {'''
+package = "branchyard"
+tests = ["candidate::work_that_reaches_a_branch_between_its_turns_goes_where_the_branch_goes"]
+
+[[rule]]
+id = "what-the-engine-merges-into-a-branch-is-in-its-record"
+what = "A merge into another branch's git branch is stored in that branch's record at once, so a list shows it."
+contract = ["P2"]
+file = "crates/branchyard/src/lib.rs"
+find = '''        candidate::moved(self, target);'''
+replace = ''''''
+package = "branchyard"
+tests = ["candidate::a_list_shows_what_reached_a_branch"]
+
+[[rule]]
+id = "opening-finds-what-was-committed-by-hand"
+what = "Opening the repository stores what a person committed to a branch since its last turn, so a list shows it."
+contract = ["P2"]
+file = "crates/branchyard/src/recover.rs"
+find = '''    crate::candidate::all(yard, &records, &held);'''
+replace = ''''''
+package = "branchyard"
+tests = ["candidate::a_list_shows_what_reached_a_branch"]
+
+[[rule]]
+id = "an-open-dashboard-sees-what-was-committed-by-hand"
+what = "A `by watch` that stays open shows what a person commits in a branch's worktree meanwhile."
+contract = []
+file = "crates/branchyard-cli/src/watch.rs"
+find = '''best_effort_once("look at the git branches", yard.catch_up());'''
+replace = '''best_effort_once("look at the git branches", yard.events_head());'''
+package = "branchyard-cli"
+tests = ["an_open_watch_sees_a_commit_made_by_hand"]
+
+[[rule]]
+id = "a-turn-names-what-it-committed"
+what = "A turn whose `git` fails after the commit ends with that commit as what the branch offers, so whoever waited for the turn does not do the work again."
+contract = ["P2"]
+file = "crates/branchyard/src/engine.rs"
+find = '''        if let Some(along) = along.flatten() {'''
+replace = '''        if let Some(along) = along.flatten().filter(|_| false) {'''
+package = "branchyard"
+tests = ["fault_sweep::a_turn_survives_one_failed_git_call_wherever_it_is"]
+
+[[rule]]
+id = "a-split-joins-what-a-pieces-branch-holds"
+what = "A split joins what the git branch of a piece holds by then, such as a commit that a person made there after its agent failed."
+contract = ["P2"]
+file = "crates/branchyard/src/split.rs"
+find = '''        let record = crate::candidate::current(yard, &spec.branch_of(&piece.name))?;'''
+replace = '''        let record = yard.store().read(&spec.branch_of(&piece.name))?;'''
+package = "branchyard"
+tests = ["split::a_piece_that_a_person_did_by_hand_is_joined"]
+
+[[rule]]
+id = "a-look-never-holds-a-branch"
+what = "A look at a branch stores where its git branch is without taking its lease: whoever finds a branch held leaves it to the holder to wake it or to land what is ready."
+contract = ["O1"]
+file = "crates/branchyard/src/candidate.rs"
+find = '''        match store.amend(&record, &along.ending())? {'''
+replace = '''        if let Ok((held, lease)) = crate::ops::hold(yard, &record.info.name) {
+            lease.release()?;
+            return Ok(held);
+        }
+        match store.amend(&record, &along.ending())? {'''
+package = "branchyard"
+tests = ["fault_sweep::arrival::a_look_keeps_nobody_from_a_branch"]
+
+[[rule]]
+id = "what-a-look-stores-undoes-nothing"
+what = "What a look at a branch stores is made from the record as it is then: a record read before another engine changed it is not written back."
+contract = ["O1"]
+file = "crates/branchyard/src/sqlite.rs"
+find = '''            if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? {
+                return Ok(Amended::Changed);'''
+replace = '''            if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? && false {
+                return Ok(Amended::Changed);'''
+package = "branchyard"
+tests = ["conformance::sqlite::amended_as_read"]
+
+[[rule]]
+id = "a-merged-branch-with-nothing-new-stays-merged"
+what = "A merged branch is ready again only when its git branch holds a commit that its target lacks."
+contract = []
+file = "crates/branchyard/src/candidate.rs"
+find = '''        (_, BranchStatus::Merged { .. }) if still => {}'''
+replace = '''        (_, BranchStatus::Merged { .. }) if still && false => {}'''
+package = "branchyard"
+tests = ["candidate::a_merged_branch_is_ready_again_only_for_what_its_target_lacks"]
+
+[[rule]]
+id = "a-merged-branch-goes-elsewhere-as-it-is-now"
+what = "A merged branch that is merged into another one brings what its git branch holds by then, not what it held at the first merge."
+contract = ["P2"]
+file = "crates/branchyard/src/candidate.rs"
+find = '''    if candidate.is_none() && info.candidate.is_none() {'''
+replace = '''    if still || (candidate.is_none() && info.candidate.is_none()) {'''
+package = "branchyard"
+tests = ["candidate::a_merged_branch_goes_elsewhere_with_what_it_holds_by_then"]
+
+[[rule]]
+id = "a-merge-counts-while-the-target-has-it"
+what = "A branch that is recorded as merged is merged again when someone took that merge out of the target."
+contract = ["P2"]
+file = "crates/branchyard/src/ops.rs"
+find = '''        } => into == target && still_in(yard, commit, head),'''
+replace = '''        } => into == target && (commit == head || !head.is_empty()),'''
+package = "branchyard"
+tests = ["candidate::a_merge_that_was_taken_out_again_is_made_again"]
+
+[[rule]]
+id = "a-journaled-merge-counts-while-the-target-has-it"
+what = "A merge that the journal has as done is made again when someone took it out of the target, instead of being reported as made."
+contract = ["P2"]
+file = "crates/branchyard/src/ops.rs"
+find = '''                let stands = |merged: &Merged| still_in(yard, &merged.commit, &expected);'''
+replace = '''                let stands = |merged: &Merged| !merged.commit.is_empty();'''
+package = "branchyard"
+tests = [
+    "candidate::a_merge_that_was_taken_out_again_is_made_again",
+    "fault_sweep::arrival::a_merge_that_was_undone_is_made_again",
+]
+
+[[rule]]
+id = "a-merge-made-again-and-cut-off-is-recognised"
+what = "A merge that was undone and made again, whose engine stopped after it moved the target, is recorded as merged by the next attempt instead of being refused as already there."
+contract = ["T4"]
+file = "crates/branchyard/src/ops.rs"
+find = '''                step = format!("{first} again {again}");'''
+replace = '''                break None;'''
+package = "branchyard"
+tests = ["fault_sweep::arrival::a_merge_that_was_undone_is_made_again"]
+
+[[rule]]
+id = "removing-a-merged-branch-keeps-what-came-after"
+what = "Removing a branch that was merged keeps its git branch, with the commits made by hand since, which are nowhere else."
+contract = []
+file = "crates/branchyard/src/ops.rs"
+find = '''        Activity::Status(BranchStatus::Merged { .. }) => Some(true),'''
+replace = '''        Activity::Status(BranchStatus::Merged { .. }) => Some(false),'''
+package = "branchyard"
+tests = ["candidate::removing_a_merged_branch_keeps_what_was_committed_to_it_since"]
+
+[[rule]]
+id = "accepting-takes-what-the-attempts-branch-holds"
+what = "Accepting an attempt on a folder writes the files its git branch holds by then, not those of its last turn."
+contract = ["P2"]
+file = "crates/branchyard/src/tasks/folder.rs"
+find = '''        (Some(at), Some(files)) if !is_record_of(&root, &at, &files)? => {'''
+replace = '''        (Some(at), Some(files)) if !is_record_of(&root, &at, &files)? && false => {'''
+package = "branchyard"
+tests = ["tasks::accepting_an_attempt_takes_what_reached_it_since_its_last_turn"]
+
+[[rule]]
+id = "an-accept-finished-later-merges-only-what-it-brought"
+what = "An accept that was cut short and is finished by the next one records the attempt as merged only if `main` has what its git branch holds by then."
+contract = ["P2"]
+file = "crates/branchyard/src/tasks/folder.rs"
+find = '''        match holds.map(has).transpose()? {'''
+replace = '''        match holds.map(has).transpose()?.filter(|has| *has) {'''
+package = "branchyard"
+tests = ["tasks::what_reaches_an_attempt_after_its_accept_was_cut_short_is_accepted_next"]
+
+[[rule]]
+id = "a-merge-deletes-nothing-that-nobody-committed"
+what = "`by merge --rm` keeps a branch whose worktree has, or may have, changes that nobody committed: the merge has left them out."
+contract = []
+file = "crates/branchyard-cli/src/commands/branch.rs"
+find = '''    let remove = asked && none_left;'''
+replace = '''    let remove = asked;'''
+package = "branchyard-cli"
+tests = [
+    "errors::a_merge_names_what_nobody_committed_and_keeps_it",
+    "errors::a_merge_that_cannot_look_for_what_nobody_committed_keeps_the_branch",
+]
+
+[[rule]]
+id = "nothing-uncommitted-is-said-of-the-branchs-own-folder"
+what = "While a branch's folder has something else checked out, asking what nobody committed there fails, instead of answering that there is nothing."
+contract = []
+file = "crates/branchyard/src/lib.rs"
+find = '''        if matches!(worktree.try_exists(), Ok(false)) {'''
+replace = '''        if workspace.is_none() || matches!(worktree.try_exists(), Ok(false)) {'''
+package = "branchyard"
+tests = ["candidate::uncommitted_fails_while_the_folder_has_something_else_checked_out"]
 
 # ---- Judging ----
 
@@ -676,8 +875,10 @@ id = "a-lease-is-taken-from-the-record-as-read"
 what = "A lease is refused to an engine whose copy of the record is out of date, so what another did in between is never undone."
 contract = ["O1"]
 file = "crates/branchyard/src/sqlite.rs"
-find = '''if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? {'''
-replace = '''if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? && false {'''
+find = '''                if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? {
+                    return Ok(Acquired::Changed);'''
+replace = '''                if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? && false {
+                    return Ok(Acquired::Changed);'''
 package = "branchyard"
 tests = ["conformance::sqlite::taken_as_read", "fault_sweep::what_another_engine_does_after_a_read_is_never_undone"]
 
@@ -1041,7 +1242,7 @@ find = '''    for name in names {
     }
     let (held, lease) = crate::ops::hold(yard, parent)?;
     let joined = join_each(yard, &held, names);
-    let_go(yard, &held, lease)?;
+    candidate::let_go(yard, lease)?;
     joined'''
 replace = '''    let mut stops = Vec::new();
     for name in names {
@@ -1052,7 +1253,7 @@ replace = '''    let mut stops = Vec::new();
     }
     let (held, lease) = crate::ops::hold(yard, parent)?;
     let joined = join_each(yard, &held, names);
-    let_go(yard, &held, lease)?;
+    candidate::let_go(yard, lease)?;
     for (name, stop) in stops {
         update_landing(yard, name, |l| l.unfinished = Some(stop.clone()))?;
     }

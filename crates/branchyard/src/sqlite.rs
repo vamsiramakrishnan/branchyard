@@ -25,9 +25,9 @@ use serde_json::Value;
 
 use crate::graph::{Dependency, GraphBackend, GraphCommit};
 use crate::state::{
-    pick_port, Acquired, Backend, Begun, Ending, FeedRow, Fence, LeaseRow, Owner, PoolBackend,
-    PortBackend, ProcessRow, Record, ReservationRow, SandboxBackend, SandboxKind, SandboxRow,
-    SlotRow, SlotState, SteerRow, StepRow,
+    pick_port, Acquired, Amended, Backend, Begun, Ending, FeedRow, Fence, LeaseRow, Owner,
+    PoolBackend, PortBackend, ProcessRow, Record, ReservationRow, SandboxBackend, SandboxKind,
+    SandboxRow, SlotRow, SlotState, SteerRow, StepRow,
 };
 use crate::storage::{
     ArtifactRef, ArtifactRow, Identity, LegacyBinder, LegacyBranch, LockOutcome, NewArtifact,
@@ -1458,6 +1458,23 @@ impl Backend for Sqlite {
             )
             .map_err(|e| db("release", e))?;
             Ok(())
+        })
+    }
+
+    fn amend(&self, seen: &Record, ending: &Ending<'_>) -> Result<Amended, Error> {
+        let name = &seen.info.name;
+        self.tx(true, |tx| {
+            if held(tx, name)? {
+                return Ok(Amended::Held);
+            }
+            if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? {
+                return Ok(Amended::Changed);
+            }
+            put(tx, ending.record())?;
+            for event in ending.events() {
+                insert_event(tx, name, event)?;
+            }
+            Ok(Amended::Written)
         })
     }
 

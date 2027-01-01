@@ -1742,7 +1742,7 @@ pub(crate) fn fork(
         ));
     }
     let store = yard.store();
-    let parent = store.read(name)?;
+    let parent = crate::candidate::current(yard, name)?;
     crate::sandbox_delegation::check_fork(&parent)?;
     // At a checkpoint: its commit, and what the parent's events say of it.
     let checkpoint = match at {
@@ -2028,7 +2028,7 @@ pub(crate) fn reincarnate_with(
         ));
     }
     let store = yard.store();
-    let parent = store.read(name)?;
+    let parent = crate::candidate::current(yard, name)?;
     crate::sandbox_delegation::check_fork(&parent)?;
     let candidate = match (parent.info.candidate.clone(), how.from_base) {
         (Some(candidate), _) => Some(candidate),

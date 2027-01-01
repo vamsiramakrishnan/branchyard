@@ -275,6 +275,113 @@ fn a_merge_says_which_command_frees_the_name() {
     assert!(removed.ends_with("removed two\n"), "{removed}");
 }
 
+/// A merge takes what is committed. What a person left in the branch's
+/// worktree it names, and `--rm` does not delete it.
+#[test]
+fn a_merge_names_what_nobody_committed_and_keeps_it() {
+    let repo = Repo::new();
+    repo.branch("one", &[]);
+    let worktree = repo.root.join(".branchyard/worktrees/one");
+    for n in 1..=6 {
+        fs::write(worktree.join(format!("{n}.txt")), "left\n").unwrap();
+    }
+    let merged = repo.ok(&["merge", "one", "--into", "main", "--rm"]);
+    assert_eq!(
+        stderr(&merged),
+        format!(
+            "by: one's worktree has changes that nobody committed, so main lacks them: \
+             1.txt, 2.txt, 3.txt, 4.txt, 5.txt and 1 more\n\
+             by: commit them in {}, then run `by merge one --into main --rm` again\n\
+             by: kept one; `by rm one` deletes it with those changes\n",
+            fs::canonicalize(&worktree).unwrap().display()
+        )
+    );
+    let text = stdout(&merged);
+    assert!(text.starts_with("merged one into main ("), "{text}");
+    assert!(!text.contains("removed one"), "{text}");
+    assert!(worktree.join("6.txt").is_file());
+
+    // Done as it says, they are merged, and the branch goes.
+    let there = worktree.to_str().unwrap();
+    repo.git(&["-C", there, "add", "."]);
+    repo.git(&["-C", there, "commit", "-q", "-m", "by hand"]);
+    let again = repo.json(&["merge", "one", "--into", "main", "--rm", "--json"]);
+    assert_eq!(again["uncommitted"], serde_json::json!([]));
+    assert_eq!(again["removed"], true);
+    assert!(repo.root.join("6.txt").is_file());
+    assert!(!worktree.exists());
+
+    // As JSON, too.
+    let out = repo.by_agent(&["run", "WRITE two.txt=2", "--name", "two"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    fs::write(repo.root.join(".branchyard/worktrees/two/left.txt"), "x").unwrap();
+    let out = repo.ok(&["merge", "two", "--into", "main", "--rm", "--json"]);
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["uncommitted"], serde_json::json!(["left.txt"]));
+    assert_eq!(value["removed"], false);
+    assert!(
+        stderr(&out).contains("main lacks them: left.txt"),
+        "{out:?}"
+    );
+}
+
+/// A look that fails has not found that there is nothing: the branch stays.
+/// One whose folder is gone has nothing there, and goes.
+#[test]
+fn a_merge_that_cannot_look_for_what_nobody_committed_keeps_the_branch() {
+    type Spoil = fn(&Repo, &str);
+    let ways: [Spoil; 2] = [
+        |repo, _| fs::write(repo.root.join(".git/worktrees/one/index"), "junk").unwrap(),
+        // Whose changes are these? Nobody can tell.
+        |repo, there| drop(repo.git(&["-C", there, "checkout", "-q", "--detach"])),
+    ];
+    for spoil in ways {
+        let repo = Repo::new();
+        repo.branch("one", &[]);
+        let worktree = repo.root.join(".branchyard/worktrees/one");
+        fs::write(worktree.join("left.txt"), "left\n").unwrap();
+        spoil(&repo, worktree.to_str().unwrap());
+        let out = repo.ok(&["merge", "one", "--into", "main", "--rm", "--json"]);
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(value["uncommitted"], Value::Null);
+        assert_eq!(value["removed"], false);
+        let said = stderr(&out);
+        let kept =
+            "by: kept one; `by rm one` deletes it with what it may have that nobody committed\n";
+        assert!(said.contains(kept), "{said}");
+        assert!(worktree.join("left.txt").is_file());
+        assert!(repo.by(&["show", "one"]).status.success());
+    }
+
+    let repo = Repo::new();
+    let out = repo.by_agent(&["run", "WRITE two.txt=2", "--name", "two"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    fs::remove_dir_all(repo.root.join(".branchyard/worktrees/two")).unwrap();
+    let out = repo.ok(&["merge", "two", "--into", "main", "--rm"]);
+    assert_eq!(stderr(&out), "");
+    assert!(stdout(&out).ends_with("removed two\n"), "{}", stdout(&out));
+    assert!(repo.root.join("two.txt").is_file());
+}
+
+/// A branch that someone moved to commits without the one it started from
+/// cannot be merged, and the refusal says where to put that right.
+#[test]
+fn a_branch_moved_off_its_base_is_refused_with_the_way_back() {
+    let repo = Repo::new();
+    fs::write(repo.root.join("second.txt"), "2\n").unwrap();
+    repo.git(&["add", "second.txt"]);
+    repo.git(&["commit", "-q", "-m", "second"]);
+    repo.branch("one", &[]);
+    let worktree = repo.root.join(".branchyard/worktrees/one");
+    let there = worktree.to_str().unwrap();
+    repo.git(&["-C", there, "reset", "-q", "--hard", "main~1"]);
+    let refused = repo.by(&["merge", "one", "--into", "main"]);
+    assert!(!refused.status.success());
+    let said = stderr(&refused);
+    assert!(said.contains("does not descend from base"), "{said}");
+    assert!(said.contains("next: by open one"), "{said}");
+}
+
 #[test]
 fn a_missing_harness_says_how_to_install_or_pick_one() {
     let repo = Repo::new();

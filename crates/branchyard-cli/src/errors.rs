@@ -442,10 +442,24 @@ pub(crate) fn sdk(error: &Error, branch: Option<&str>) -> Report {
             .next(format!("by send {name} \"<prompt>\" (starts another turn)")),
         Error::Config(_) => Report::new(error.kind(), error.to_string())
             .next("by doctor (checks branchyard.toml and the user configuration)"),
+        Error::InvalidCandidate(_) => {
+            invalid_candidate(Report::new(error.kind(), error.to_string()), branch)
+        }
         other => Report::new(other.kind(), other.to_string()),
     };
     report.detail = error.detail();
     report
+}
+
+/// A candidate that cannot be merged, such as one whose git branch was moved
+/// by hand to commits that are not on top of the one it started from.
+fn invalid_candidate(report: Report, branch: Option<&str>) -> Report {
+    match branch.filter(|name| is_name(name)) {
+        Some(name) => report.next(format!(
+            "by open {name} (rebase its git branch onto that base, or merge it with git)"
+        )),
+        None => report,
+    }
 }
 
 /// A harness that cannot start: install it when it is missing, else see
@@ -607,6 +621,7 @@ fn by_kind(kind: &str, message: &str, detail: Option<&Value>, branch: Option<&st
             report.next("commit or stash your changes on the target worktree, then retry")
         }
         "config" => report.next("by doctor (checks branchyard.toml and the user configuration)"),
+        "invalid_candidate" => invalid_candidate(report, branch),
         _ => report,
     }
 }

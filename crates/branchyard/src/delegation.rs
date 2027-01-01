@@ -3982,17 +3982,20 @@ impl Local {
         // nothing to wait for.
         let nothing = git::integrating(&self.yard.root, git_branch) && {
             let _lock = git::lock();
-            !workspace.uncommitted().map_err(git::error)?
+            workspace.uncommitted().map_err(git::error)?.is_empty()
         };
         if !nothing {
             let _turn = integrate::turn_to_commit(&self.yard, git_branch, |said| {
                 Recorder::open(&self.store(), &self.branch, self.options.observer.clone())?
                     .record(said)
             })?;
-            let _lock = git::lock();
-            workspace
-                .snapshot(&format!("{git_branch}: {why}"))
-                .map_err(git::error)?;
+            {
+                let _lock = git::lock();
+                workspace
+                    .snapshot(&format!("{git_branch}: {why}"))
+                    .map_err(git::error)?;
+            }
+            crate::candidate::moved(&self.yard, git_branch);
         }
         git::local_branch(&self.yard.root, git_branch)?
             .ok_or_else(|| Error::Git(format!("{git_branch} is missing")))
@@ -4164,7 +4167,7 @@ impl Local {
     fn inspect(&self, branch: &str) -> Result<Inspection, Error> {
         self.require_descendant(branch, true)?;
         let store = self.store();
-        let record = store.read(branch)?;
+        let record = crate::candidate::shown(&self.yard, branch)?;
         let own = branch == self.branch;
         let max_usd = match own {
             true => self.options.budget.max_usd,
