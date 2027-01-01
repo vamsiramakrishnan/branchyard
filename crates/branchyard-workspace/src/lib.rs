@@ -37,23 +37,24 @@ mod branch;
 mod check;
 pub mod git;
 pub mod include;
-mod inner;
 mod integrate;
+mod look;
 pub mod materialize;
 mod moving;
 mod power;
 mod repo;
 mod staged;
+mod stand_in;
 mod worktree_list;
 
 pub use branch::{BranchName, InvalidBranchName, BRANCH_PREFIX};
 pub use check::{Check, OUTPUT_TAIL_BYTES};
 pub use git::{Git, GitError};
-pub use inner::{InnerRepository, OnlyThere};
 pub use integrate::{
     CheckResult, Integrated, IntegratedMany, IntegrationError, MergedCandidate, MergedWorktree,
     Verified,
 };
+pub use look::{InnerRepository, Look, OnlyThere};
 pub use moving::unlock;
 pub use power::{mktree, sync_new_objects};
 pub use repo::{Candidate, Commit, DiffStat, Rebased, Repository, Workspace};

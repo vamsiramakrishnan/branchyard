@@ -254,6 +254,41 @@ fn a_folder_task_writes_the_folder_only_on_accept_and_never_over_an_outside_edit
     assert_eq!(fs::read_dir(&f.folder).unwrap().count(), 3);
 }
 
+/// Whoever gave a task a folder may not know git, and what nobody committed in
+/// the attempt's folder is one copy away. Of a large file, git there would not
+/// even see that it changed.
+#[test]
+fn an_accept_says_where_to_copy_from_what_it_left_out() {
+    let f = Fixture::new();
+    fs::write(f.folder.join("big.bin"), "a large file\n").unwrap();
+    fs::write(f.folder.join("a.txt"), "one\n").unwrap();
+    let folder = f.folder.to_str().unwrap();
+    let inner = "SH echo new > new.txt\n\
+                 SH git init -q app && cd app && echo w > w.txt && git add . \
+                 && git -c user.name=T -c user.email=t@l commit -q -m own";
+    let new = ["task", "new", "--large-threshold", "5", "--folder", folder];
+    ok(&f.by_agent(&f.dir, &[&new[..], &[inner, "--name", "edit"]].concat()));
+    let task = f.json(&f.dir, &["task", "show", "edit", "--json"]);
+    let worktree = Path::new(task["attempts"][0]["worktree"].as_str().unwrap());
+    fs::write(worktree.join("big.bin"), "another large file\n").unwrap();
+
+    let out = f.by_in(&f.dir, &["task", "accept", task["id"].as_str().unwrap()]);
+    ok(&out);
+    let there = worktree.display();
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "by: edit's worktree has changes that nobody committed, so {folder} lacks them: \
+             big.bin\n\
+             by: copy them from {there}\n\
+             by: edit's worktree has files inside other git repositories, so {folder} lacks \
+             them: app\n\
+             by: copy them from {there}\n"
+        )
+    );
+    assert!(f.folder.join("new.txt").is_file());
+}
+
 #[test]
 fn a_task_is_rewound_and_forked_by_its_id() {
     let f = Fixture::new();

@@ -1,5 +1,7 @@
 //! Looking at and finishing branches: `by ls`, `show`, `diff`, `log`, `merge` and `rm`.
 
+use std::sync::mpsc::{self, RecvTimeoutError};
+
 use super::*;
 use branchyard::LeftBehind;
 
@@ -848,7 +850,7 @@ pub fn merge_judged(
             left_out.is_nothing(),
         )?;
     }
-    left_out.say(&target, &merge_again(branch, into, false));
+    left_out.say(&target, &merge_again(branch, into, false), true);
     Ok(())
 }
 
@@ -877,7 +879,8 @@ impl LeftOut {
             let info = branch.info();
             left_out.worktree.clone_from(&info.worktree);
             left_out.commits = info.status == BranchStatus::Ready;
-            left_out.behind = best_effort(look, branch.left_behind());
+            let behind = saying_it_is_merged(&info.name, || branch.left_behind());
+            left_out.behind = best_effort(look, behind);
         }
         left_out
     }
@@ -888,8 +891,10 @@ impl LeftOut {
     }
 
     /// Say what `target` lacks for it, and how it gets there: `again` is the
-    /// command that merges the branch once more.
-    pub(crate) fn say(&self, target: &str, again: &str) {
+    /// command that merges the branch once more. Without `git`, whoever reads
+    /// it has files and no repository of their own, as with a folder that they
+    /// gave a task.
+    pub(crate) fn say(&self, target: &str, again: &str, git: bool) {
         let branch = &self.branch;
         if self.commits {
             eprintln!(
@@ -901,28 +906,53 @@ impl LeftOut {
             return;
         };
         let worktree = self.worktree.display();
+        let copy = format!("copy them from {worktree}");
         if let Some(named) = some_of(&behind.uncommitted) {
+            let is_submodule = |path: &String| {
+                !path.ends_with('/') && self.worktree.join(path).join(".git").exists()
+            };
+            let first = match behind.uncommitted.iter().any(is_submodule) {
+                true => ", first inside each submodule and then there,",
+                false => ",",
+            };
+            let how = match git {
+                true => format!("commit them in {worktree}{first} then run `{again}` again"),
+                false => copy.clone(),
+            };
             eprintln!(
                 "by: {branch}'s worktree has changes that nobody committed, so {target} lacks \
                  them: {named}\n\
-                 by: commit them in {worktree}, then run `{again}` again"
+                 by: {how}"
             );
         }
         if let Some(named) = some_of(&behind.submodules) {
             eprintln!(
                 "by: {branch}'s worktree has submodules with commits that nobody pushed, so \
                  {target} lacks them: {named}\n\
-                 by: push them from {worktree}"
+                 by: in each, under {worktree}, `git log --all --reflog --not --remotes` shows \
+                 them, and `git push origin COMMIT:refs/heads/NAME` pushes one"
+            );
+        }
+        if let Some(named) = some_of(&behind.not_checked_out) {
+            eprintln!(
+                "by: {branch} has submodules that are not checked out now, with commits that \
+                 nobody pushed, so {target} lacks them; git keeps them in {named}\n\
+                 by: for each such FOLDER, `git -C FOLDER --work-tree=. log --all --reflog --not \
+                 --remotes` shows them, and `git -C FOLDER --work-tree=. push origin \
+                 COMMIT:refs/heads/NAME` pushes one"
             );
         }
         if let Some(named) = some_of(&behind.repositories) {
             let ask = format!("commit the files in {named} here, not as a git repository");
+            let (name, ask) = (shell_quote(branch), shell_quote(&ask));
+            let or = match git {
+                true => format!(", or run `by send {name} {ask}` and then `{again}` again"),
+                false => String::new(),
+            };
             eprintln!(
                 "by: {branch}'s worktree has files inside other git repositories, so {target} \
                  lacks them: {named}\n\
-                 by: copy them from {worktree}, or run `by send {} {}` and then `{again}` again",
-                shell_quote(branch),
-                shell_quote(&ask)
+                 by: {copy}{or}"
             );
         }
     }
@@ -940,15 +970,50 @@ impl LeftOut {
     }
 }
 
+/// Do `look`, and say after a few seconds that `branch` is merged: an agent can
+/// have left a file there that git waits on.
+fn saying_it_is_merged<T>(branch: &str, look: impl FnOnce() -> T) -> T {
+    const A_WHILE: Duration = Duration::from_secs(3);
+    let (looking, ended) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            if ended.recv_timeout(A_WHILE) == Err(RecvTimeoutError::Timeout) {
+                eprintln!(
+                    "by: {branch} is merged; looking for what that left out takes a while \
+                     (Ctrl-C ends it, and the merge stands)"
+                );
+            }
+        });
+        let found = look();
+        drop(looking);
+        found
+    })
+}
+
 /// The first few of `paths`, and how many more there are; `None` for none.
 fn some_of(paths: &[String]) -> Option<String> {
     const NAMED: usize = 5;
     let (named, more) = paths.split_at(paths.len().min(NAMED));
+    let named: Vec<String> = named.iter().map(|path| legible(path)).collect();
     let named = (!named.is_empty()).then(|| named.join(", "))?;
     Some(match more.len() {
         0 => named,
         more => format!("{named} and {more} more"),
     })
+}
+
+/// `path`, quoted as in a program if it has a character that a terminal acts on
+/// or does not show. An agent chose the name, and can have put a command for
+/// the terminal or another line in it.
+fn legible(path: &str) -> String {
+    let parts = path.split(['\'', '"', '\\']);
+    match parts
+        .into_iter()
+        .all(|part| part.escape_debug().eq(part.chars()))
+    {
+        true => path.to_owned(),
+        false => format!("{path:?}"),
+    }
 }
 
 /// The command that merges `branch` again as this one did.
@@ -1004,7 +1069,7 @@ pub fn merge_as(
     let remove = asked && whole;
     let say_left_out = || {
         if let Some(left_out) = &left_out {
-            left_out.say(&merged.target, &merge_again(branch, into, asked));
+            left_out.say(&merged.target, &merge_again(branch, into, asked), true);
             if asked && !whole {
                 left_out.say_kept();
             }

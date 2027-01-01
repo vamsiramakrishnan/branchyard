@@ -3981,8 +3981,9 @@ impl Local {
         // Children start while others land: with nothing to commit, there is
         // nothing to wait for.
         let nothing = git::integrating(&self.yard.root, git_branch) && {
-            let _lock = git::lock();
-            workspace.uncommitted().map_err(git::error)?.is_empty()
+            let look = workspace.look(crate::workspace::LOOK);
+            let uncommitted = look.and_then(|look| look.uncommitted());
+            uncommitted.map_err(git::error)?.is_empty()
         };
         if !nothing {
             let _turn = integrate::turn_to_commit(&self.yard, git_branch, |said| {

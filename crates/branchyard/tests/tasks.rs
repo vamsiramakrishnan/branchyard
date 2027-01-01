@@ -12,6 +12,7 @@ use crate::common;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use branchyard::tasks::{self, NewTask, Pointer, TaskFiles, TaskRepo};
 use branchyard::{BranchStatus, Envelope, Error, Policy, Spawn, TaskOptions, Yard};
@@ -653,8 +654,15 @@ fn large_files_are_chunked_shared_between_tasks_and_restored_byte_for_byte() {
     );
     assert!(branch.left_behind().unwrap().is_empty());
     // An edit since the last checkpoint is seen, and refuses a rewind.
-    fs::write(worktree.join("big.bin"), b"edited by hand").unwrap();
+    let edited: Vec<u8> = v3.iter().map(|byte| !byte).collect();
+    fs::write(worktree.join("big.bin"), edited).unwrap();
     assert_eq!(branch.left_behind().unwrap().uncommitted, ["big.bin"]);
+    // One of another size is, too, and nobody reads it to tell.
+    let started = Instant::now();
+    let long = fs::File::create(worktree.join("big.bin")).unwrap();
+    long.set_len(1 << 40).unwrap();
+    assert_eq!(branch.left_behind().unwrap().uncommitted, ["big.bin"]);
+    assert!(started.elapsed() < Duration::from_secs(60));
     let refused = branch.rewind(2).unwrap_err();
     assert!(refused.to_string().contains("big.bin"), "{refused}");
     fs::write(worktree.join("big.bin"), &v3).unwrap();

@@ -4,7 +4,7 @@
     python3 tools/check_rules.py --check              every rule still applies; builds nothing
     python3 tools/check_rules.py                      undo every rule, one at a time
     python3 tools/check_rules.py --rule ID            only this one (repeatable)
-    python3 tools/check_rules.py --shard 1/2          the first of two halves, for CI
+    python3 tools/check_rules.py --shard 1/3          the first of three parts, for CI
 
 A passing test says the code does something; it does not say the test would fail if the
 code stopped. tools/rules.toml names rules that matter, each as a [[rule]]:

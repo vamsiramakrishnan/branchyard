@@ -18,18 +18,25 @@
 //! that one right after ([`moved`]).
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::time::{Duration, Instant};
 
-use branchyard_support::{best_effort, best_effort_once};
+use branchyard_support::best_effort_once;
 use branchyard_workspace::BRANCH_PREFIX;
 
+use crate::git::{self, In};
 use crate::state::{Amended, Ending, Lease, Record};
 use crate::wake::is_parked;
-use crate::{git, Activity, BranchStatus, CandidateInfo, Error, Yard};
+use crate::workspace::LOOK;
+use crate::{Activity, BranchStatus, CandidateInfo, Error, Yard};
 
 /// What a branch that started from `base` offers with its git branch at
 /// `head`: nothing, when it holds what it started from.
-pub(crate) fn of(root: &Path, base: &str, head: &str) -> Result<Option<CandidateInfo>, Error> {
+pub(crate) fn of<'a>(
+    root: impl Into<In<'a>>,
+    base: &str,
+    head: &str,
+) -> Result<Option<CandidateInfo>, Error> {
+    let root = root.into();
     if git::same_tree(root, base, head)? {
         return Ok(None);
     }
@@ -97,7 +104,7 @@ fn settles(record: &mut Record) -> &mut BranchStatus {
 }
 
 /// Whether the local branch `target` has `commit`.
-fn has(root: &Path, target: &str, commit: &str) -> Result<bool, Error> {
+fn has(root: In<'_>, target: &str, commit: &str) -> Result<bool, Error> {
     match git::local_branch(root, target)? {
         Some(there) => git::test(root, &["merge-base", "--is-ancestor", commit, &there]),
         None => Ok(false),
@@ -107,35 +114,49 @@ fn has(root: &Path, target: &str, commit: &str) -> Result<bool, Error> {
 /// Whether `record`'s branch, at `head` with the files that it started from,
 /// has something to merge all the same: its work was merged, and it has taken
 /// that back since, which the target does not know.
-fn takes_back(yard: &Yard, record: &Record, head: &str) -> Result<bool, Error> {
+fn takes_back(yard: &Yard, root: In<'_>, record: &Record, head: &str) -> Result<bool, Error> {
     let events = crate::record::read(&yard.store(), &record.info.name)?;
     let merged = events.iter().rev().find_map(|event| match &event.activity {
         Activity::Status(BranchStatus::Merged { target, .. }) => Some(target),
         _ => None,
     });
     match merged {
-        Some(target) => Ok(!has(yard.root(), target, head)?),
+        Some(target) => Ok(!has(root, target, head)?),
         None => Ok(false),
     }
+}
+
+/// When a look that begins now has to end. An agent can write where git keeps
+/// its references and its objects, and git waits for ever for a named pipe.
+fn in_time() -> Instant {
+    Instant::now() + LOOK
 }
 
 /// `record` as it should be stored, when its git branch is elsewhere than it
 /// says; `None` when it is there, or when the status does not go by it.
 pub(crate) fn along(yard: &Yard, record: &Record) -> Result<Option<Along>, Error> {
+    along_by(yard, record, in_time())
+}
+
+/// [`along`], which fails if git has not said all by `until`.
+fn along_by(yard: &Yard, record: &Record, until: Instant) -> Result<Option<Along>, Error> {
     let info = &record.info;
     if !follows(&info.status) || info.base.is_empty() {
         return Ok(None);
     }
-    let head = yard.repo.branch_head(&info.git_branch);
+    let head = yard.repo.branch_head(&info.git_branch, until);
     let Some(head) = head.map_err(git::error)?.map(|head| head.0) else {
         return Ok(None);
     };
     if head == recorded(record) {
         return Ok(None);
     }
-    let root = yard.root();
+    let root = In {
+        dir: yard.root(),
+        until: Some(until),
+    };
     let mut candidate = of(root, &info.base, &head)?;
-    if candidate.is_none() && takes_back(yard, record, &head)? {
+    if candidate.is_none() && takes_back(yard, root, record, &head)? {
         candidate = Some(CandidateInfo {
             commit: head.clone(),
             files_changed: 0,
@@ -175,22 +196,24 @@ pub(crate) fn along(yard: &Yard, record: &Record) -> Result<Option<Along>, Error
 /// `name`'s record, brought along with its git branch, for a step that acts
 /// on its candidate without holding it.
 pub(crate) fn current(yard: &Yard, name: &str) -> Result<Record, Error> {
-    bring(yard, yard.store().read(name)?)
+    bring(yard, yard.store().read(name)?, in_time())
 }
 
 /// [`current`] for a look at the branch, which shows what is stored when git
 /// cannot tell where the branch is.
 pub(crate) fn shown(yard: &Yard, name: &str) -> Result<Record, Error> {
     let record = yard.store().read(name)?;
-    let brought = best_effort_once(&along_with(name), bring(yard, record.clone()));
+    let brought = bring(yard, record.clone(), in_time());
+    let brought = best_effort_once(&along_with(name), brought);
     Ok(brought.unwrap_or(record))
 }
 
 /// `record`, as it was read, brought along with its git branch and stored
-/// so, unless someone holds the branch.
-fn bring(yard: &Yard, mut record: Record) -> Result<Record, Error> {
+/// so, unless someone holds the branch. Fails if that takes longer than
+/// `until`.
+fn bring(yard: &Yard, mut record: Record, until: Instant) -> Result<Record, Error> {
     let store = yard.store();
-    while let Some(along) = along(yard, &record)? {
+    while let Some(along) = along_by(yard, &record, until)? {
         match store.amend(&record, &along.ending())? {
             Amended::Written | Amended::Held => return Ok(along.record),
             Amended::Changed => record = store.read(&record.info.name)?,
@@ -222,10 +245,16 @@ pub(crate) fn let_go(yard: &Yard, lease: Lease) -> Result<(), Error> {
 /// is, if it is one's. A failure undoes nothing: the next step that takes
 /// the branch brings it along.
 pub(crate) fn moved(yard: &Yard, target: &str) {
+    moved_by(yard, target, in_time());
+}
+
+/// [`moved`], and it is a failure too when that takes longer than `until`.
+fn moved_by(yard: &Yard, target: &str, until: Instant) {
     let Some(name) = target.strip_prefix(BRANCH_PREFIX) else {
         return;
     };
-    match current(yard, name) {
+    let record = yard.store().read(name);
+    match record.and_then(|record| bring(yard, record, until)) {
         Err(Error::UnknownBranch(_)) => {}
         brought => {
             best_effort_once(&along_with(name), brought);
@@ -233,24 +262,37 @@ pub(crate) fn moved(yard: &Yard, target: &str) {
     }
 }
 
+/// How long [`all`] looks at one branch. Every command waits for that, and one
+/// that names the branch gives it [`LOOK`].
+const GLANCE: Duration = Duration::from_secs(10);
+
 /// Bring along every one of `records` whose git branch moved while nobody
 /// looked, such as by a commit made by hand. Those `held` by an engine are
 /// left to it, and one that fails to the next step that takes it.
 pub(crate) fn all(yard: &Yard, records: &[Record], held: &BTreeSet<&str>) {
+    all_within(yard, records, held, GLANCE);
+}
+
+/// [`all`] with `each` for a branch, and [`LOOK`] for all of them.
+pub(crate) fn all_within(yard: &Yard, records: &[Record], held: &BTreeSet<&str>, each: Duration) {
+    let end = in_time();
+    let soon = || end.min(Instant::now() + each);
     let between_turns = |record: &&Record| {
         follows(&record.info.status) && !held.contains(record.info.name.as_str())
     };
     let ours = || records.iter().filter(between_turns);
-    let heads = yard
-        .repo
-        .branch_heads(ours().map(|record| record.info.git_branch.as_str()));
-    let Some(heads) = best_effort("see where the git branches are", heads) else {
-        return;
-    };
+    let branches = ours().map(|record| record.info.git_branch.as_str());
+    let heads = yard.repo.branch_heads(branches, soon());
     for record in ours() {
-        let head = heads.get(record.info.git_branch.as_str());
-        if head.is_some_and(|head| head.0 != recorded(record)) {
-            moved(yard, &record.info.git_branch);
+        let branch = record.info.git_branch.as_str();
+        let moved = match heads.as_ref().map(|heads| heads.get(branch)) {
+            Ok(head) => head.is_some_and(|head| head.0 != recorded(record)),
+            // One of them cannot be read. It says so when asked alone, and
+            // keeps no other back.
+            Err(_) => true,
+        };
+        if moved {
+            moved_by(yard, branch, soon());
         }
     }
 }

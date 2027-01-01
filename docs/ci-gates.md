@@ -158,7 +158,7 @@ The Linux jobs of `nightly.yml` run on a stock runner and read the `workspace-te
 
 - `ignored` runs every `#[ignore]` test a stock runner can run, `cargo test --workspace --tests -- --ignored` (`--tests` leaves out the doctests: a code block marked `ignore` is an example, and `--ignored` would try to compile it), and skips the rest, each skip explained in the workflow. The children of crash and recovery tests run bare and return at once (their parent runs them with `--ignored --exact`). Skipped are the tests that need KVM and the Microsandbox `msb` runtime (`crates/branchyard-microsandbox/tests/microsandbox.rs`, behind the `microsandbox` feature, so not built), an Agent Substrate cluster (`crates/branchyard-substrate/tests/cluster.rs`, [testing live](testing-live.md)), the AIPlex that `tools/qualify_sandboxplex.py` starts, or openpyxl, and one that serves a page and never ends. The three that need a built Anvil (`crates/branchyard-cli/tests/anvil_e2e.rs`, run by hand with `ANVIL_BIN`) skip themselves and pass.
 - `repeat` runs the suites the flakes came from (bridge, workspace, the server's signals, sync and webhook, the CLI's connectors, devex and cli, the engine's) five times with 16 test threads on a 4-core runner, so that a test that needs a quiet machine fails at night, with its pass number, and not on a pull request. Nothing is scaled with `BY_TEST_TIMEOUT_SCALE`.
-- `rules` undoes each rule of `tools/rules.toml` and requires its tests to notice, half of them on each of two runners ([below](#undoing-a-rule)).
+- `rules` undoes each rule of `tools/rules.toml` and requires its tests to notice, a third of them on each of three runners ([below](#undoing-a-rule)).
 - `macos` runs the engine's tests on `macos-15` ([below](#the-engine-on-macos)).
 - `fuzz` fuzzes the byte parsers, two minutes a target ([below](#fuzzing)).
 
@@ -177,7 +177,7 @@ A passing test says that the code does something. It does not say that the test 
 ```sh
 python3 tools/check_rules.py --check                  # do the rules still fit the code? builds nothing
 python3 tools/check_rules.py --rule a-failed-check-does-not-move-the-target   # undo this one
-python3 tools/check_rules.py --shard 1/2              # half of them, as a nightly job does
+python3 tools/check_rules.py --shard 1/3              # a third of them, as a nightly job does
 ```
 
 | Printed | Means | Do |

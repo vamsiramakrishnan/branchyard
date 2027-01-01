@@ -15,28 +15,34 @@ use branchyard_support::time::{system_time_ms, system_time_nanos};
 use crate::git::{Git, GitError};
 use crate::moving;
 use crate::repo::Workspace;
+use crate::stand_in::text_of;
 
 /// `dir`'s own git directory, `<repository>/.git/worktrees/<id>` for a
-/// linked worktree. Read as gitrepository-layout(5) has it, since this is
-/// asked in every turn and a process costs milliseconds; git is asked about
-/// a layout that is not one of those.
+/// linked worktree. Git is asked about a layout that [`git_dir_on_disk`] does
+/// not know.
 pub(crate) fn own_git_dir(dir: &Path) -> Result<PathBuf, GitError> {
-    let dot = dir.join(".git");
-    if dot.is_file() {
-        let text = std::fs::read_to_string(&dot).map_err(GitError::Io)?;
-        if let Some(own) = text.strip_prefix("gitdir: ") {
-            return Ok(dir.join(own.trim_end_matches('\n')));
-        }
-    }
-    for own in [dot.as_path(), dir] {
-        if own.join("HEAD").is_file() && own.join("objects").is_dir() {
-            return Ok(own.to_owned());
-        }
+    if let Some(own) = git_dir_on_disk(dir)? {
+        return Ok(own);
     }
     let path = Git::new(dir)
         .args(["rev-parse", "--absolute-git-dir"])
         .run()?;
     Ok(PathBuf::from(path.trim_end_matches('\n')))
+}
+
+/// [`own_git_dir`] as gitrepository-layout(5) has it, since this is asked in
+/// every turn and a process costs milliseconds. `None` for a layout that is
+/// not one of those.
+pub(crate) fn git_dir_on_disk(dir: &Path) -> Result<Option<PathBuf>, GitError> {
+    let dot = dir.join(".git");
+    if std::fs::symlink_metadata(&dot).is_ok_and(|dot| dot.is_file()) {
+        if let Some(own) = text_of(&dot)?.strip_prefix("gitdir: ") {
+            return Ok(Some(dir.join(own.trim_end_matches('\n'))));
+        }
+    }
+    let is_one = |own: &&Path| own.join("HEAD").is_file() && own.join("objects").is_dir();
+    let own = [dot.as_path(), dir].into_iter().find(is_one);
+    Ok(own.map(Path::to_owned))
 }
 
 /// The directory that all the worktrees of `own`'s repository share: its
@@ -46,8 +52,7 @@ pub(crate) fn common_dir(own: &Path) -> Result<PathBuf, GitError> {
     if !common.is_file() {
         return Ok(own.to_owned());
     }
-    let to = std::fs::read_to_string(common).map_err(GitError::Io)?;
-    Ok(own.join(to.trim_end_matches('\n')))
+    Ok(own.join(text_of(&common)?.trim_end_matches('\n')))
 }
 
 /// Sync what makes `dir` a worktree, and the configuration that records its
@@ -249,5 +254,32 @@ mod tests {
             same(&own, Path::new(&named));
             same(&common_dir(&own).unwrap(), &common);
         }
+    }
+
+    /// An agent can write both files that name them, as long as it likes. They
+    /// are read no further than a path goes.
+    #[test]
+    fn a_file_that_names_a_git_directory_is_not_read_to_its_end() {
+        let scratch = Scratch::new("git-dirs-long");
+        let own = scratch.join("own");
+        std::fs::create_dir(&own).unwrap();
+        let (dot, commondir) = (scratch.join(".git"), own.join("commondir"));
+        let text = [
+            format!("gitdir: {}\n", own.display()),
+            "../common\n".to_owned(),
+        ];
+        for (file, text) in [&dot, &commondir].into_iter().zip(text) {
+            std::fs::write(file, text).unwrap();
+        }
+        assert_eq!(own_git_dir(scratch.path()).unwrap(), own);
+        assert_eq!(common_dir(&own).unwrap(), own.join("../common"));
+        for file in [&commondir, &dot] {
+            // A terabyte that takes no space on the disk.
+            let file = std::fs::File::options().write(true).open(file).unwrap();
+            file.set_len(1 << 40).unwrap();
+        }
+        let too_long = |e: GitError| assert!(e.to_string().ends_with("it is too long"), "{e}");
+        too_long(git_dir_on_disk(scratch.path()).unwrap_err());
+        too_long(common_dir(&own).unwrap_err());
     }
 }

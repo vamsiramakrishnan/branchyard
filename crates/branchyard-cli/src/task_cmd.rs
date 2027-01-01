@@ -405,7 +405,8 @@ fn accept(key: &str, attempt: Option<&str>, into: Option<&str>, as_json: bool) -
             again.push_str(&format!(" {flag} {}", shell_quote(value)));
         }
     }
-    LeftOut::of(&yard, &accepted.attempt).say(&target, &again);
+    let git = view.task.files == TaskFiles::Repository;
+    LeftOut::of(&yard, &accepted.attempt).say(&target, &again, git);
     Ok(())
 }
 

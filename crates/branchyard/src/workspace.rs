@@ -264,6 +264,9 @@ pub struct LeftBehind {
     /// The submodules with commits that nobody pushed, as far as git knows.
     /// The branch has at most the ids of those commits.
     pub submodules: Vec<String>,
+    /// The same of submodules that are not checked out any more: the git
+    /// directories that still have the commits, and that go with the worktree.
+    pub not_checked_out: Vec<String>,
     /// The folders that are git repositories of their own, and no submodules.
     /// The branch has the id of a commit there, and none of the files.
     pub repositories: Vec<String>,
@@ -276,33 +279,40 @@ impl LeftBehind {
     }
 }
 
+/// How long a look at a worktree may take. An agent can leave files there that
+/// git waits on for ever, and a large repository on a slow disk needs its time.
+pub(crate) const LOOK: Duration = Duration::from_secs(5 * 60);
+
 /// What the worktree of `record`'s branch has that the branch has not.
 pub(crate) fn left_behind(yard: &Yard, record: &Record) -> Result<LeftBehind, Error> {
     let name = crate::names::validate(&record.info.name)?;
     let own = &record.info.worktree;
     let gone = |folder: &Path| matches!(folder.try_exists(), Ok(false));
-    let _lock = git::lock();
     // A removal deletes the folder that has the branch checked out. Git still
     // has one on its list that somebody deleted.
-    let not_elsewhere = || match yard.repo.workspace(&name).map_err(git::error)? {
-        Some(other) if !gone(&other.path) => Err(Error::State(format!(
-            "{} is checked out in {}, and not in its own folder {}",
-            record.info.git_branch,
-            other.path.display(),
-            own.display()
-        ))),
-        _ => Ok(()),
+    let not_elsewhere = || {
+        let _lock = git::lock();
+        match yard.repo.workspace(&name).map_err(git::error)? {
+            Some(other) if !gone(&other.path) => Err(Error::State(format!(
+                "{} is checked out in {}, and not in its own folder {}",
+                record.info.git_branch,
+                other.path.display(),
+                own.display()
+            ))),
+            _ => Ok(()),
+        }
     };
     if gone(own) {
         not_elsewhere()?;
-        return Ok(LeftBehind::default());
     }
     let base = Commit(record.info.base.clone());
     let workspace = yard
         .repo
         .workspace_on_record(name.clone(), own.clone(), base)
         .excluding(excluded(record));
-    let uncommitted = match workspace.uncommitted() {
+    let look = workspace.look(LOOK);
+    let look = look.and_then(|look| Ok((look.uncommitted()?, look)));
+    let (uncommitted, look) = match look {
         Err(GitError::NotOnBranch { expected, actual }) => {
             not_elsewhere()?;
             let on = actual.as_deref().unwrap_or("no branch");
@@ -316,13 +326,11 @@ pub(crate) fn left_behind(yard: &Yard, record: &Record) -> Result<LeftBehind, Er
         uncommitted,
         ..LeftBehind::default()
     };
-    // In a task's own repository, those that git is told to leave alone.
-    let large = crate::tasks::before_reset(yard, own)?;
-    left.uncommitted.extend(large);
-    for inner in workspace.inner_repositories().map_err(git::error)? {
+    for inner in look.inner_repositories().map_err(git::error)? {
         let named = match inner.has {
             OnlyThere::Changes => &mut left.uncommitted,
             OnlyThere::Commits => &mut left.submodules,
+            OnlyThere::CommitsNotCheckedOut => &mut left.not_checked_out,
             OnlyThere::Everything => &mut left.repositories,
         };
         // One may have a new commit, which is a change here, and more.
@@ -330,6 +338,9 @@ pub(crate) fn left_behind(yard: &Yard, record: &Record) -> Result<LeftBehind, Er
             named.push(inner.path);
         }
     }
+    // In a task's own repository, those that git is told to leave alone.
+    left.uncommitted
+        .extend(crate::tasks::large_changes(yard, own, &look)?);
     Ok(left)
 }
 

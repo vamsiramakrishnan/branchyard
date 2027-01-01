@@ -5,6 +5,9 @@
 //! the target has all that the branch holds, so whoever merges the lead next,
 //! and knows nothing of it, leaves no work out.
 
+use std::collections::BTreeSet;
+use std::time::Instant;
+
 use super::*;
 
 const KID: &str = "kid";
@@ -221,6 +224,45 @@ fn a_look_keeps_nobody_from_a_branch() {
     };
     during(&|n| Fault::Commit("pause", n));
     during(&|n| Fault::Commit("pause-read", n));
+}
+
+/// An agent can write where git keeps its branches and its objects, and git
+/// waits for ever for what comes out of a pipe there. That branch is then shown
+/// as it is stored, and every other one as it is.
+#[test]
+fn a_look_ends_though_git_waits_and_keeps_no_other_branch_back() {
+    let trial = Trial::ready_for(Act::Arrive, None);
+    let yard = trial.yard().unwrap();
+    let read = |name: &str| yard.store().read(name).unwrap();
+    let offers = |name: &str| read(name).info.candidate.unwrap().commit;
+    let pipe = |at: PathBuf| {
+        assert!(Command::new("mkfifo").arg(at).status().unwrap().success());
+    };
+    let kid = offers(KID);
+    let look = || {
+        let mine = trial.commit_by_hand(LEAD);
+        wait::until("the lead to be brought along", || {
+            let (both, started) = ([read(KID), read(NAME)], Instant::now());
+            let soon = Duration::from_millis(500);
+            crate::candidate::all_within(&yard, &both, &BTreeSet::new(), soon);
+            assert!(started.elapsed() < Duration::from_secs(60));
+            assert_eq!(offers(KID), kid);
+            offers(NAME) == mine
+        });
+    };
+
+    let (branches, commit) = (trial.root().join(".git/refs/heads/by"), "12".repeat(20));
+    let objects = trial.root().join(".git/objects/12");
+    std::fs::create_dir_all(&objects).unwrap();
+    pipe(objects.join(&commit[2..]));
+    std::fs::write(branches.join(KID), format!("{commit}\n")).unwrap();
+    look();
+    pipe(branches.join("pipe"));
+    std::fs::write(branches.join(KID), "ref: refs/heads/by/pipe\n").unwrap();
+    look();
+    std::fs::remove_file(branches.join(KID)).unwrap();
+    pipe(branches.join(KID));
+    look();
 }
 
 fn left_nothing_out(trial: &Trial, mine: &str, ended: ExitStatus) -> Result<(), String> {

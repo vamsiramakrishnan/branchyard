@@ -797,7 +797,7 @@ fn left_behind_fails_while_the_folder_has_something_else_checked_out() {
     fs::rename(f.dir.join("aside"), worktree).unwrap();
     git(worktree, &["checkout", "-q", "by/lead"]);
     assert_eq!(uncommitted(&lead), ["left.txt"]);
-    // Git would answer for the repository that the folder lies in.
+    // Git in the folder would answer for the repository that it lies in.
     fs::remove_file(worktree.join(".git")).unwrap();
-    refused();
+    assert_eq!(uncommitted(&lead), ["left.txt"]);
 }

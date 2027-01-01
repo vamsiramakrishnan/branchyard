@@ -205,14 +205,30 @@ impl CommandFormat {
             line.push_str(": ");
         }
         match (&fields.context, &fields.error) {
-            (Some(context), Some(error)) => line.push_str(&format!("{context}: {error}")),
-            _ => line.push_str(&fields.message),
+            (Some(context), Some(error)) => line.push_str(&shown(&format!("{context}: {error}"))),
+            _ => line.push_str(&shown(&fields.message)),
         }
         for (name, value) in &fields.rest {
-            line.push_str(&format!(" {name}={value}"));
+            line.push_str(&shown(&format!(" {name}={value}")));
         }
         line
     }
+}
+
+/// `text` for a terminal, which then shows all of it and does nothing else. An
+/// error can name a file that an agent made, and there can be a command for the
+/// terminal in that name, or a line that looks like one of ours.
+fn shown(text: &str) -> String {
+    let mut shown = String::new();
+    for part in text.split_inclusive(['\n', '\t', '\'', '"', '\\']) {
+        let plain = part.trim_end_matches(['\n', '\t', '\'', '"', '\\']);
+        shown.extend(plain.escape_debug());
+        match &part[plain.len()..] {
+            "\n" => shown.push_str("\n  "),
+            as_it_is => shown.push_str(as_it_is),
+        }
+    }
+    shown
 }
 
 impl<S, N> FormatEvent<S, N> for CommandFormat
@@ -280,6 +296,20 @@ mod tests {
     fn a_best_effort_failure_is_one_by_warning_line() {
         let line = CommandFormat { ansi: false }.line(Level::WARN, "x", &best_effort_fields());
         assert_eq!(line, "by: warning: destroy the sandbox: gone");
+    }
+
+    /// A terminal does what an escape sequence says, and a name can hold one.
+    #[test]
+    fn a_name_in_a_warning_gives_the_terminal_no_command() {
+        let fields = Fields {
+            context: Some("look".into()),
+            error: Some("\u{1b}[2K\rmerged 'caf\u{e9}'\nremoved \u{202e}one\t\"x\\y\"".into()),
+            ..Fields::default()
+        };
+        let line = CommandFormat { ansi: false }.line(Level::WARN, "x", &fields);
+        let shown = "by: warning: look: \\u{1b}[2K\\rmerged 'caf\u{e9}'\n  \
+                     removed \\u{202e}one\t\"x\\y\"";
+        assert_eq!(line, shown);
     }
 
     #[test]

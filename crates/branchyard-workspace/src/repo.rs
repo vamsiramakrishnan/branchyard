@@ -7,8 +7,10 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use crate::git::{self, failed, identity_args, is_object_id, Git, GitError};
+use crate::stand_in::text_of;
 use crate::{moving, power, BranchName};
 
 /// Config key (under `branch.by/<name>.`) holding the commit a workspace
@@ -124,8 +126,8 @@ impl Repository {
 
     /// The commit that the local branch `branch` (`by/lead`) is at, or `None`
     /// when there is no such branch. See [`Repository::branch_heads`].
-    pub fn branch_head(&self, branch: &str) -> Result<Option<Commit>, GitError> {
-        Ok(self.branch_heads([branch])?.remove(branch))
+    pub fn branch_head(&self, branch: &str, until: Instant) -> Result<Option<Commit>, GitError> {
+        Ok(self.branch_heads([branch], until)?.remove(branch))
     }
 
     /// The commit that each of the local `branches` is at, without those that
@@ -134,13 +136,23 @@ impl Repository {
     /// since this is asked at each look at a branch and a process costs
     /// milliseconds. Git is asked, once, for those in neither: it may keep
     /// its references another way.
+    ///
+    /// An agent can write where the branches' own files are. So this fails for
+    /// one that its reader would wait for, such as a named pipe, or never come
+    /// to the end of, and when git has not answered by `until`.
     pub fn branch_heads<'a>(
         &self,
         branches: impl IntoIterator<Item = &'a str>,
+        until: Instant,
     ) -> Result<BTreeMap<&'a str, Commit>, GitError> {
         let common = power::common_dir(&power::own_git_dir(&self.root)?)?;
         let heads = common.join("refs/heads");
         let inside = |part| matches!(part, Component::Normal(_));
+        // And no link or folder: what one means there, git knows.
+        let is_its_own = |at: &Path| {
+            let at = fs::symlink_metadata(at);
+            at.is_ok_and(|at| !at.is_symlink() && !at.is_dir())
+        };
         let mut found = BTreeMap::new();
         let (mut packed, mut elsewhere) = (BTreeSet::new(), BTreeSet::new());
         for branch in branches {
@@ -148,14 +160,15 @@ impl Repository {
             if branch.is_empty() || !name.components().all(inside) {
                 continue;
             }
-            let at = fs::read_to_string(heads.join(name));
-            match at.as_deref().map(|at| at.trim_end_matches('\n')) {
-                Ok(at) if is_object_id(at) => {
-                    found.insert(branch, Commit(at.to_owned()));
+            let own = heads.join(name);
+            match text_of(&own) {
+                Ok(at) if is_object_id(at.trim_end_matches('\n')) => {
+                    found.insert(branch, Commit(at.trim_end_matches('\n').to_owned()));
                 }
                 Err(error) if error.kind() == ErrorKind::NotFound => {
                     packed.insert(branch);
                 }
+                Err(error) if is_its_own(&own) => return Err(error.into()),
                 _ => {
                     elsewhere.insert(branch);
                 }
@@ -181,6 +194,7 @@ impl Repository {
             let listed = Git::new(&self.root)
                 .args(["for-each-ref", "--format=%(objectname) %(refname:lstrip=2)"])
                 .args(elsewhere.iter().map(|name| format!("refs/heads/{name}")))
+                .until(until)
                 .run()?;
             for (at, name) in listed.lines().filter_map(|line| line.split_once(' ')) {
                 if let Some(branch) = elsewhere.get(name) {
@@ -569,10 +583,15 @@ fn base_key(name: &BranchName) -> String {
 }
 
 pub(crate) fn resolve_in(dir: &Path, rev: &str) -> Result<Commit, GitError> {
+    resolve_by(Git::new(dir), rev)
+}
+
+/// The commit that `rev` names, asked of `git`.
+pub(crate) fn resolve_by(git: Git, rev: &str) -> Result<Commit, GitError> {
     if rev.is_empty() || rev.starts_with('-') {
         return Err(GitError::InvalidRevision(rev.to_owned()));
     }
-    let (out, _) = Git::new(dir)
+    let (out, _) = git
         .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
         .arg(format!("{rev}^{{commit}}"))
         .output()?;
@@ -647,11 +666,11 @@ pub struct Workspace {
     pub name: BranchName,
     pub path: PathBuf,
     pub base: Commit,
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     /// Paths, relative to the worktree, that [`Workspace::snapshot`] and
     /// [`Workspace::diff`] leave out even when git would add them; see
     /// [`Workspace::excluding`].
-    exclude: Vec<String>,
+    pub(crate) exclude: Vec<String>,
 }
 
 /// What [`Workspace::rebase_onto`] did.
@@ -791,42 +810,6 @@ impl Workspace {
             head,
             stat,
         }))
-    }
-
-    /// The paths changed in the worktree that nobody committed on
-    /// `by/<name>`, which [`Workspace::snapshot`] would commit now. What
-    /// changed inside a git repository there is not among them
-    /// ([`Workspace::inner_repositories`]). Fails if HEAD left `by/<name>`.
-    /// Does not touch the worktree's index.
-    pub fn uncommitted(&self) -> Result<Vec<String>, GitError> {
-        moving::finish(&self.path)?;
-        let exclude = self.exclude.iter();
-        let status = Git::new(&self.path)
-            .args(["--no-optional-locks", "status", "--porcelain=v1", "-z"])
-            .args(["--branch", "--no-renames", "--untracked-files=all"])
-            // Git would look inside a submodule by that one's configuration.
-            .args(["--ignore-submodules=dirty"])
-            .args(["--", "."])
-            .args(exclude.map(|path| format!(":(exclude,literal){path}")))
-            .run()?;
-        let mut lines = status.split_terminator('\0');
-        // `## BRANCH...UPSTREAM`, or `## HEAD (no branch)`. In a folder with no
-        // checkout of its own, git speaks for the repository that it lies in.
-        let head = lines.next().and_then(|line| line.strip_prefix("## "));
-        let branch = head.and_then(|head| head.split("...").next());
-        let branch = branch.filter(|name| !name.contains(' '));
-        if branch != Some(self.name.branch().as_str()) {
-            return Err(GitError::NotOnBranch {
-                expected: self.name.branch(),
-                actual: branch.map(str::to_owned),
-            });
-        }
-        // Two letters and a space, then the path.
-        let mut paths: Vec<String> = lines
-            .filter_map(|line| line.get(3..).map(str::to_owned))
-            .collect();
-        paths.sort();
-        Ok(paths)
     }
 
     /// Unified diff from `base` to the current working tree, including

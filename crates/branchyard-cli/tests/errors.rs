@@ -6,6 +6,7 @@
 
 #![allow(clippy::panic, clippy::unwrap_used)] // tests: a panic is the failure report
 use std::fs;
+use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Output};
 
 use branchyard_testkit::{fake_agent, wait};
@@ -309,7 +310,9 @@ fn a_merge_names_what_nobody_committed_and_keeps_it() {
     assert_eq!(again["late_commits"], false);
     assert_eq!(
         again["left_behind"],
-        serde_json::json!({ "uncommitted": [], "submodules": [], "repositories": [] })
+        serde_json::json!({
+            "uncommitted": [], "submodules": [], "not_checked_out": [], "repositories": []
+        })
     );
     assert_eq!(again["removed"], true);
     assert!(repo.root.join("6.txt").is_file());
@@ -330,6 +333,84 @@ fn a_merge_names_what_nobody_committed_and_keeps_it() {
         stderr(&out).contains("main lacks them: left.txt"),
         "{out:?}"
     );
+}
+
+/// An agent chooses the names of its files. One can hold a command for the
+/// terminal, or another line that says that all is well.
+#[test]
+fn a_merge_quotes_the_names_that_a_terminal_would_not_show() {
+    let repo = Repo::new();
+    repo.branch("one", &[]);
+    let worktree = repo.root.join(".branchyard/worktrees/one");
+    let names = [
+        "a\u{1b}[2K\rby: one is done",
+        "b\nby: one is done",
+        "c\u{202e}txt.exe",
+        "é's \"file\" \\.txt",
+    ];
+    for name in names {
+        fs::write(worktree.join(name), "").unwrap();
+    }
+    let out = repo.ok(&["merge", "one", "--into", "main"]);
+    let named = r#""a\u{1b}[2K\rby: one is done", "b\nby: one is done", "c\u{202e}txt.exe", é's "file" \.txt"#;
+    let said = stderr(&out);
+    let first = said.lines().next().unwrap();
+    assert!(
+        first.ends_with(&format!("so main lacks them: {named}")),
+        "{said}"
+    );
+    assert_eq!(said.lines().count(), 2, "{said}");
+}
+
+/// An agent can leave a file that git waits on. The merge is done by then, and
+/// whoever waits for the rest hears so.
+#[test]
+fn a_merge_says_that_it_is_done_when_it_looks_for_long() {
+    let repo = Repo::new();
+    with_submodules(&repo, &["lib"]);
+    repo.branch("one", &[]);
+    let worktree = repo.root.join(".branchyard/worktrees/one");
+    let there = worktree.to_str().unwrap();
+    repo.git(&[&["-C", there], &LOCAL[..], &["update", "--init"]].concat());
+    let pipe = worktree.join("lib/.gitignore");
+    assert!(repo.command("mkfifo").arg(pipe).status().unwrap().success());
+
+    let said = repo.dir.join("said");
+    let mut merge = repo.command(repo.by_path());
+    merge.args(["merge", "one", "--rm"]).process_group(0);
+    let mut merge = merge
+        .stderr(fs::File::create(&said).unwrap())
+        .spawn()
+        .unwrap();
+    wait::until("by to say that it is merged", || {
+        let said = fs::read_to_string(&said).unwrap();
+        said.starts_with("by: one is merged; ")
+    });
+    // As Ctrl-C does, which a terminal sends to git as well. A shell has what
+    // it runs in the background ignore that signal, and so these tests.
+    let all = rustix::process::Pid::from_child(&merge);
+    rustix::process::kill_process_group(all, rustix::process::Signal::TERM).unwrap();
+    assert!(!merge.wait().unwrap().success());
+    assert_eq!(repo.git(&["show", "main:f.txt"]), "1\n");
+    let left = repo.ok(&["ls", "--json"]);
+    assert!(stdout(&left).contains("\"merged\""), "{}", stdout(&left));
+    assert!(worktree.join("f.txt").exists());
+}
+
+/// Every command looks at the git branches first, and an agent can write where
+/// git keeps them. Whoever asks for a list gets it, and hears of that once.
+#[test]
+fn a_list_waits_for_nothing_that_is_in_place_of_a_branch() {
+    let repo = Repo::new();
+    repo.branch("one", &[]);
+    let pipe = repo.root.join(".git/refs/heads/by/one");
+    fs::remove_file(&pipe).unwrap();
+    assert!(repo.command("mkfifo").arg(pipe).status().unwrap().success());
+    let out = repo.ok(&["ls"]);
+    assert!(stdout(&out).contains(" ready "), "{}", stdout(&out));
+    let said = stderr(&out);
+    let why = ".git/refs/heads/by/one: it is no file\n";
+    assert!(said.ends_with(why) && said.lines().count() == 1, "{said}");
 }
 
 /// `--pick` merges what was judged. A commit that reaches the pick after its
@@ -386,48 +467,79 @@ fn a_pick_that_got_a_commit_while_it_was_judged_is_not_merged() {
     }
 }
 
+const LOCAL: [&str; 4] = ["-c", "protocol.file.allow=always", "submodule", "--quiet"];
+
+/// Commit all there is in `dir`.
+fn commit_all(repo: &Repo, dir: &str) {
+    repo.git(&["-C", dir, "add", "."]);
+    let [name, email] = ["user.name=T", "user.email=t@l"];
+    let commit = ["commit", "-q", "-m", "work"];
+    repo.git(&[&["-C", dir, "-c", name, "-c", email], &commit[..]].concat());
+}
+
+/// Add a submodule at each of `paths` to the repository's `main`.
+fn with_submodules(repo: &Repo, paths: &[&str]) {
+    let origin = repo.dir.join("lib.git");
+    let origin = origin.to_str().unwrap();
+    repo.git(&["init", "-q", "-b", "main", origin]);
+    fs::write(format!("{origin}/lib.txt"), "1\n").unwrap();
+    commit_all(repo, origin);
+    for path in paths {
+        repo.git(&[&LOCAL[..], &["add", origin, path]].concat());
+    }
+    repo.git(&["commit", "-q", "-m", "submodules"]);
+}
+
 /// A branch's commits have an id of each git repository inside its folder, and
 /// none of the files there. The merge names those with something that is
 /// nowhere else, and `--rm` keeps them.
 #[test]
 fn a_merge_names_the_repositories_that_it_has_only_an_id_of() {
     let repo = Repo::new();
-    let origin = repo.dir.join("lib.git");
-    let (origin, identity) = (origin.to_str().unwrap(), ["user.name=T", "user.email=t@l"]);
-    let commit_all = |dir: &str| {
-        repo.git(&["-C", dir, "add", "."]);
-        let [name, email] = identity;
-        let commit = ["commit", "-q", "-m", "work"];
-        repo.git(&[&["-C", dir, "-c", name, "-c", email], &commit[..]].concat());
-    };
-    let local = ["-c", "protocol.file.allow=always", "submodule", "--quiet"];
-    repo.git(&["init", "-q", "-b", "main", origin]);
-    fs::write(format!("{origin}/lib.txt"), "1\n").unwrap();
-    commit_all(origin);
-    repo.git(&[&local[..], &["add", origin, "lib"]].concat());
-    repo.git(&["commit", "-q", "-m", "a submodule"]);
-
+    with_submodules(&repo, &["lib", "old"]);
     let app = "git init -q app && cd app && echo w > w.txt && git add . \
                && git -c user.name=T -c user.email=t@l commit -q -m own";
     let out = repo.by_agent(&["run", &format!("SH {app}"), "--name", "one"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let worktree = fs::canonicalize(repo.root.join(".branchyard/worktrees/one")).unwrap();
     let there = worktree.to_str().unwrap();
-    repo.git(&[&["-C", there], &local[..], &["update", "--init", "lib"]].concat());
-    fs::write(worktree.join("lib/lib.txt"), "2\n").unwrap();
-    commit_all(&format!("{there}/lib"));
-    commit_all(there);
+    repo.git(
+        &[
+            &["-C", there],
+            &LOCAL[..],
+            &["update", "--init", "lib", "old"],
+        ]
+        .concat(),
+    );
+    for path in ["lib", "old"] {
+        fs::write(worktree.join(path).join("lib.txt"), "2\n").unwrap();
+        commit_all(&repo, &format!("{there}/{path}"));
+    }
+    commit_all(&repo, there);
+    // Nothing leads to that one's commit any more but the id that the branch has.
+    repo.git(&["-C", &format!("{there}/old"), "checkout", "-q", "HEAD~1"]);
+    repo.git(&[&["-C", there], &LOCAL[..], &["deinit", "--force", "old"]].concat());
     fs::write(worktree.join("lib/lib.txt"), "3\n").unwrap();
 
     let out = repo.ok(&["merge", "one", "--into", "main", "--rm", "--json"]);
+    let common = fs::canonicalize(repo.root.join(".git")).unwrap();
+    let kept = common.join("worktrees/one/modules/old");
+    let kept = kept.to_str().unwrap();
     assert_eq!(
         stderr(&out),
         format!(
             "by: one's worktree has changes that nobody committed, so main lacks them: lib\n\
-             by: commit them in {there}, then run `by merge one --into main --rm` again\n\
+             by: commit them in {there}, first inside each submodule and then there, then run \
+             `by merge one --into main --rm` again\n\
              by: one's worktree has submodules with commits that nobody pushed, so main lacks \
              them: lib\n\
-             by: push them from {there}\n\
+             by: in each, under {there}, `git log --all --reflog --not --remotes` shows them, \
+             and `git push origin COMMIT:refs/heads/NAME` pushes one\n\
+             by: one has submodules that are not checked out now, with commits that nobody \
+             pushed, so main lacks them; git keeps them in {kept}\n\
+             by: for each such FOLDER, `git -C FOLDER --work-tree=. log --all --reflog --not \
+             --remotes` shows them, and `git -C FOLDER --work-tree=. push origin \
+             COMMIT:refs/heads/NAME` pushes one\n\
              by: one's worktree has files inside other git repositories, so main lacks them: \
              app\n\
              by: copy them from {there}, or run `by send one 'commit the files in app here, \
@@ -439,29 +551,144 @@ fn a_merge_names_the_repositories_that_it_has_only_an_id_of() {
     assert_eq!(
         value["left_behind"],
         serde_json::json!({
-            "uncommitted": ["lib"], "submodules": ["lib"], "repositories": ["app"]
+            "uncommitted": ["lib"], "submodules": ["lib"], "not_checked_out": [kept],
+            "repositories": ["app"]
         })
     );
     assert_eq!(value["removed"], false);
 
     // Done as it says, all of it is merged, and the branch goes.
-    commit_all(&format!("{there}/lib"));
-    commit_all(there);
-    repo.git(&[
-        "-C",
-        &format!("{there}/lib"),
-        "push",
-        "-q",
-        "origin",
-        "HEAD:refs/heads/ours",
-    ]);
-    repo.git(&[&local[..], &["update", "lib"]].concat());
+    let lib = format!("{there}/lib");
+    commit_all(&repo, &lib);
+    commit_all(&repo, there);
+    let said = stderr(&out);
+    let commands: Vec<&str> = said
+        .split('`')
+        .filter(|part| part.starts_with("git "))
+        .collect();
+    for (named, folder) in commands.chunks(2).zip([lib.as_str(), kept]) {
+        // Where the submodule is not checked out, the folder is no matter.
+        let run = |command: &str| {
+            let command = command.replace("FOLDER", kept);
+            let args: Vec<&str> = command.split(' ').skip(1).collect();
+            let at = if folder == lib { &lib } else { there };
+            repo.git(&[&["-C", at], &args[..]].concat())
+        };
+        let shown = run(named[0]);
+        let commit = shown.lines().next().unwrap();
+        let commit = commit.strip_prefix("commit ").unwrap();
+        let name = format!("ours-{}", folder.len());
+        run(&named[1].replace("COMMIT", commit).replace("NAME", &name));
+    }
+    // To git, `deinit` was for all worktrees.
+    repo.git(&[&LOCAL[..], &["update", "--init", "lib", "old"]].concat());
     let as_files = "SH rm -rf app/.git && git rm -q --cached app";
     let out = repo.by_agent(&["send", "one", as_files]);
     assert!(out.status.success(), "{}", stderr(&out));
     let out = repo.ok(&["merge", "one", "--into", "main", "--rm"]);
     assert_eq!(stderr(&out), "");
     assert!(repo.root.join("app/w.txt").is_file());
+    assert!(!worktree.exists());
+}
+
+/// Git keeps the commits of a submodule outside of the folder: when that is
+/// gone, they are still there, until somebody removes the branch.
+#[test]
+fn a_merge_keeps_a_branch_without_a_folder_for_the_commits_of_its_submodules() {
+    let repo = Repo::new();
+    with_submodules(&repo, &["lib"]);
+    repo.branch("one", &[]);
+    let worktree = repo.root.join(".branchyard/worktrees/one");
+    let there = worktree.to_str().unwrap();
+    repo.git(&[&["-C", there], &LOCAL[..], &["update", "--init"]].concat());
+    fs::write(worktree.join("lib/lib.txt"), "2\n").unwrap();
+    commit_all(&repo, &format!("{there}/lib"));
+    commit_all(&repo, there);
+    fs::remove_dir_all(&worktree).unwrap();
+
+    let out = repo.ok(&["merge", "one", "--into", "main", "--rm"]);
+    let kept = "by: kept one; `by rm one` deletes it with all of that\n";
+    assert!(stderr(&out).ends_with(kept), "{}", stderr(&out));
+    let common = fs::canonicalize(repo.root.join(".git")).unwrap();
+    let kept = common.join("worktrees/one/modules/lib");
+    let from = [&format!("--git-dir={}", kept.display()), "--work-tree=."];
+    let ours = repo.git(&[&from[..], &["rev-parse", "HEAD"]].concat());
+    let merged = repo.git(&["rev-parse", "main:lib"]);
+    assert_eq!(ours, merged, "the commit that main names is still there");
+}
+
+/// A person's settings count in a look as they do for git. But a filter of
+/// theirs, as Git LFS is one, may do what the configuration of a repository
+/// says, and in a submodule an agent can write that.
+#[test]
+fn a_merge_looks_by_the_persons_own_settings_and_runs_no_filter_inside() {
+    let mut repo = Repo::new();
+    with_submodules(&repo, &["lib"]);
+    repo.branch("one", &[]);
+    let [ran, settings, below, ignored] =
+        ["ran", "gitconfig", "below.gitconfig", "ignored"].map(|name| repo.dir.join(name));
+    let filter = format!("sh -c 'echo ran >> {}; cat'", ran.display());
+    let here = fs::canonicalize(&repo.dir).unwrap();
+    fs::write(
+        &below,
+        format!("[core]\n\texcludesFile = {}\n", ignored.display()),
+    )
+    .unwrap();
+    fs::write(&ignored, "*.mine\n").unwrap();
+    // For all repositories below a folder, and for worktrees wherever they are.
+    let of_these = [format!("{}/", here.display()), "**/worktrees/**".to_owned()];
+    let only = of_these.map(|of| {
+        format!(
+            "[filter \"big\"]\n\tclean = \"{filter}\"\n\
+             [includeIf \"gitdir:{of}\"]\n\tpath = {}\n",
+            below.display()
+        )
+    });
+    fs::write(&settings, &only[0]).unwrap();
+    repo.0
+        .set_env("GIT_CONFIG_GLOBAL", settings.to_str().unwrap());
+
+    let worktree = repo.root.join(".branchyard/worktrees/one");
+    let there = worktree.to_str().unwrap();
+    repo.git(&[&["-C", there], &LOCAL[..], &["update", "--init"]].concat());
+    fs::write(worktree.join("notes.mine"), "mine\n").unwrap();
+    let inside = format!("{there}/lib");
+    fs::write(format!("{inside}/.gitattributes"), "* filter=big\n").unwrap();
+    fs::write(format!("{inside}/lib.txt"), "2\n").unwrap();
+    commit_all(&repo, &inside);
+    fs::write(format!("{inside}/lib.txt"), "3\n").unwrap();
+    assert_eq!(repo.git(&["-C", &inside, "status", "-s"]), " M lib.txt\n");
+    assert!(ran.exists(), "git runs it when nothing tells it not to");
+    fs::remove_file(&ran).unwrap();
+
+    for only in only {
+        fs::write(&settings, only).unwrap();
+        // Something to merge, each time.
+        repo.git(&["-C", there, "commit", "-q", "--allow-empty", "-m", "more"]);
+        let out = repo.ok(&["merge", "one", "--into", "main"]);
+        let said = stderr(&out);
+        assert!(said.contains("so main lacks them: lib\n"), "{said}");
+        assert!(!said.contains("notes.mine"), "{said}");
+        assert!(!ran.exists(), "the look ran the filter");
+    }
+}
+
+/// A person can have git take every path for what it is, and then what tells
+/// git to leave out the files that were copied there would be a path as well.
+#[test]
+fn a_merge_does_not_name_what_was_copied_whatever_a_path_is_to_git() {
+    let repo = Repo::new();
+    let copy = "[workspace]\ncopy = [\".env\"]\n";
+    fs::write(repo.root.join("branchyard.toml"), copy).unwrap();
+    fs::write(repo.root.join(".env"), "key\n").unwrap();
+    repo.branch("one", &[]);
+    let worktree = repo.root.join(".branchyard/worktrees/one");
+    assert!(worktree.join(".env").exists());
+    let mut merge = repo.command(repo.by_path());
+    merge.args(["merge", "one", "--into", "main", "--rm"]);
+    let out = merge.env("GIT_LITERAL_PATHSPECS", "1").output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
     assert!(!worktree.exists());
 }
 
