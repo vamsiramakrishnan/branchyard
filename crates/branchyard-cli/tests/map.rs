@@ -313,6 +313,10 @@ fn no_more_branches_run_at_once_than_the_concurrency() {
         r#"set -eu
 cd "${0%/*}/probe"
 item=$1
+# The shell takes the lock itself. Two `mkdir` at once can both succeed.
+take_lock() {
+  (set -C; : > lock)
+}
 wait_for() {
   i=0
   until "$@" 2>/dev/null; do
@@ -324,19 +328,19 @@ wait_for() {
     sleep 0.05
   done
 }
-wait_for mkdir lock
+wait_for take_lock
 k=1
 while [ -f "started-$k" ]; do k=$((k + 1)); done
 : > "active-$k"
 set -- active-*
 echo "$#" >> peaks
 : > "started-$k"
-rmdir lock
+rm lock
 want=$(( (k + 1) / 2 * 2 ))
 wait_for test -f "started-$want" || : # Timeout is recorded. Still count this departure.
-wait_for mkdir lock
+wait_for take_lock
 rm "active-$k"
-rmdir lock
+rm lock
 printf '```json\n{"k": %s}\n```\n' "$k"
 "#,
     );
